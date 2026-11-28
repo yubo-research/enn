@@ -1,6 +1,6 @@
-use super::forest_defer::{Job, Phase};
+use super::forest_cut::{Cut, Node};
 use super::forest_extern::{Part, Sample, Scratch, Task, CHUNK};
-use super::forest_node::{Cut, Node};
+use super::forest_job::{Job, Phase};
 use super::forest_plan::child_key;
 use super::forest_split::{choose_split, Projector};
 use super::forest_tree::Tree;

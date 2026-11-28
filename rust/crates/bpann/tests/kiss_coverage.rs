@@ -1,6 +1,6 @@
 //! Integration tests exercising bpann modules for kiss coverage and behavior.
 
-use ennbo_bpann::backend::open_rejects_record_stride;
+use ennbo_bpann::bpann_backend::open_rejects_record_stride;
 use ennbo_bpann::index::kmeans::PartitionTree;
 use ennbo_bpann::index::page::closest_child;
 use ennbo_bpann::index::{BpannIndex, DEFAULT_LEAF_CAPACITY};

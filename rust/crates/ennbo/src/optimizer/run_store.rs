@@ -103,7 +103,7 @@ pub(super) struct OptimizerState {
     #[serde(with = "crate::exact")]
     incumbent_y_scalar: Option<Array1<f64>>,
     #[serde(default)]
-    best_observation: Option<super::incumbent::BestObservation>,
+    best_observation: Option<super::parts::BestObservation>,
     restart_generation: usize,
     yvar_on_tell: Option<bool>,
     reinit_left: Option<usize>,
@@ -115,13 +115,7 @@ pub(super) struct OptimizerState {
     surrogate: Option<SurrogateState>,
 }
 
-pub(super) struct RunStore {
-    work_dir: PathBuf,
-    observations: Option<DiskInputs>,
-    sync: BackgroundSync,
-}
-
-impl RunStore {
+impl super::parts::RunStore {
     fn new(work_dir: PathBuf) -> Self {
         Self {
             sync: BackgroundSync::for_work_dir(work_dir.clone(), STATE_FILE),
@@ -201,7 +195,7 @@ pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Opt
     let mut optimizer = recipe.build(&work_dir, seed)?;
     std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
     bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(file_error)?;
-    optimizer.run_store = Some(RunStore::new(work_dir));
+    optimizer.run_store = Some(super::parts::RunStore::new(work_dir));
     optimizer.write_snapshot(false)?;
     if let Some(store) = optimizer.run_store.as_ref() {
         store.sync_new_run()?;
@@ -232,7 +226,7 @@ impl Optimizer {
             )));
         }
         let mut optimizer = recipe.build(&work_dir, 0)?;
-        optimizer.run_store = Some(RunStore::new(work_dir));
+        optimizer.run_store = Some(super::parts::RunStore::new(work_dir));
         optimizer.restore(state)?;
         Ok(optimizer)
     }

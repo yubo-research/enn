@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use memmap2::MmapMut;
 
 use crate::error::BpannError;
-use crate::index::tree::TREE_LEAF_CAPACITY;
 use crate::index::tree_residency::Residency;
+
+pub const TREE_LEAF_CAPACITY: usize = 64;
 
 pub const TREE_RESIDENT_BUDGET_BYTES: usize = 32 << 20;
 

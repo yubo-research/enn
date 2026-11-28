@@ -7,8 +7,8 @@ use super::lsm::LsmIndex;
 use super::lsm_key::{box_dist2, metric_factor, wbox_dist2};
 use super::lsm_run::{block_row, FANOUT};
 use super::profile::QueryProfile;
+use super::row_fetch::weighted_dist2;
 use super::row_order::Rows;
-use super::search::weighted_dist2;
 use crate::error::ENNError;
 
 #[derive(Clone, Copy)]

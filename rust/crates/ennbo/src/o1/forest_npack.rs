@@ -85,7 +85,8 @@ pub(crate) fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::o1::forest_node::{Cut, Node, NodeFile, NIL};
+    use crate::o1::forest_cut::{Cut, Node, NIL};
+    use crate::o1::forest_node::NodeFile;
     use std::sync::atomic::Ordering;
 
     #[test]

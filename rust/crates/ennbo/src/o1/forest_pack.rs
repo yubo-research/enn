@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use super::forest::ForestIndex;
-use super::forest_node::{Node, NodeFile, NIL};
+use super::forest_cut::{Node, NIL};
+use super::forest_node::NodeFile;
 use super::forest_tree::Tree;
 use super::lsh::io_error;
 use crate::error::ENNError;

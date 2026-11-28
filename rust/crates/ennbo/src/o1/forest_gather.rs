@@ -1,5 +1,5 @@
 use super::forest_lrows::NearRows;
-use super::forest_order::diag_faults;
+use super::forest_parts::diag_faults;
 use super::forest_tree::Tree;
 use super::row_order::Rows;
 use crate::error::ENNError;

@@ -1,5 +1,5 @@
+use super::forest_cut::Node;
 use super::forest_lrows::NearRows;
-use super::forest_node::Node;
 use super::forest_repair_tests::{relevant, store_at, uniform, weighted_recall};
 use super::forest_tests::{assert_invariants, D};
 use super::*;

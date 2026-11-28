@@ -1,15 +1,21 @@
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
+use super::forest_cut::{Node, NIL};
 use super::forest_lrows::NearRows;
-use super::forest_node::{decode, Node, NodeFile, NIL};
+use super::forest_node::{decode, NodeFile};
 use super::forest_tree::{row, RowSource, SplitRef, Tree};
 use super::io_streams::as_prefetch;
 use super::lsh::io_error;
+use super::prefetch_gate::TOTALS;
 use super::row_order::Rows;
 use crate::error::ENNError;
+
+pub fn totals() -> [u64; 6] {
+    std::array::from_fn(|k| TOTALS[k].load(Ordering::Relaxed))
+}
 
 pub(crate) fn prefetch_width() -> usize {
     static W: OnceLock<usize> = OnceLock::new();
@@ -19,12 +25,6 @@ pub(crate) fn prefetch_width() -> usize {
                 .unwrap_or_else(|_| panic!("ENN_O1_PREFETCH must be a thread count, got {v:?}"))
         })
     })
-}
-
-static TOTALS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
-
-pub fn totals() -> [u64; 6] {
-    std::array::from_fn(|k| TOTALS[k].load(Ordering::Relaxed))
 }
 
 type Slice<U> = Result<Vec<(usize, U)>, ENNError>;
@@ -70,39 +70,6 @@ fn join<R>(h: std::thread::ScopedJoinHandle<'_, R>) -> R {
 
 type Group = (u32, Vec<u32>);
 type Arrivals = Vec<(u32, usize)>;
-
-pub(crate) fn gated() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("ENN_O1_PREFETCH_GATE").map_or(true, |v| v != "0"))
-}
-
-const MAX_SKIP: u32 = 64;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Gate {
-    skip: u32,
-    backoff: u32,
-}
-
-impl Gate {
-    pub(crate) fn due(&mut self) -> bool {
-        if self.skip == 0 {
-            return true;
-        }
-        self.skip -= 1;
-        TOTALS[5].fetch_add(1, Ordering::Relaxed);
-        false
-    }
-
-    pub(crate) fn observe(&mut self, slow_reads: u64, rows: usize) {
-        if !gated() || slow_reads * 100 >= rows as u64 {
-            *self = Self::default();
-            return;
-        }
-        self.backoff = (self.backoff * 2).clamp(1, MAX_SKIP);
-        self.skip = self.backoff;
-    }
-}
 
 fn peek(nodes: &NodeFile, id: u32) -> Result<Node, ENNError> {
     if id == NIL || id >= nodes.num_nodes() {

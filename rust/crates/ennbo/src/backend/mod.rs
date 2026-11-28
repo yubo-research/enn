@@ -1,11 +1,11 @@
 pub mod disk_observation;
 mod flush_controller;
-mod mmap_column_store;
+pub(crate) mod mmap_column_store;
 
 pub use crate::disk_bpann::DiskBpannEnnBackend;
 pub(crate) use flush_controller::DiskBackendHandle;
-pub use mmap_column_store::MmapColumnStore;
 pub(crate) use mmap_column_store::{advise_random, auto_us, latch, query_pread, store_pread};
+pub use mmap_column_store::{MmapColumnStore, TrainRowsAtResult};
 
 use ndarray::{Array1, Array2, ArrayView2};
 use std::path::PathBuf;
@@ -13,8 +13,6 @@ use std::sync::{Arc, RwLock};
 
 use crate::error::ENNError;
 use crate::o1::O1Store;
-
-pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
 
 pub(crate) enum BackendKind {
     OLogN(DiskBackendHandle),

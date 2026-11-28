@@ -1,15 +1,11 @@
 use std::collections::HashMap;
 
 use super::buckets::BucketFile;
+pub(crate) use super::buckets::Entry;
 use crate::error::ENNError;
 
 const KEY_BYTES: usize = 64;
 const ROW_BYTES: usize = 8;
-
-pub(crate) enum Entry {
-    Rows(Vec<u32>),
-    Slot(Vec<u8>),
-}
 
 #[derive(Default)]
 pub(crate) struct Pending {

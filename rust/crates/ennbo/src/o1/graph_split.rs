@@ -1,5 +1,5 @@
 use super::graph_io::Items;
-use super::search::weighted_dist2;
+use super::row_fetch::weighted_dist2;
 
 pub(crate) fn nearest(q: &[f64], it: &Items, d: usize, w: &[f64]) -> usize {
     let mut best = (f64::INFINITY, 0);

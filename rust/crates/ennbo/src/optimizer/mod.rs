@@ -2,6 +2,7 @@ mod durable_sync;
 mod incumbent;
 pub mod obs_access;
 mod observation_delta;
+mod parts;
 mod restart;
 mod run_store;
 mod tr_state;
@@ -20,7 +21,7 @@ use crate::error::ENNError;
 use crate::incumbent_tracker::{
     tracker_m_from_enn_k, tracker_m_no_surrogate, IncrementalIncumbentTracker,
 };
-use crate::strategy::Strategy;
+use crate::strategy::kind::Strategy;
 use crate::surrogate::{BoxedSurrogate, ENNSurrogate, Surrogate};
 use tr_state::TrustRegionState;
 
@@ -67,7 +68,7 @@ pub struct Optimizer {
     incumbent_idx: Option<usize>,
     incumbent_x_unit: Option<Array1<f64>>,
     incumbent_y_scalar: Option<Array1<f64>>,
-    best_observation: Option<incumbent::BestObservation>,
+    best_observation: Option<parts::BestObservation>,
     restart_generation: usize,
     sobol_engine: Option<SobolEngine>,
     sobol_seed_base: u64,
@@ -78,7 +79,7 @@ pub struct Optimizer {
     local_init_budget: usize,
     local_init_kind: InitStrategy,
     reinit_left: Option<usize>,
-    run_store: Option<run_store::RunStore>,
+    run_store: Option<parts::RunStore>,
     replay_base: Option<usize>,
 }
 
@@ -342,10 +343,6 @@ impl Optimizer {
         self.tr_state.length()
     }
 
-    pub fn obs_access(&self) -> obs_access::ObsAccess<'_> {
-        obs_access::ObsAccess::new(self)
-    }
-
     pub fn surrogate(&self) -> Option<&(dyn Surrogate + Send + Sync)> {
         self.surrogate.as_ref().map(|s| s.as_ref())
     }
@@ -359,16 +356,6 @@ impl Optimizer {
             Some(s) => Some(s.as_mut()),
             None => None,
         }
-    }
-
-    pub(crate) fn x_obs_unit(&self) -> Option<Array2<f64>> {
-        if let Some(surrogate) = self.surrogate.as_ref() {
-            return surrogate.observations_x().ok().flatten();
-        }
-        if self.fallback_x.is_empty() {
-            return None;
-        }
-        Some(obs_access::build_obs_array2(&self.fallback_x))
     }
 
     pub fn x_obs(&self) -> Option<Array2<f64>> {

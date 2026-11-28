@@ -1,6 +1,10 @@
-use super::{AcquisitionConfig, OptimizerConfig, SurrogateConfig};
+use super::{
+    require_fit_samples, turbo_enn_config, AcquisitionConfig, OptimizerConfig, SurrogateConfig,
+};
 use crate::error::ENNError;
+use crate::layout::EnnLayout;
 use crate::surrogate::ENNSurrogateConfig;
+use crate::trust_region_config::TrustRegionConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptimizerInitKind {
@@ -148,6 +152,36 @@ pub fn validate_multi_objective(num_metrics: f64, alpha: f64) -> Result<(), ENNE
         return Err(reject(format!("alpha must be > 0, got {alpha}")));
     }
     Ok(())
+}
+
+impl OptimizerConfig {
+    pub fn validate(&self) -> Result<(), ENNError> {
+        self.validate_kind(OptimizerInitKind::Hybrid)
+    }
+
+    pub fn validate_kind(&self, kind: OptimizerInitKind) -> Result<(), ENNError> {
+        let has_surrogate = matches!(self.surrogate, SurrogateConfig::ENN(_));
+        validate_optimizer_rules(
+            &OptimizerRuleSet {
+                lhd_only: kind == OptimizerInitKind::LhdOnly,
+                has_surrogate,
+                has_trust_region: !matches!(self.trust_region, TrustRegionConfig::Global),
+            },
+            &self.acquisition,
+        )?;
+        if let SurrogateConfig::ENN(enn) = &self.surrogate {
+            require_fit_samples(&self.acquisition, enn.fit_samples)?;
+        }
+        Ok(())
+    }
+
+    pub fn turbo_enn(layout: EnnLayout) -> TurboEnnBuilder {
+        TurboEnnBuilder {
+            config: turbo_enn_config(layout),
+            kind: OptimizerInitKind::Hybrid,
+            num_init: None,
+        }
+    }
 }
 
 #[cfg(test)]

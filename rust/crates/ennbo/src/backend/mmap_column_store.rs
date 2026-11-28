@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use crate::error::ENNError;
 
+pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
+
 const MMAP_GROW_ROWS: usize = 64;
 const MAX_RUN_BYTES: usize = 1 << 20;
 

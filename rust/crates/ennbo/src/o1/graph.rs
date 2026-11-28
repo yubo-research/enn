@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use super::graph_box::{bbox, empty_box, BoxFiles};
 use super::graph_io::{GFiles, Geo, Items};
-use super::graph_up::Updates;
 use super::graph_split::{nearest, split_to_cap};
 use super::lsh::io_error;
 use crate::backend::MmapColumnStore;
 use crate::error::ENNError;
+
+pub(crate) type Updates = BTreeMap<u32, BTreeMap<u32, (Vec<f64>, Vec<f64>)>>;
 
 pub(crate) const GRAPH_META: &str = "o1g_meta.json";
 

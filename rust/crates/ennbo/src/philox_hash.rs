@@ -49,3 +49,11 @@ pub fn philox_normal_hash(
     )
     .expect("shape"))
 }
+
+pub fn normal_hash_batch_multi_seed(
+    function_seeds: &[i64],
+    data_indices: &[i64],
+    num_metrics: i64,
+) -> Result<ArrayD<f64>, HashError> {
+    philox_normal_hash(function_seeds, data_indices, num_metrics)
+}

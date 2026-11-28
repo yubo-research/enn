@@ -12,29 +12,32 @@ mod forest_batch;
 #[cfg(test)]
 mod forest_batch_tests;
 mod forest_bound;
+mod forest_cut;
 mod forest_defer;
 #[cfg(test)]
 mod forest_defer_tests;
 mod forest_extern;
 mod forest_gather;
 mod forest_grow;
+mod forest_job;
 mod forest_jobbuild;
 mod forest_knobs;
 mod forest_lrows;
+#[cfg(test)]
+mod forest_lrows_tests;
 mod forest_node;
 mod forest_npack;
 mod forest_order;
 mod forest_pack;
+mod forest_parts;
 #[cfg(test)]
 mod forest_pivot_tests;
 mod forest_plan;
 pub mod forest_prefetch;
-mod forest_query;
-mod forest_repair;
-#[cfg(test)]
-mod forest_lrows_tests;
 #[cfg(test)]
 mod forest_prefetch_tests;
+mod forest_query;
+mod forest_repair;
 #[cfg(test)]
 mod forest_repair_tests;
 mod forest_rules;
@@ -43,23 +46,6 @@ mod forest_split;
 #[cfg(test)]
 mod forest_tests;
 mod forest_tree;
-pub mod hygiene;
-#[cfg(test)]
-mod hygiene_tests;
-pub mod io_streams;
-mod hlsm;
-mod hlsm_build;
-mod hlsm_frame;
-mod hlsm_hash;
-mod hlsm_io;
-mod hlsm_query;
-mod hlsm_run;
-#[cfg(test)]
-mod hlsm_tests;
-mod index_kind;
-mod index_order;
-mod keys;
-mod lsh;
 mod graph;
 mod graph_box;
 mod graph_buf;
@@ -69,17 +55,37 @@ mod graph_split;
 #[cfg(test)]
 mod graph_tests;
 mod graph_up;
+mod hlsm;
+mod hlsm_build;
+mod hlsm_frame;
+mod hlsm_hash;
+mod hlsm_io;
+mod hlsm_query;
+mod hlsm_run;
+#[cfg(test)]
+mod hlsm_tests;
+pub mod hygiene;
+#[cfg(test)]
+mod hygiene_tests;
+mod index_kind;
+mod index_order;
+pub mod io_streams;
+mod keys;
+mod lsh;
 mod lsm;
 mod lsm_key;
-mod lsm_merge;
 mod lsm_keying;
+mod lsm_merge;
 mod lsm_query;
 mod lsm_run;
 #[cfg(test)]
 mod lsm_tests;
 mod pending;
+mod prefetch_gate;
 mod profile;
+mod row_build;
 mod row_codes;
+mod row_fetch;
 mod row_order;
 mod row_sort;
 #[cfg(test)]
@@ -94,7 +100,7 @@ use ndarray::{Array1, Array2, ArrayView2};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use crate::backend::{MmapColumnStore, TrainRowsAtResult};
+use crate::backend::mmap_column_store::{MmapColumnStore, TrainRowsAtResult};
 use crate::error::ENNError;
 pub use cache::CacheStats;
 use cache::SharedCache;

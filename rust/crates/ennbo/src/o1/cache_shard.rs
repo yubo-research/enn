@@ -2,8 +2,62 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::cache::{CacheKey, Cached};
+use std::sync::Arc;
+
+use super::forest_cut::{Cut, Dir, Node};
 use super::lsh::mix64;
+
+pub(crate) const SHARDS: usize = 16;
+pub(crate) const ENTRY_OVERHEAD: usize = 96;
+pub(crate) const NODE_CLASS: usize = 0;
+pub(crate) const ROW_CLASS: usize = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CacheKey {
+    Node { file: u64, id: u32 },
+    Row { column: u8, row: u32 },
+}
+
+impl CacheKey {
+    pub(crate) fn class(&self) -> usize {
+        match self {
+            Self::Node { .. } => NODE_CLASS,
+            Self::Row { .. } => ROW_CLASS,
+        }
+    }
+
+    pub(crate) fn shard(&self) -> usize {
+        let h = match *self {
+            Self::Node { file, id } => mix64((file << 32) ^ u64::from(id)),
+            Self::Row { column, row } => {
+                mix64(0x9e37_79b9_7f4a_7c15 ^ (u64::from(column) << 40) ^ u64::from(row))
+            }
+        };
+        (h % SHARDS as u64) as usize
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Cached {
+    Node(Arc<Node>),
+    Row(Arc<[f64]>),
+}
+
+impl Cached {
+    pub(crate) fn bytes(&self) -> usize {
+        ENTRY_OVERHEAD
+            + match self {
+                Self::Node(n) => match &**n {
+                    Node::Leaf { ids, .. } => std::mem::size_of::<Node>() + 4 * ids.capacity(),
+                    Node::Split {
+                        cut: Cut::Dir(d), ..
+                    } => std::mem::size_of::<Node>() + std::mem::size_of::<Dir>() + d.len(),
+                    _ => std::mem::size_of::<Node>(),
+                },
+                Self::Row(r) => 8 * r.len(),
+            }
+    }
+}
 
 #[derive(Default)]
 struct MixHasher(u64);

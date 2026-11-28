@@ -1,13 +1,9 @@
-use crate::distance::l2_sq_f32;
 use crate::error::BpannError;
 use crate::index::split::weighted_mean;
+use crate::distance::dist;
 use crate::index::tree::Tree;
 
 const MAX_DEPTH: usize = 64;
-
-pub fn dist(a: &[f32], b: &[f32]) -> f32 {
-    l2_sq_f32(a, b).sqrt()
-}
 
 impl Tree {
     pub fn fill_blocks(

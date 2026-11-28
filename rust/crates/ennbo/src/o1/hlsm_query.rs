@@ -9,8 +9,8 @@ use super::hlsm_run::{entry_hash, entry_id, ENTRY_HEAD};
 use super::lsm_key::metric_factor;
 use super::lsm_query::{profiled, QueryIo, TopK};
 use super::profile::QueryProfile;
+use super::row_fetch::weighted_dist2;
 use super::row_order::Rows;
-use super::search::weighted_dist2;
 use crate::error::ENNError;
 
 impl HlsmIndex {

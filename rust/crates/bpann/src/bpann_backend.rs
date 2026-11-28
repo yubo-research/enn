@@ -8,11 +8,21 @@ use ndarray::{Array1, Array2, ArrayView2};
 use crate::error::BpannError;
 use crate::index::tree::Tree;
 use crate::index::IncrementalIndex;
-use crate::large_n_search::{search_indexed_and_pending, SearchPendingArgs};
+use crate::large_n_search::{search_store_and_pending, SearchPendingArgs};
 use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, TrainRowsAt, INDEX_BACKEND, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
 mod flush_thresholds;
+
+pub fn search_indexed_and_pending(
+    backend: &BpannBackend,
+    query_rows: &[Vec<f64>],
+    dist2s: &mut Array2<f64>,
+    indices: &mut Array2<i64>,
+    args: SearchPendingArgs<'_>,
+) -> Result<(), BpannError> {
+    search_store_and_pending(&backend.index, &backend.train_x, query_rows, dist2s, indices, args)
+}
 
 pub const PAPER_TEX_PATH: &str = "papers/bpann_2511.15557v1.tex";
 
@@ -351,8 +361,9 @@ impl BpannBackend {
         let x_scale_vec = self.x_scale.as_slice().unwrap().to_vec();
         let query_rows: Vec<Vec<f64>> = (0..n_query).map(|q| queries.row(q).to_vec()).collect();
 
-        search_indexed_and_pending(
-            self,
+        search_store_and_pending(
+            &self.index,
+            &self.train_x,
             &query_rows,
             &mut dist2s,
             &mut indices,

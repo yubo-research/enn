@@ -1,11 +1,11 @@
 use ndarray::Array1;
 
-use crate::backend::BpannBackend;
+use crate::bpann_backend::BpannBackend;
 use crate::error::BpannError;
 use crate::index::IncrementalIndex;
 use crate::store_file::{bpann_read_json, bpann_write_json};
 
-pub const METRIC_MARKER_FILE: &str = "metric_x_scale.json";
+pub use crate::observation::METRIC_MARKER_FILE;
 
 impl IncrementalIndex {
     pub fn rescale_coords(&mut self, ratio: &[f64]) {
@@ -302,7 +302,7 @@ mod tests {
             let radius = tree.store.radius(page);
             let outside =
                 tree.store.block(page).chunks_exact(dim).any(|row| {
-                    crate::index::tree_counts::dist(row, centroid) > radius * 1.0001 + 1e-4
+                    crate::distance::dist(row, centroid) > radius * 1.0001 + 1e-4
                 });
             if outside {
                 return false;

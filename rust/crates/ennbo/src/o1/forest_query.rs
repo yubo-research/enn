@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::forest::ForestIndex;
 use super::forest_bound::Scorer;
+use super::forest_cut::Node;
 use super::forest_lrows::NearRows;
-use super::forest_node::Node;
 use super::forest_tree::{RowSource, SplitRef};
 use super::lsh::io_error;
 use super::profile::{QueryProfile, Stage};

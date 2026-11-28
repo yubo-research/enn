@@ -1,7 +1,25 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::py_optimizer::{optional_bool, optional_usize};
+pub(crate) fn optional_usize(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+) -> PyResult<Option<usize>> {
+    match dict.get_item(key)? {
+        Some(v) => Ok(Some(v.extract()?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn optional_bool(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+) -> PyResult<Option<bool>> {
+    match dict.get_item(key)? {
+        Some(v) => Ok(Some(v.extract()?)),
+        None => Ok(None),
+    }
+}
 
 pub(crate) const ENN_OVERRIDE_KEYS: &[&str] = &[
     "num_fit_samples",

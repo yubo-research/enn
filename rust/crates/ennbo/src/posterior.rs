@@ -1,4 +1,5 @@
 mod batch;
+mod computation;
 mod draw_compute;
 mod dual_api;
 mod light;
@@ -8,19 +9,12 @@ pub(crate) use neighbor::index_search;
 
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2};
 
-use self::batch::batch_posterior_warped;
-#[cfg(test)]
-use self::batch::{
-    assign_posterior_results, compute_batch_separate_neighbors, compute_batch_with_shared_neighbors,
-};
-use self::draw_compute::draw_from_internals;
 use self::neighbor::{get_conditional_neighbor_data, get_neighbor_data};
 use crate::draw::DrawInternals;
 use crate::error::{ENNError, EPS_VAR};
 use crate::model::EpistemicNearestNeighbors;
-use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
+use crate::params::{ENNParams, PosteriorFlags};
 use crate::stats::WeightedStats;
-use crate::traits::PosteriorComputation;
 
 pub(crate) fn se_from_variance_components(
     epistemic_var: f64,
@@ -36,75 +30,6 @@ pub(crate) fn se_from_variance_components(
         let se_epi = epistemic_var.sqrt() * y_scale;
         let se_ale = aleatoric_var.sqrt() * y_scale;
         (se, se_epi, se_ale)
-    }
-}
-
-impl PosteriorComputation for EpistemicNearestNeighbors {
-    fn posterior(
-        &self,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        self.posterior_warped(x, params, flags)
-    }
-
-    fn batch_posterior(
-        &self,
-        x: &ArrayView2<f64>,
-        paramss: &[ENNParams],
-        flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        batch_posterior_warped(self, x, paramss, flags)
-    }
-
-    fn posterior_function_draw(
-        &self,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        function_seeds: &[i64],
-        flags: &PosteriorFlags,
-    ) -> Result<(Array3<f64>, Vec<Vec<usize>>), ENNError> {
-        EpistemicNearestNeighbors::posterior_function_draw(self, x, params, function_seeds, flags)
-    }
-
-    fn conditional_posterior(
-        &self,
-        x_whatif: &ArrayView2<f64>,
-        y_whatif: &ArrayView2<f64>,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        self.conditional_posterior_warped(x_whatif, y_whatif, x, params, flags)
-    }
-
-    fn conditional_posterior_function_draw(
-        &self,
-        x_whatif: &ArrayView2<f64>,
-        y_whatif: &ArrayView2<f64>,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        function_seeds: &[i64],
-        flags: &PosteriorFlags,
-    ) -> Result<(Array3<f64>, Vec<Vec<usize>>), ENNError> {
-        if x_whatif.nrows() == 0 {
-            return EpistemicNearestNeighbors::posterior_function_draw(
-                self,
-                x,
-                params,
-                function_seeds,
-                flags,
-            );
-        }
-        let (y_z, _) = self.warp_observations(y_whatif, None)?;
-        let internals =
-            compute_conditional_posterior_internals(self, x, x_whatif, &y_z.view(), params, flags)?;
-        let draws = draw_from_internals(self, &internals, function_seeds)?;
-        let draws = self.calibrate_published_draws(draws, params, |bare| {
-            self.conditional_posterior(x_whatif, y_whatif, x, bare, flags)
-        })?;
-        Ok((draws, internals.idx))
     }
 }
 

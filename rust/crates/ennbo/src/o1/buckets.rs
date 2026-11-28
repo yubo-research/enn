@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 
 use super::keys::{file_len, install, open_rw, KeyFile};
 use super::lsh::{io_error, mix64};
-use super::pending::Entry;
 use crate::error::ENNError;
+
+pub(crate) enum Entry {
+    Rows(Vec<u32>),
+    Slot(Vec<u8>),
+}
 
 const KEY_CHUNK_ROWS: usize = 1 << 16;
 const MAX_OPEN_PARTS: usize = 64;

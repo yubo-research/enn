@@ -332,7 +332,7 @@ mod tests {
                         .zip(scale)
                         .map(|(&v, s)| (v * s) as f32)
                         .collect();
-                    let dd = crate::index::tree_counts::dist(&x, c);
+                    let dd = crate::distance::dist(&x, c);
                     assert!(
                         dd <= t.store.radius(child) * 1.0001 + 1e-6,
                         "row {row} at {dd} outside page {child}"

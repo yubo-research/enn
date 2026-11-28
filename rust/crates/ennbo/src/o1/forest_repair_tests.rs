@@ -1,4 +1,4 @@
-use super::forest_repair::shadow_path;
+use super::forest_parts::shadow_path;
 use super::forest_tests::{assert_invariants, insert_all, trajectory, D};
 use super::row_order::Rows;
 use super::*;

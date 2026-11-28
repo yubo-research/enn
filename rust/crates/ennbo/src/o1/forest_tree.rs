@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use super::cache::ObjCache;
-use super::forest_defer::Job;
+use super::forest_cut::{Cut, Node, NIL};
+use super::forest_job::Job;
 use super::forest_lrows::{lrows_path, LeafRows, NearRows};
-use super::forest_node::{Cut, Node, NodeFile, NIL};
+use super::forest_node::NodeFile;
 use super::forest_rules::{SplitConfig, SplitRule};
 use super::forest_split::{Placed, Projector};
 use super::lsh::io_error;
+use super::row_fetch::{fetch_row, RowRef, X_COLUMN};
 use super::row_order::Rows;
-use super::search::{fetch_row, RowRef, X_COLUMN};
 use crate::error::ENNError;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -93,7 +94,7 @@ pub(crate) struct Tree {
     pub(crate) path: PathBuf,
     pub(crate) lrows: Option<LeafRows>,
     pub(crate) mixed: bool,
-    pub(crate) warm: super::forest_prefetch::Gate,
+    pub(crate) warm: super::prefetch_gate::Gate,
 }
 
 #[derive(Clone, Copy)]
@@ -155,7 +156,7 @@ impl Tree {
             path: path.to_path_buf(),
             lrows: None,
             mixed: false,
-            warm: super::forest_prefetch::Gate::default(),
+            warm: super::prefetch_gate::Gate::default(),
         })
     }
 
@@ -179,7 +180,7 @@ impl Tree {
             path: path.to_path_buf(),
             lrows,
             mixed: false,
-            warm: super::forest_prefetch::Gate::default(),
+            warm: super::prefetch_gate::Gate::default(),
         })
     }
 
@@ -220,7 +221,7 @@ impl Tree {
             }
             Cut::Dir(ref dir) => (
                 dir.dot(x),
-                weights.map(|w| super::forest_bound::dual_norm(dir, w)),
+                weights.map(|w| super::forest_cut::dual_norm(dir, w)),
             ),
         };
         let raw = p - split.thr;

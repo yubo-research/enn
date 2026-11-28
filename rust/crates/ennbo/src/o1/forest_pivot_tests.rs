@@ -1,4 +1,4 @@
-use super::forest_node::{Cut, Node};
+use super::forest_cut::{Cut, Node};
 use super::forest_tests::{assert_invariants, insert_all, trajectory, D};
 use super::*;
 use ndarray::{Array1, Array2};

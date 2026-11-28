@@ -4,8 +4,16 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use crate::error::BpannError;
-use crate::index::build::IndexHeader;
 use crate::index::page::{write_pages_index, Page};
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct IndexHeader {
+    pub num_dim: usize,
+    pub indexed_rows: usize,
+    pub root_page_id: u32,
+    pub leaf_capacity: usize,
+    pub skip_neighbors: usize,
+}
 
 #[cfg(test)]
 thread_local! {

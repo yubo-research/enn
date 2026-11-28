@@ -1,3 +1,4 @@
+use super::draw_compute::draw_from_internals;
 use super::*;
 use crate::test_helpers::test_epistemic_model_exact_unit_square as create_test_model;
 use ndarray::array;

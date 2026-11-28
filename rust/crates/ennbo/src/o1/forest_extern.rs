@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
-use super::forest_node::Cut;
+use super::forest_cut::Cut;
 use super::forest_split::Projector;
 use super::lsh::{io_error, mix64};
 use crate::error::ENNError;

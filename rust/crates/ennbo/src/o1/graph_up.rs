@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::graph::{GraphIndex, Pieces};
+use super::graph::{GraphIndex, Pieces, Updates};
 use super::graph_box::{empty_box, union_into};
 use super::graph_io::Items;
 use super::graph_split::{pick_links, split_to_cap};
 use crate::error::ENNError;
-
-pub(crate) type Updates = BTreeMap<u32, BTreeMap<u32, (Vec<f64>, Vec<f64>)>>;
 
 impl GraphIndex {
     pub(crate) fn propagate(&mut self, touched: Updates, w: &[f64]) -> Result<(), ENNError> {

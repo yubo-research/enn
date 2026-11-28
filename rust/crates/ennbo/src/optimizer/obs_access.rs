@@ -57,3 +57,19 @@ pub fn build_obs_array2(vecs: &[Array1<f64>]) -> Array2<f64> {
     }
     result
 }
+
+impl Optimizer {
+    pub fn obs_access(&self) -> ObsAccess<'_> {
+        ObsAccess::new(self)
+    }
+
+    pub(crate) fn x_obs_unit(&self) -> Option<Array2<f64>> {
+        if let Some(surrogate) = self.surrogate.as_ref() {
+            return surrogate.observations_x().ok().flatten();
+        }
+        if self.fallback_x.is_empty() {
+            return None;
+        }
+        Some(build_obs_array2(&self.fallback_x))
+    }
+}

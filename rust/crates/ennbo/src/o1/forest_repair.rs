@@ -1,53 +1,17 @@
-use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Serialize};
-
 use super::forest::ForestIndex;
 use super::forest_jobbuild::levels;
+use super::forest_parts::{inverse, shadow_path, Repair};
 use super::forest_tree::Tree;
 use super::lsh::{io_error, table_seed};
 use super::row_order::Rows;
 use crate::backend::MmapColumnStore;
 use crate::error::ENNError;
 
-pub(crate) const FOREST_METRICS_FILE: &str = "o1f_metrics.json";
-
 pub(crate) fn scale_drift(a: &[f64], b: &[f64]) -> f64 {
     a.iter()
         .zip(b)
         .map(|(u, v)| (u.ln() - v.ln()).abs())
         .fold(0.0, f64::max)
-}
-
-pub(crate) fn inverse(scale: &[f64]) -> Vec<f64> {
-    scale.iter().map(|s| 1.0 / s).collect()
-}
-
-pub(crate) fn shadow_path(work_dir: &Path, t: usize) -> PathBuf {
-    work_dir.join(format!("o1f_tree_{t}.new.bin"))
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ForestMetrics {
-    pub version: u64,
-    pub target: Vec<f64>,
-    pub tree_scales: Vec<Vec<f64>>,
-    pub repair: Option<(usize, Vec<f64>)>,
-}
-
-pub(crate) struct Repair {
-    pub tree: usize,
-    pub inv: Vec<f64>,
-    pub shadow: Tree,
-    pub cursor: usize,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct RepairStats {
-    pub started: u64,
-    pub finished: u64,
-    pub abandoned: u64,
-    pub rows: u64,
 }
 
 fn catchup_rate() -> Option<usize> {

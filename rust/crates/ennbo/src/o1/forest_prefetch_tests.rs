@@ -84,7 +84,7 @@ fn a_leaf_is_warmed_only_when_its_arrivals_overflow_it() {
 
 #[test]
 fn the_gate_backs_off_while_reads_are_cached_and_rearms_on_cold_reads() {
-    use super::forest_prefetch::Gate;
+    use super::prefetch_gate::Gate;
     let mut g = Gate::default();
     let mut runs = 0;
     for _ in 0..400 {

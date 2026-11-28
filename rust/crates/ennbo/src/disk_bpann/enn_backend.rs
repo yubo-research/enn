@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use crate::backend::TrainRowsAtResult;
+use crate::backend::mmap_column_store::TrainRowsAtResult;
 use crate::error::ENNError;
 use crate::file_config::install_bpann_tuning_from_config;
 

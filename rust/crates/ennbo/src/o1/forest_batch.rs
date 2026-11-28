@@ -2,21 +2,11 @@
 use std::sync::OnceLock;
 
 use super::forest::ForestIndex;
-use super::forest_node::Node;
+use super::forest_cut::Node;
 use super::forest_tree::{row, RowSource, SplitRef, Tree};
 use super::row_order::Rows;
 use crate::backend::MmapColumnStore;
 use crate::error::ENNError;
-
-pub(crate) fn buffer_rows() -> usize {
-    static ROWS: OnceLock<usize> = OnceLock::new();
-    *ROWS.get_or_init(|| {
-        std::env::var("ENN_O1_BUFFER")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
-    })
-}
 
 pub(crate) fn group_rows() -> usize {
     static ROWS: OnceLock<usize> = OnceLock::new();

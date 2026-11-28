@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::cache::SharedCache;
-use super::forest_repair::{inverse, ForestMetrics, Repair, RepairStats, FOREST_METRICS_FILE};
+use super::forest_parts::{inverse, ForestMetrics, Repair, RepairStats, FOREST_METRICS_FILE};
 use super::forest_rules::ForestRules;
 use super::forest_tree::{Tree, TreeStats};
 use super::lsh::{io_error, table_seed};
@@ -51,7 +51,7 @@ impl Default for ForestParams {
             pread_pivots: true,
             rules: ForestRules::default(),
             order: super::row_order::OrderParams::default(),
-            buffer: super::forest_batch::buffer_rows(),
+            buffer: super::forest_parts::buffer_rows(),
         }
     }
 }
@@ -118,7 +118,7 @@ pub(crate) struct ForestIndex {
     pub(super) cache: SharedCache,
     pub(super) maint: MaintStats,
     pub(super) order: Option<super::row_order::RowOrder>,
-    pub(super) order_build: Option<super::row_order::OrderBuild>,
+    pub(super) order_build: Option<super::row_build::OrderBuild>,
 }
 
 pub(crate) fn tree_path(work_dir: &Path, t: usize) -> PathBuf {
@@ -229,8 +229,7 @@ impl ForestIndex {
 
     fn recover(&mut self, rows: &MmapColumnStore, from: usize) -> Result<(), ENNError> {
         if let Some((t, scale)) = self.metrics.repair.take() {
-            if !super::forest_repair::shadow_path(&self.work_dir, t).exists()
-                && t < self.trees.len()
+            if !super::forest_parts::shadow_path(&self.work_dir, t).exists() && t < self.trees.len()
             {
                 self.invs[t] = inverse(&scale);
                 self.metrics.tree_scales[t] = scale;
@@ -398,7 +397,7 @@ impl ForestIndex {
         fresh: usize,
     ) -> Result<(), ENNError> {
         let alpha = self.params.alpha;
-        let f0 = super::forest_order::io_marks();
+        let f0 = super::forest_parts::io_marks();
         let t0 = std::time::Instant::now();
         let src = super::row_order::Rows {
             x: rows,
@@ -415,17 +414,17 @@ impl ForestIndex {
         if let Some(us) = crate::backend::auto_us() {
             self.auto_advise(rows, us);
         }
-        let (t1, f1) = (std::time::Instant::now(), super::forest_order::io_marks());
+        let (t1, f1) = (std::time::Instant::now(), super::forest_parts::io_marks());
         let budget = fresh.saturating_mul(self.params.repair_rows);
         self.maintain(rows, budget)?;
-        let (t2, f2) = (std::time::Instant::now(), super::forest_order::io_marks());
+        let (t2, f2) = (std::time::Instant::now(), super::forest_parts::io_marks());
         self.repack_one()?;
-        let f3 = super::forest_order::io_marks();
+        let f3 = super::forest_parts::io_marks();
         self.maint.insert_ns += (t1 - t0).as_nanos() as u64;
         self.maint.repair_ns += (t2 - t1).as_nanos() as u64;
         self.maint.repack_ns += t2.elapsed().as_nanos() as u64;
         self.advance_order(rows, rows.nrows - start.min(rows.nrows))?;
-        let f4 = super::forest_order::io_marks();
+        let f4 = super::forest_parts::io_marks();
         let marks = [f0, f1, f2, f3, f4];
         for (k, w) in marks.windows(2).enumerate() {
             self.maint.majflt[k] += w[1][0].saturating_sub(w[0][0]);

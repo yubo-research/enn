@@ -1,35 +1,7 @@
-use super::forest_node::{Node, NIL};
+use super::forest_cut::{Node, NIL};
+use super::forest_job::{Scan, ScanStep};
 use super::forest_tree::Tree;
 use crate::error::ENNError;
-
-pub(crate) struct Scan {
-    pub i: usize,
-    pub below: Option<usize>,
-    pub ids: Vec<u32>,
-    pub stack: Vec<u32>,
-    pub start: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScanStep {
-    Busy,
-    Found(usize),
-    Balanced,
-    Broken,
-}
-
-impl Scan {
-    pub(crate) fn new(anc: &[u32], start: u32) -> Self {
-        let i = anc.len() - 1;
-        Self {
-            i,
-            below: None,
-            ids: Vec::new(),
-            stack: vec![anc[i]],
-            start,
-        }
-    }
-}
 
 impl Tree {
     pub(crate) fn scan(

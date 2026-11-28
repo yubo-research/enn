@@ -8,7 +8,7 @@ use super::graph_io::Items;
 use super::graph_box::box_lb;
 use super::lsm_query::{QueryIo, TopK};
 use super::profile::QueryProfile;
-use super::search::weighted_dist2;
+use super::row_fetch::weighted_dist2;
 use crate::error::ENNError;
 
 #[derive(Clone, Copy, PartialEq)]

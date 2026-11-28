@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use crate::distance::l2_sq_f32;
 use crate::index::split::weighted_mean;
 use crate::index::tree::{Tree, TREE_FANOUT, TREE_LEAF_CAPACITY};
-use crate::index::tree_counts::dist;
+use crate::distance::dist;
 
 thread_local! {
     static PROJ: RefCell<Vec<(f32, usize)>> = const { RefCell::new(Vec::new()) };

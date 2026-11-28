@@ -1,43 +1,10 @@
 use std::time::Instant;
 
 use super::forest::ForestIndex;
-use super::row_order::{OrderBuild, OrderParams, Rows};
+use super::row_build::OrderBuild;
+use super::row_order::{OrderParams, Rows};
 use crate::backend::MmapColumnStore;
 use crate::error::ENNError;
-
-pub(crate) fn io_marks() -> [u64; 2] {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-    let tail = stat.rsplit_once(')').map_or("", |(_, t)| t);
-    let faults = tail
-        .split_whitespace()
-        .nth(9)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let io = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
-    let read = io
-        .lines()
-        .find_map(|l| l.strip_prefix("read_bytes: "))
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(0);
-    [faults, read]
-}
-
-pub(crate) fn diag_marks() -> [u64; 2] {
-    if diag_on() {
-        io_marks()
-    } else {
-        [0, 0]
-    }
-}
-
-fn diag_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("ENN_DIAG_FAULTS").is_some())
-}
-
-pub(crate) fn diag_faults() -> u64 {
-    diag_marks()[0]
-}
 
 impl ForestIndex {
     pub(crate) fn set_row_order(&mut self, params: OrderParams) -> Result<(), ENNError> {

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::forest_node::{Cut, Dir, Node};
+use super::forest_cut::{Cut, Dir, Node};
 use super::forest_rules::{SplitConfig, SplitRule};
 use super::lsh::mix64;
 

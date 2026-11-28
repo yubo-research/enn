@@ -10,6 +10,26 @@ use crate::layout::{EnnLayout, StoreType};
 pub(crate) const STORE_IDENTITY_FILE: &str = "store_identity.json";
 const STORE_METADATA_FILE: &str = "metadata.json";
 
+pub(crate) const ORIGINAL_OUTPUTS_FILE: &str = "original_outputs.bin";
+
+pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
+    ennbo_bpann::bpann_remove_store(work_dir)
+        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+    for name in [
+        ORIGINAL_OUTPUTS_FILE,
+        STORE_IDENTITY_FILE,
+        crate::metric_auto::METRIC_STATE_FILE,
+    ] {
+        match std::fs::remove_file(work_dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(ENNError::InvalidParameter(format!("remove {name}: {e}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoreIdentity {
     pub(crate) num_dim: usize,
@@ -52,7 +72,7 @@ pub(crate) fn claim_store_dir(work_dir: &Path) -> Result<(), ENNError> {
         if holds_committed_store(work_dir)? {
             return Err(already_holds_store(work_dir));
         }
-        return crate::input_history::remove_store(work_dir);
+        return remove_store(work_dir);
     }
     if work_dir.join(STORE_METADATA_FILE).exists() {
         return Err(already_holds_store(work_dir));

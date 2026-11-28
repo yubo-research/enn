@@ -3,25 +3,7 @@ use crate::input_history_disk::DiskInputs;
 use ndarray::{Array2, ArrayView2};
 use std::path::Path;
 
-pub(crate) const ORIGINAL_OUTPUTS_FILE: &str = "original_outputs.bin";
-
-pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
-    ennbo_bpann::bpann_remove_store(work_dir)
-        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
-    for name in [
-        ORIGINAL_OUTPUTS_FILE,
-        crate::store_identity::STORE_IDENTITY_FILE,
-        crate::metric_auto::METRIC_STATE_FILE,
-    ] {
-        match std::fs::remove_file(work_dir.join(name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(ENNError::InvalidParameter(format!("remove {name}: {e}")));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
+pub(crate) use crate::store_identity::{remove_store, ORIGINAL_OUTPUTS_FILE};
 
 pub struct InputHistory {
     disk: DiskInputs,

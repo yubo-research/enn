@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::forest_node::{Cut, Node, NIL};
+use super::forest_cut::{Cut, Node, NIL};
 use super::forest_rules::SplitConfig;
 use super::forest_split::{choose_split, Projector};
 use super::forest_tree::{row, Tree};

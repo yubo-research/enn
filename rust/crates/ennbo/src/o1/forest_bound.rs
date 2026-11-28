@@ -1,9 +1,8 @@
 use std::collections::{BinaryHeap, HashSet};
 
-use super::forest_node::Dir;
 use super::forest_rules::ForestRules;
 use super::forest_tree::RowSource;
-use super::search::{fetch_row, weighted_dist2, X_COLUMN};
+use super::row_fetch::{fetch_row, weighted_dist2, X_COLUMN};
 use crate::error::ENNError;
 
 #[derive(PartialEq)]
@@ -21,17 +20,6 @@ impl Ord for Dist {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.total_cmp(&other.0)
     }
-}
-
-pub(crate) fn dual_norm(dir: &Dir, weights: &[f64]) -> f64 {
-    f64::from(dir.scale)
-        * dir
-            .code
-            .iter()
-            .zip(weights)
-            .map(|(&a, w)| f64::from(a) * f64::from(a) / w)
-            .sum::<f64>()
-            .sqrt()
 }
 
 pub(crate) struct Scorer<'w> {
@@ -129,6 +117,7 @@ impl<'w> Scorer<'w> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::o1::forest_cut::{dual_norm, Dir};
 
     #[test]
     fn margins_scale_to_the_current_metric_and_pruning_needs_a_full_top() {

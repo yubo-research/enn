@@ -1,4 +1,4 @@
-use super::forest_node::{Node, NIL};
+use super::forest_cut::{Node, NIL};
 use super::forest_split::{choose_split, Parted, Placed};
 use super::forest_tree::{row, uncovered, Tree};
 use super::lsh::io_error;
@@ -74,7 +74,7 @@ impl Tree {
                 .unwrap_or(3)] += 1;
         }
         let (f0, t0) = (
-            super::forest_order::diag_faults(),
+            super::forest_parts::diag_faults(),
             std::time::Instant::now(),
         );
         let near = self.split_rows(&pages, &ids, id, rows)?;
@@ -88,7 +88,7 @@ impl Tree {
             inv_scale,
         )?;
         self.stats.split_ns += t0.elapsed().as_nanos() as u64;
-        self.stats.split_flt += super::forest_order::diag_faults().saturating_sub(f0);
+        self.stats.split_flt += super::forest_parts::diag_faults().saturating_sub(f0);
         self.nodes.free(&pages[1..])?;
         Ok(Placed::Split(made))
     }
@@ -336,7 +336,7 @@ impl Tree {
         let before = self.stats.gathered;
         self.stats.rebuild_store += uncovered(rows, &ids);
         let (f0, t0) = (
-            super::forest_order::diag_faults(),
+            super::forest_parts::diag_faults(),
             std::time::Instant::now(),
         );
         if self.split.par_above > 0 && ids.len() >= self.split.par_above as usize {
@@ -347,7 +347,7 @@ impl Tree {
             self.build(slot, ids, rows, inv_scale)?;
         }
         self.stats.rebuild_ns += t0.elapsed().as_nanos() as u64;
-        self.stats.rebuild_flt += super::forest_order::diag_faults().saturating_sub(f0);
+        self.stats.rebuild_flt += super::forest_parts::diag_faults().saturating_sub(f0);
         self.nodes.free(&old[1..])?;
         self.stats.rebuild_gathered += self.stats.gathered - before;
         self.stats.rebuilds += 1;

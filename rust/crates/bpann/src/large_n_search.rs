@@ -1,9 +1,8 @@
 use ndarray::Array2;
 use rayon::prelude::*;
 
-use crate::backend::BpannBackend;
 use crate::error::BpannError;
-use crate::index::MmapSearchStore;
+use crate::index::{IncrementalIndex, MmapSearchStore};
 use crate::merge::merge_topk_precomputed_dist_with_self;
 use crate::mmap_store::MmapColumnStore;
 
@@ -69,8 +68,9 @@ fn pending_topk(
         .collect())
 }
 
-pub fn search_indexed_and_pending(
-    backend: &BpannBackend,
+pub(crate) fn search_store_and_pending(
+    index: &IncrementalIndex,
+    train_x: &MmapColumnStore,
     query_rows: &[Vec<f64>],
     dist2s: &mut Array2<f64>,
     indices: &mut Array2<i64>,
@@ -85,7 +85,7 @@ pub fn search_indexed_and_pending(
         x_scale: x_scale_vec,
         num_dim: _,
     } = args;
-    let indexed = backend.index.indexed_rows;
+    let indexed = index.indexed_rows;
     let pending_start = indexed;
     let has_pending = pending_start < total;
     let index_k = if exclude_nearest {
@@ -93,8 +93,7 @@ pub fn search_indexed_and_pending(
     } else {
         k_eff
     };
-    let train_x = &backend.train_x;
-    let per_query: Vec<(Vec<f64>, Vec<i64>)> = query_rows
+        let per_query: Vec<(Vec<f64>, Vec<i64>)> = query_rows
         .par_iter()
         .map(|query_buf| {
             let store = MmapSearchStore {
@@ -103,7 +102,7 @@ pub fn search_indexed_and_pending(
                 x_scale: x_scale_vec,
             };
 
-            let leg_a = if let Some(tree) = backend.index.tree.as_ref().filter(|_| indexed > 0) {
+            let leg_a = if let Some(tree) = index.tree.as_ref().filter(|_| indexed > 0) {
                 crate::index::tree_search::search_tree_refined(
                     tree,
                     query_buf,

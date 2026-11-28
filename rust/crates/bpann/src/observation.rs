@@ -50,6 +50,8 @@ pub fn bpann_validate_index_backend(work_dir: &Path, expected: &str) -> Result<(
     Ok(())
 }
 
+pub const METRIC_MARKER_FILE: &str = "metric_x_scale.json";
+
 const STORE_FILES: &[&str] = &[
     "train_x.bin",
     "train_y.bin",
@@ -57,7 +59,7 @@ const STORE_FILES: &[&str] = &[
     "num_obs.bin",
     "indexed_rows.bin",
     "metadata.json",
-    crate::metric::METRIC_MARKER_FILE,
+    METRIC_MARKER_FILE,
 ];
 const STORE_DIRS: &[&str] = &["index"];
 
