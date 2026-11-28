@@ -46,7 +46,7 @@ pub(crate) fn write_sorted(w: &mut RunWriter, keying: &Keying, order: &[usize], 
     Ok(())
 }
 
-struct Stream {
+pub(crate) struct Stream {
     run: Run,
     buf: Vec<u8>,
     next_block: usize,
@@ -54,12 +54,12 @@ struct Stream {
     at: usize,
     in_buf: usize,
     left: u64,
-    id: u32,
-    x: Vec<f64>,
+    pub id: u32,
+    pub x: Vec<f64>,
 }
 
 impl Stream {
-    fn new(run: Run, shape: &Shape, buf_bytes: usize) -> Self {
+    pub(crate) fn new(run: Run, shape: &Shape, buf_bytes: usize) -> Self {
         let left = run.meta.rows;
         Self {
             run,
@@ -74,7 +74,7 @@ impl Stream {
         }
     }
 
-    fn advance(&mut self, shape: &Shape, io: &mut MergeIo) -> Result<bool, ENNError> {
+    pub(crate) fn advance(&mut self, shape: &Shape, io: &mut MergeIo) -> Result<bool, ENNError> {
         if self.left == 0 {
             return Ok(false);
         }

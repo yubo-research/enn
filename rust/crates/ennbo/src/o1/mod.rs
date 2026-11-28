@@ -76,6 +76,8 @@ mod lsm;
 mod lsm_key;
 mod lsm_keying;
 mod lsm_merge;
+mod lsm_pbuild;
+mod lsm_ptree;
 mod lsm_query;
 mod lsm_run;
 #[cfg(test)]

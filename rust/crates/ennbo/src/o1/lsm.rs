@@ -6,6 +6,7 @@ use super::lsh::io_error;
 use super::lsm_key::Frame;
 use super::lsm_keying::{axis_keys, Keying};
 use super::lsm_merge::{sort_rows, write_sorted, MergeIo, MergeJob, Merger};
+use super::lsm_pbuild::PtBuild;
 use super::lsm_run::{remove_run, Run, RunMeta, RunWriter, Shape};
 use crate::backend::MmapColumnStore;
 use crate::error::ENNError;
@@ -56,6 +57,10 @@ pub(crate) struct LsmMeta {
     pub no_rekey: bool,
     #[serde(default)]
     pub axis_proj: bool,
+    #[serde(default)]
+    pub ptree: bool,
+    #[serde(default)]
+    pub pt_axis: bool,
     pub runs: Vec<RunMeta>,
     pub stats: LsmStats,
 }
@@ -93,6 +98,8 @@ impl LsmIndex {
                 raw_boxes: std::env::var("ENN_LSM_BOX").is_ok_and(|v| v == "raw"),
                 no_rekey: std::env::var("ENN_LSM_REKEY").is_ok_and(|v| v == "off"),
                 axis_proj: axis_keys(d),
+                ptree: super::lsm_pbuild::ptree_selected(),
+                pt_axis: super::lsm_pbuild::ptree_axis(),
                 runs: Vec::new(),
                 stats: LsmStats::default(),
             }
@@ -206,10 +213,15 @@ impl LsmIndex {
             }
             self.meta.frame.fit(&zs, self.shape.m);
         }
-        let (order, zs) = sort_rows(&self.keying, &self.meta.frame, &ids, &x);
         let id = self.take_id();
         let mut w = RunWriter::create(&self.dir, id, self.shape, true)?;
-        write_sorted(&mut w, &self.keying, &order, &ids, &x, &zs)?;
+        match self.meta.ptree {
+            true => self.pt_build(0).write_ordered(&mut w, &ids, &x)?,
+            false => {
+                let (order, zs) = sort_rows(&self.keying, &self.meta.frame, &ids, &x);
+                write_sorted(&mut w, &self.keying, &order, &ids, &x, &zs)?;
+            }
+        }
         let (n, bytes) = w.finish()?;
         let meta = RunMeta { id, level: 0, rows: n, frame: self.meta.frame.clone() };
         self.runs.push(Run::open(&self.dir, &self.shape, meta.clone())?);
@@ -220,6 +232,10 @@ impl LsmIndex {
         st.bytes_written += bytes;
         st.flush_ns += t0.elapsed().as_nanos() as u64;
         self.save()
+    }
+
+    fn pt_build(&self, next_tmp: u64) -> PtBuild<'_> {
+        PtBuild { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame, axis: self.meta.pt_axis, next_tmp }
     }
 
     fn busy(&self, id: u64) -> bool {
@@ -235,9 +251,9 @@ impl LsmIndex {
 
     fn compact(&mut self) -> Result<(), ENNError> {
         while let Some(level) = self.full_level() {
-            match self.step {
-                0 => self.merge_level(level)?,
-                _ => self.start_level(level)?,
+            match self.step == 0 || self.meta.ptree {
+                true => self.merge_level(level)?,
+                false => self.start_level(level)?,
             }
         }
         Ok(())
@@ -271,8 +287,13 @@ impl LsmIndex {
         let rows: u64 = inputs.iter().map(|r| r.meta.rows).sum();
         let out_id = self.take_id();
         let mut next_tmp = (1u64 << 62) | (out_id << 20);
-        let job = MergeJob { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame };
-        let (meta, io) = job.merge(inputs, out_id, level + 1, &mut next_tmp)?;
+        let (meta, io) = match self.meta.ptree {
+            true => self.pt_build(next_tmp).build(inputs, out_id, level + 1)?,
+            false => {
+                let job = MergeJob { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame };
+                job.merge(inputs, out_id, level + 1, &mut next_tmp)?
+            }
+        };
         self.runs.push(Run::open(&self.dir, &self.shape, meta.clone())?);
         self.meta.runs.retain(|r| r.level != level);
         self.meta.runs.push(meta);

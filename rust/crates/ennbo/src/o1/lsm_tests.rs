@@ -52,6 +52,27 @@ fn lsm_axis_keys_with_raw_boxes_are_exact_through_reopen_and_metric_change() {
     exact_through_reopen_and_metric_change();
 }
 
+#[test]
+fn lsm_ptree_layout_is_exact_through_reopen_and_metric_change() {
+    std::env::set_var("ENN_LSM_LAYOUT", "ptree");
+    exact_through_reopen_and_metric_change();
+}
+
+#[test]
+fn lsm_kd_layout_with_raw_boxes_is_exact_through_reopen_and_metric_change() {
+    std::env::set_var("ENN_LSM_LAYOUT", "kd");
+    std::env::set_var("ENN_LSM_BOX", "raw");
+    exact_through_reopen_and_metric_change();
+}
+
+#[test]
+fn lsm_ptree_external_partitioning_is_exact_through_reopen_and_metric_change() {
+    std::env::set_var("ENN_LSM_LAYOUT", "ptree");
+    std::env::set_var("ENN_PT_MEM", "2000");
+    std::env::set_var("ENN_PT_F", "4");
+    exact_through_reopen_and_metric_change();
+}
+
 fn exact_through_reopen_and_metric_change() {
     let (n, d) = (5000, 6);
     let (dir, mut store, x) = build(n, d, 11);

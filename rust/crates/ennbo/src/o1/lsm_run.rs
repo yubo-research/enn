@@ -111,7 +111,10 @@ impl RunWriter {
         shape: Shape,
         with_boxes: bool,
     ) -> Result<Self, ENNError> {
-        let cap = 1 << 20;
+        Self::create_cap(dir, id, shape, with_boxes, 1 << 20)
+    }
+
+    pub(crate) fn create_cap(dir: &Path, id: u64, shape: Shape, with_boxes: bool, cap: usize) -> Result<Self, ENNError> {
         let run = BufWriter::with_capacity(cap, File::create(run_path(dir, id)).map_err(io_error)?);
         let boxes = with_boxes
             .then(|| File::create(box_path(dir, id)).map(|f| BufWriter::with_capacity(1 << 16, f)))
@@ -129,6 +132,10 @@ impl RunWriter {
             blocks: 0,
             bytes: 0,
         })
+    }
+
+    pub(crate) fn rows(&self) -> u64 {
+        self.rows
     }
 
     pub(crate) fn push(&mut self, id: u32, x: &[f64], z: &[f64]) -> Result<(), ENNError> {
