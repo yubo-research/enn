@@ -89,7 +89,7 @@ pub struct MaintStats {
     pub gather_ns: [u64; 5],
     pub split_age: [u64; 4],
     pub near_hits: u64,
-    pub split_diag: [u64; 12],
+    pub split_diag: [u64; 16],
     pub pack_hits: u64,
     pub pack_miss: u64,
     pub flushes: u64,

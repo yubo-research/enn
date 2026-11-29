@@ -71,7 +71,50 @@ pub(crate) fn fill(
     Ok(())
 }
 
+pub(crate) const GATHER_ROWS: usize = 30_000;
+const GATHER_GAP: usize = 30 << 10;
+
 impl Tree {
+    fn held_rows(&self, ids: &[u32]) -> Option<NearRows> {
+        let pre = self.pre.as_ref()?;
+        let near: NearRows = ids.iter().filter_map(|i| pre.get(i).map(|x| (*i, x.clone()))).collect();
+        (!near.is_empty()).then_some(near)
+    }
+
+    pub(crate) fn gather_flush(&self, ids: &[u32], rows: Rows<'_>, inv_scale: &[f64]) -> Result<(NearRows, [u64; 4]), ENNError> {
+        let mut near = NearRows::new();
+        let Some(l) = &self.lrows else {
+            return Ok((near, [0; 4]));
+        };
+        let cap = self.nodes.cap();
+        let mut want = Vec::new();
+        let (mut t_look, mut t_region) = (0u64, 0u64);
+        let t0 = std::time::Instant::now();
+        for (leaf, arriving) in self.batch_leaves(ids, rows, inv_scale, 1)? {
+            let (pages, lids, tail) = self.peek_chain(leaf)?;
+            if tail + arriving <= cap {
+                continue;
+            }
+            let t1 = std::time::Instant::now();
+            for &page in &pages {
+                l.get(page, Some(&lids), &mut near)?;
+            }
+            t_region += t1.elapsed().as_nanos() as u64;
+            want.extend(lids.into_iter().filter(|i| !near.contains_key(i)));
+        }
+        t_look += (t0.elapsed().as_nanos() as u64).saturating_sub(t_region);
+        want.sort_unstable();
+        want.dedup();
+        let t2 = std::time::Instant::now();
+        let d = rows.x.ncols.max(1);
+        let mut xs = Vec::with_capacity(want.len() * d);
+        rows.x.pread_runs(&want, GATHER_GAP, &mut xs)?;
+        for (&i, x) in want.iter().zip(xs.chunks_exact(d)) {
+            near.insert(i, x.to_vec());
+        }
+        Ok((near, [t_look, t_region, t2.elapsed().as_nanos() as u64, want.len() as u64]))
+    }
+
     pub(super) fn split_rows(
         &mut self,
         leaf_pages: &[u32],
@@ -80,7 +123,11 @@ impl Tree {
         rows: Rows<'_>,
     ) -> Result<Option<NearRows>, ENNError> {
         let t0 = std::time::Instant::now();
-        let Some(mut near) = self.near_rows(leaf_pages, ids)? else {
+        let held = self.held_rows(ids);
+        let Some(mut near) = (match held {
+            Some(near) => Some(near),
+            None => self.near_rows(leaf_pages, ids)?,
+        }) else {
             return Ok(None);
         };
         let t1 = std::time::Instant::now();

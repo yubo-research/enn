@@ -39,7 +39,7 @@ pub(crate) struct TreeStats {
     pub rebuild_ns: u64,
     pub split_age: [u64; 4],
     pub near_hits: u64,
-    pub split_diag: [u64; 12],
+    pub split_diag: [u64; 16],
 }
 
 impl TreeStats {
@@ -77,7 +77,7 @@ impl TreeStats {
             .zip(old.split_age)
             .for_each(|(a, b)| *a += b);
         self.near_hits += old.near_hits;
-        for k in 0..12 {
+        for k in 0..16 {
             self.split_diag[k] += old.split_diag[k];
         }
     }
@@ -95,6 +95,7 @@ pub(crate) struct Tree {
     pub(crate) lrows: Option<LeafRows>,
     pub(crate) mixed: bool,
     pub(crate) warm: super::prefetch_gate::Gate,
+    pub(crate) pre: Option<NearRows>,
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +158,7 @@ impl Tree {
             lrows: None,
             mixed: false,
             warm: super::prefetch_gate::Gate::default(),
+            pre: None,
         })
     }
 
@@ -181,6 +183,7 @@ impl Tree {
             lrows,
             mixed: false,
             warm: super::prefetch_gate::Gate::default(),
+            pre: None,
         })
     }
 

@@ -120,3 +120,29 @@ fn deferred_rebuilds_keep_buffered_rows() {
     assert_eq!(occ.reachable_rows, store.len(), "{occ:?}");
     assert_invariants(&store);
 }
+
+#[test]
+fn flush_gather_holds_exact_rows_for_leaves_that_will_split() {
+    std::env::set_var("ENN_CLUSTER_LEAVES", "lazy");
+    let dir = TempDir::new().unwrap();
+    let mut store = buffered(&dir, 1000);
+    let x = uniform(6500, 7);
+    insert_all(&mut store, &x, 100);
+    assert_eq!(store.index.forest().num_rows, 6000);
+    assert_eq!(recall(&store, &uniform(20, 8), 10), 1.0);
+    let forest = store.index.forest();
+    let tree = &forest.trees[0];
+    assert!(tree.pre.is_none());
+    let ids: Vec<u32> = (6000..6500).collect();
+    let rows = super::row_order::Rows::plain(&store.x);
+    let (held, t) = tree.gather_flush(&ids, rows, &forest.invs[0]).unwrap();
+    assert!(t[3] as usize <= held.len(), "{t:?}");
+    assert!(held.len() > 100, "{}", held.len());
+    for (&id, v) in &held {
+        assert!(id < 6000);
+        assert_eq!(v.to_vec(), store.row_x(id as usize).unwrap().to_vec());
+    }
+    store.maintain_index(0).unwrap();
+    assert_invariants(&store);
+    assert_eq!(recall(&store, &uniform(20, 9), 10), 1.0);
+}

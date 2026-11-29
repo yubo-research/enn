@@ -101,10 +101,27 @@ impl Tree {
         } else {
             vec![ids.to_vec()]
         };
-        for chunk in chunks {
-            self.batch_order(&chunk, rows, inv_scale)?
-                .into_iter()
-                .try_for_each(|id| self.insert(id, rows, inv_scale, alpha))?;
+        let sup = super::forest_gather::GATHER_ROWS;
+        let held = self.lrows.is_some() && rows.order.is_none();
+        let mut i = 0;
+        while i < chunks.len() {
+            let (mut j, mut n) = (i, 0);
+            while j < chunks.len() && (n == 0 || n + chunks[j].len() <= sup) {
+                n += chunks[j].len();
+                j += 1;
+            }
+            if held {
+                let (near, t) = self.gather_flush(&chunks[i..j].concat(), rows, inv_scale)?;
+                self.stats.split_diag[12..16].iter_mut().zip(t).for_each(|(a, b)| *a += b);
+                self.pre = Some(near);
+            }
+            for chunk in &chunks[i..j] {
+                self.batch_order(chunk, rows, inv_scale)?
+                    .into_iter()
+                    .try_for_each(|id| self.insert(id, rows, inv_scale, alpha))?;
+            }
+            self.pre = None;
+            i = j;
         }
         Ok(())
     }

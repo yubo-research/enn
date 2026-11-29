@@ -113,7 +113,7 @@ impl Tree {
         }
     }
 
-    fn peek_chain(&self, leaf: u32) -> Result<(Vec<u32>, Vec<u32>, usize), ENNError> {
+    pub(super) fn peek_chain(&self, leaf: u32) -> Result<(Vec<u32>, Vec<u32>, usize), ENNError> {
         let (mut pages, mut ids, mut tail) = (Vec::new(), Vec::new(), 0);
         let mut at = leaf;
         while at != NIL {

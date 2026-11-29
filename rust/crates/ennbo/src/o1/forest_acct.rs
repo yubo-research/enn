@@ -38,7 +38,7 @@ impl ForestIndex {
                 .zip(tree.stats.split_age)
                 .for_each(|(a, b)| *a += b);
             m.near_hits += tree.stats.near_hits;
-            for k in 0..12 {
+            for k in 0..16 {
                 m.split_diag[k] += tree.stats.split_diag[k];
             }
             m.gather_ns[0] += tree.stats.split_ns;
