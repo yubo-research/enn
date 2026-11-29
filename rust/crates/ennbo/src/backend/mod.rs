@@ -4,7 +4,6 @@ pub(crate) mod mmap_column_store;
 
 pub use crate::disk_bpann::DiskBpannEnnBackend;
 pub(crate) use flush_controller::DiskBackendHandle;
-pub(crate) use mmap_column_store::{advise_random, auto_us, latch, query_pread, store_pread};
 pub use mmap_column_store::{MmapColumnStore, TrainRowsAtResult};
 
 use ndarray::{Array1, Array2, ArrayView2};

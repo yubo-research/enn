@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use super::forest_cut::{Node, NIL};
 use super::forest_lrows::NearRows;
-use super::forest_node::{decode, NodeFile};
+use super::forest_node::NodeFile;
 use super::forest_tree::{row, RowSource, SplitRef, Tree};
 use super::io_streams::as_prefetch;
 use super::lsh::io_error;
@@ -75,10 +75,7 @@ fn peek(nodes: &NodeFile, id: u32) -> Result<Node, ENNError> {
     if id == NIL || id >= nodes.num_nodes() {
         return Err(io_error(format!("forest node {id} is out of range")));
     }
-    match nodes.pack.as_ref().and_then(|p| super::forest_npack::copied(p, id)) {
-        Some(raw) => decode(&raw, nodes.cap(), nodes.dim_payload().0),
-        None => nodes.read_disk(id, false),
-    }
+    nodes.read_disk(id, false)
 }
 
 impl Tree {

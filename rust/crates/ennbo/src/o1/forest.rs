@@ -90,8 +90,6 @@ pub struct MaintStats {
     pub split_age: [u64; 4],
     pub near_hits: u64,
     pub split_diag: [u64; 16],
-    pub pack_hits: u64,
-    pub pack_miss: u64,
     pub flushes: u64,
 }
 
@@ -133,8 +131,6 @@ fn file_id(name: &str) -> Option<usize> {
         .flatten()
 }
 
-const AUTO_WINDOW: u64 = 20_000;
-const AUTO_STREAK: u32 = 3;
 
 impl ForestIndex {
     pub(crate) fn open(
@@ -411,9 +407,6 @@ impl ForestIndex {
             .zip(self.invs.par_iter())
             .try_for_each(|(tree, inv)| tree.insert_batch(&ids, src, inv, alpha, group))?;
         self.num_rows = rows.nrows;
-        if let Some(us) = crate::backend::auto_us() {
-            self.auto_advise(rows, us);
-        }
         let (t1, f1) = (std::time::Instant::now(), super::forest_parts::io_marks());
         let budget = fresh.saturating_mul(self.params.repair_rows);
         self.maintain(rows, budget)?;
@@ -432,35 +425,6 @@ impl ForestIndex {
         }
         self.batch_hygiene();
         self.commit()
-    }
-
-    fn auto_advise(&self, rows: &MmapColumnStore, us: f64) {
-        static MARK: std::sync::Mutex<(u64, u64, u32)> = std::sync::Mutex::new((0, 0, 0));
-        let (mut reads, mut ns) = (0, 0);
-        for tree in &self.trees {
-            reads += tree.nodes.counters.reads.load(std::sync::atomic::Ordering::Relaxed);
-            ns += tree.nodes.counters.read_ns.load(std::sync::atomic::Ordering::Relaxed);
-        }
-        let Ok(mut mark) = MARK.lock() else {
-            return;
-        };
-        if reads < mark.0 || ns < mark.1 {
-            *mark = (reads, ns, 0);
-            return;
-        }
-        let dr = reads - mark.0;
-        if dr < AUTO_WINDOW {
-            return;
-        }
-        let mean_us = (ns - mark.1) as f64 / dr as f64 / 1e3;
-        let hot = if mean_us > us { mark.2 + 1 } else { 0 };
-        *mark = (reads, ns, hot);
-        if hot >= AUTO_STREAK && crate::backend::latch() {
-            rows.advise_now();
-            if let Some(o) = &self.order {
-                o.advise_now();
-            }
-        }
     }
 
     pub(crate) fn maintain_now(

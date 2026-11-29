@@ -207,8 +207,6 @@ pub fn index_maint_stats<'py>(py: Python<'py>, model: PyRef<'_, PyEpistemicNeare
     d.set_item("split_age", m.split_age.to_vec())?;
     d.set_item("near_hits", m.near_hits)?;
     d.set_item("split_diag", m.split_diag.to_vec())?;
-    d.set_item("pack_hits", m.pack_hits)?;
-    d.set_item("pack_miss", m.pack_miss)?;
     Ok(Some(d))
 }
 

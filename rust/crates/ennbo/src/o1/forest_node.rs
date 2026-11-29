@@ -2,7 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use super::cache::SharedCache;
 use super::cache_shard::{CacheKey, Cached};
@@ -32,8 +32,6 @@ pub(crate) struct NodeCounters {
     pub read_ns: AtomicU64,
     pub leaf_ns: AtomicU64,
     pub leaf_reads: AtomicU64,
-    pub pack_hits: AtomicU64,
-    pub pack_miss: AtomicU64,
 }
 
 pub(crate) struct NodeFile {
@@ -46,7 +44,6 @@ pub(crate) struct NodeFile {
     num_nodes: u32,
     uid: u64,
     cache: SharedCache,
-    pub(crate) pack: Option<Mutex<super::forest_npack::Pack>>,
     pub(crate) counters: NodeCounters,
 }
 
@@ -60,11 +57,6 @@ fn get_u32(buf: &[u8], at: usize) -> u32 {
 
 fn get_thr(buf: &[u8]) -> f64 {
     f64::from_le_bytes(buf[16..24].try_into().expect("thr field"))
-}
-
-fn interior_only() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("ENN_CACHE_INTERIOR").is_some())
 }
 
 pub(crate) fn record_bytes(cap: usize, payload: usize) -> usize {
@@ -192,7 +184,6 @@ impl NodeFile {
             num_nodes: 1,
             uid: next_uid(),
             cache: None,
-            pack: super::forest_npack::from_env(record_bytes(cap, payload)),
             counters: NodeCounters::default(),
         };
         let root = nf.alloc()?;
@@ -238,7 +229,6 @@ impl NodeFile {
             num_nodes,
             uid: next_uid(),
             cache: None,
-            pack: super::forest_npack::from_env(record_bytes(cap, payload)),
             counters: NodeCounters::default(),
         })
     }
@@ -296,63 +286,16 @@ impl NodeFile {
         if id == NIL || id >= self.num_nodes {
             return Err(io_error(format!("forest node {id} is out of range")));
         }
-        if let Some(raw) = self
-            .pack
-            .as_ref()
-            .and_then(|p| super::forest_npack::copied(p, id))
-        {
-            self.counters.pack_hits.fetch_add(1, Ordering::Relaxed);
-            return decode(&raw, self.cap, self.dim);
-        }
         let Some(cache) = &self.cache else {
-            let node = self.read_disk(id, true)?;
-            if let Some(pack) = &self.pack {
-                let raw = encode(&node, self.cap, self.payload);
-                super::forest_npack::store(
-                    pack,
-                    id,
-                    matches!(node, Node::Split { .. }),
-                    &raw,
-                    true,
-                    &self.counters.pack_miss,
-                );
-            }
-            return Ok(node);
+            return self.read_disk(id, true);
         };
         match cache.get(&self.key(id)) {
-            Some(Cached::Node(n)) if !interior_only() || matches!(&*n, Node::Split { .. }) => {
-                let node = (*n).clone();
-                if let Some(pack) = &self.pack {
-                    let raw = encode(&node, self.cap, self.payload);
-                    super::forest_npack::store(
-                        pack,
-                        id,
-                        matches!(node, Node::Split { .. }),
-                        &raw,
-                        false,
-                        &self.counters.pack_miss,
-                    );
-                }
-                return Ok(node);
-            }
+            Some(Cached::Node(n)) => return Ok((*n).clone()),
             Some(Cached::Row(_)) => return Err(io_error("forest node cache entry holds a row")),
-            Some(Cached::Node(_)) | None => {}
+            None => {}
         }
         let node = self.read_disk(id, true)?;
-        if !interior_only() || matches!(node, Node::Split { .. }) {
-            cache.put(self.key(id), Cached::Node(Arc::new(node.clone())));
-        }
-        if let Some(pack) = &self.pack {
-            let raw = encode(&node, self.cap, self.payload);
-            super::forest_npack::store(
-                pack,
-                id,
-                matches!(node, Node::Split { .. }),
-                &raw,
-                true,
-                &self.counters.pack_miss,
-            );
-        }
+        cache.put(self.key(id), Cached::Node(Arc::new(node.clone())));
         Ok(node)
     }
 
@@ -379,14 +322,6 @@ impl NodeFile {
         );
         self.counters.leaf_reads.fetch_add(
             old.counters.leaf_reads.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        self.counters.pack_hits.fetch_add(
-            old.counters.pack_hits.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        self.counters.pack_miss.fetch_add(
-            old.counters.pack_miss.load(Ordering::Relaxed),
             Ordering::Relaxed,
         );
     }
@@ -440,23 +375,13 @@ impl NodeFile {
         super::io_streams::wrote(super::io_streams::Stream::Node, self.offset(id), raw.len());
         if let Some(cache) = &self.cache {
             match &written {
-                Ok(()) if !interior_only() || matches!(node, Node::Split { .. }) => {
+                Ok(()) => {
                     cache.put(self.key(id), Cached::Node(Arc::new(node.clone())))
                 }
                 _ => cache.remove(&self.key(id)),
             }
         }
         written?;
-        if let Some(pack) = &self.pack {
-            super::forest_npack::store(
-                pack,
-                id,
-                matches!(node, Node::Split { .. }),
-                &raw,
-                false,
-                &self.counters.pack_miss,
-            );
-        }
         self.counters.writes.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }

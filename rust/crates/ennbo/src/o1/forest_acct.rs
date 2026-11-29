@@ -58,16 +58,6 @@ impl ForestIndex {
                 .counters
                 .leaf_reads
                 .load(std::sync::atomic::Ordering::Relaxed);
-            m.pack_hits += tree
-                .nodes
-                .counters
-                .pack_hits
-                .load(std::sync::atomic::Ordering::Relaxed);
-            m.pack_miss += tree
-                .nodes
-                .counters
-                .pack_miss
-                .load(std::sync::atomic::Ordering::Relaxed);
         }
         m
     }

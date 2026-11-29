@@ -102,15 +102,6 @@ pub(crate) fn remove_other_generations(dir: &Path, keep: Option<u64>) -> Result<
 }
 
 impl RowOrder {
-    pub(crate) fn advise_now(&self) {
-        self.copy.advise_now();
-        let name = Path::new("o1f_xo_map.bin");
-        crate::backend::advise_random(name, &self.map, |a| self.map.advise(a));
-        if let Some(c) = &self.codes {
-            c.advise_now();
-        }
-    }
-
     pub(crate) fn open(dir: &Path, ncols: usize, nrows: usize) -> Result<Option<Self>, ENNError> {
         let state: Option<OrderState> = bpann_read_json(&dir.join(ROW_ORDER_FILE)).ok().flatten();
         let opened = state
@@ -132,7 +123,6 @@ impl RowOrder {
         )?;
         let map_path = file_path(dir, s.generation, "map");
         let map = unsafe { Mmap::map(&open_rw(&map_path, false)?) }.map_err(io_error)?;
-        crate::backend::advise_random(&map_path, &map, |a| map.advise(a));
         if map.len() != 4 * s.rows {
             return Err(io_error("row order map has the wrong length"));
         }
@@ -183,7 +173,7 @@ impl<'a> Rows<'a> {
     }
 
     pub(crate) fn mapped(&self, i: usize) -> Result<Cow<'a, [f64]>, ENNError> {
-        self.fetch(i, crate::backend::store_pread())
+        self.fetch(i, false)
     }
 
     pub(crate) fn fetch(&self, i: usize, pread: bool) -> Result<Cow<'a, [f64]>, ENNError> {

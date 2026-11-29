@@ -32,7 +32,7 @@ pub(crate) fn fetch_row<'a>(
 ) -> Result<RowRef<'a>, ENNError> {
     let Some(cache) = cache.filter(|c| c.caches_rows()) else {
         return store
-            .fetch(i, crate::backend::query_pread())
+            .fetch(i, false)
             .map(|r| match r {
                 std::borrow::Cow::Borrowed(r) => RowRef::Mapped(r),
                 std::borrow::Cow::Owned(r) => RowRef::Shared(r.into()),

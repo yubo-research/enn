@@ -63,7 +63,6 @@ impl OrderBuild {
         let map_file = row_order::open_rw(&map_path, true)?;
         map_file.set_len(4 * rows as u64).map_err(io_error)?;
         let mut map = unsafe { MmapMut::map_mut(&map_file) }.map_err(io_error)?;
-        crate::backend::advise_random(&map_path, &map, |a| map.advise(a));
         map.fill(0xff);
         let copy_path = row_order::file_path(dir, generation, "copy");
         row_order::remove_if_present(&copy_path)?;

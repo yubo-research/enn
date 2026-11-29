@@ -1,4 +1,4 @@
-use memmap2::{Advice, MmapMut};
+use memmap2::MmapMut;
 use ndarray::{Array2, ArrayView2};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
@@ -10,59 +10,6 @@ pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
 
 const MMAP_GROW_ROWS: usize = 64;
 const MAX_RUN_BYTES: usize = 1 << 20;
-
-static LATCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn auto_us() -> Option<f64> {
-    static US: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    *US.get_or_init(|| std::env::var("ENN_ADV_AUTO_US").ok().and_then(|v| v.parse().ok()))
-}
-
-fn pread_mode() -> u8 {
-    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("ENN_STORE_PREAD").as_deref() {
-        Ok("1") => 2,
-        Ok("build") => 1,
-        _ => 0,
-    })
-}
-
-pub(crate) fn store_pread() -> bool {
-    pread_mode() >= 1
-}
-
-pub(crate) fn query_pread() -> bool {
-    pread_mode() >= 2
-}
-
-pub(crate) fn latch() -> bool {
-    !LATCHED.swap(true, std::sync::atomic::Ordering::Relaxed)
-}
-
-pub(crate) fn random_access(path: &std::path::Path) -> bool {
-    static SPEC: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    let Some(spec) = SPEC.get_or_init(|| std::env::var("ENN_ADV_RANDOM").ok()) else {
-        return false;
-    };
-    let armed = auto_us().is_none() || LATCHED.load(std::sync::atomic::Ordering::Relaxed);
-    armed && spec_matches(spec, path)
-}
-
-pub(crate) fn spec_matches(spec: &str, path: &std::path::Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    spec.split(',')
-        .any(|t| t == "1" || t == "all" || (!t.is_empty() && name.contains(t)))
-}
-
-pub(crate) fn advise_random(
-    path: &std::path::Path,
-    map: &[u8],
-    advise: impl FnOnce(Advice) -> std::io::Result<()>,
-) {
-    if !map.is_empty() && random_access(path) {
-        let _ = advise(Advice::Random);
-    }
-}
 
 pub struct MmapColumnStore {
     #[allow(dead_code)]
@@ -95,7 +42,6 @@ impl MmapColumnStore {
         self.mmap = unsafe {
             MmapMut::map_mut(&self.file).map_err(|e| ENNError::InvalidParameter(e.to_string()))?
         };
-        advise_random(&self.path, &self.mmap, |a| self.mmap.advise(a));
         Ok(())
     }
 
@@ -133,7 +79,6 @@ impl MmapColumnStore {
         let mmap = unsafe {
             MmapMut::map_mut(&file).map_err(|e| ENNError::InvalidParameter(e.to_string()))?
         };
-        advise_random(&path, &mmap, |a| mmap.advise(a));
         Ok(Self {
             path,
             ncols,
@@ -186,10 +131,6 @@ impl MmapColumnStore {
         let slice: &[f64] =
             unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f64, self.ncols) };
         Ok(slice)
-    }
-
-    pub(crate) fn advise_now(&self) {
-        advise_random(&self.path, &self.mmap, |a| self.mmap.advise(a));
     }
 
     pub(crate) fn file_handle(&self) -> Result<File, ENNError> {
@@ -353,16 +294,6 @@ impl MmapColumnStore {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn random_advice_spec_matches_file_name_tokens() {
-        use super::spec_matches;
-        let x = std::path::Path::new("/tmp/s/o1_x.bin");
-        let copy = std::path::Path::new("/tmp/s/o1f_xo_copy_14.bin");
-        assert!(spec_matches("1", x) && spec_matches("all", copy));
-        assert!(spec_matches("map,o1_x", x) && !spec_matches("map,o1_x", copy));
-        assert!(spec_matches("copy", copy) && !spec_matches("", copy));
-    }
-
     use super::*;
     use ndarray::array;
 

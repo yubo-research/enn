@@ -100,15 +100,9 @@ pub(crate) struct RowCodes {
 }
 
 impl RowCodes {
-    pub(crate) fn advise_now(&self) {
-        let name = std::path::Path::new("o1f_xo_code.bin");
-        crate::backend::advise_random(name, &self.map, |a| self.map.advise(a));
-    }
-
     pub(crate) fn open(path: &Path, ncols: usize, rows: usize) -> Option<Self> {
         let file = File::open(path).ok()?;
         let map = unsafe { Mmap::map(&file) }.ok()?;
-        crate::backend::advise_random(path, &map, |a| map.advise(a));
         (map.len() == code_file_bytes(rows, ncols) && ncols > 0).then_some(Self { map, ncols })
     }
 
