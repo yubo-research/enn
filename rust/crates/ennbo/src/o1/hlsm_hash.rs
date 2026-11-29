@@ -174,6 +174,19 @@ pub(crate) fn lut_score(lut: &[f64], code: &[u8], d: usize) -> f64 {
     (0..d).map(|j| lut[4 * j + usize::from((code[j / 4] >> (2 * (j % 4))) & 3)]).sum()
 }
 
+pub(crate) fn byte_lut(lut: &[f64], d: usize) -> Vec<f64> {
+    let mut out = vec![0.0; code_bytes(d) * 256];
+    for (at, o) in out.iter_mut().enumerate() {
+        let (p, v) = (at / 256, at % 256);
+        *o = (0..4).filter(|c| 4 * p + c < d).map(|c| lut[4 * (4 * p + c) + ((v >> (2 * c)) & 3)]).sum();
+    }
+    out
+}
+
+pub(crate) fn byte_score(lut8: &[f64], code: &[u8]) -> f64 {
+    code.iter().enumerate().map(|(p, &v)| lut8[256 * p + usize::from(v)]).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +216,7 @@ mod tests {
         let mut zq = vec![0.0; 3];
         h.project(&q, &scale, &mut zq);
         let lut = book.lut_lb(&q, &w);
+        let lut8 = byte_lut(&lut, d);
         let mut z = vec![0.0; 3];
         let mut code = vec![0u8; code_bytes(d)];
         let mut tight = 0;
@@ -211,6 +225,7 @@ mod tests {
             let hb = h.proj_lb2(&zq, h.key(r, &f, &mut z), &f);
             book.encode(r, &mut code);
             let cb = lut_score(&lut, &code, d);
+            assert!((byte_score(&lut8, &code) - cb).abs() <= 1e-12 * (1.0 + cb), "byte and coordinate code bounds differ");
             assert!(hb <= truth * (1.0 + 1e-9) + 1e-12 && cb <= truth * (1.0 + 1e-9) + 1e-12);
             tight += usize::from(hb > 0.5 * truth);
         }

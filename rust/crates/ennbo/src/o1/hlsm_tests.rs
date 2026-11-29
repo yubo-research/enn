@@ -120,3 +120,26 @@ fn hlsm_per_run_frames_resolve_a_converging_trajectory() {
     let recall = hit as f64 / (10 * q.nrows()) as f64;
     assert!(recall > 0.8, "recall@10 on a converging trajectory = {recall}");
 }
+
+#[test]
+fn hlsm_one_table_scan_is_exact_unbounded_and_keeps_the_best_candidates() {
+    std::env::set_var("ENN_E_L", "1");
+    std::env::set_var("ENN_E_WIN", "1e12");
+    let (n, d) = (6000, 9);
+    let (_dir, mut store, x) = build(n, d, 17, 400);
+    assert!(store.occupancy().unwrap().disk_nodes > 0);
+    let mut rng = StdRng::seed_from_u64(4);
+    let q = Array2::from_shape_fn((20, d), |_| rng.gen::<f64>());
+    store.set_probe_budget(1, usize::MAX).unwrap();
+    let (_, idx) = store.search(&q.view(), 10, false).unwrap();
+    for i in 0..q.nrows() {
+        assert_eq!(idx.row(i).to_vec(), exact(&x, &q.row(i).to_vec(), 10), "query {i}");
+    }
+    store.set_probe_budget(1, 200).unwrap();
+    let (_, idx) = store.search(&q.view(), 10, false).unwrap();
+    let hit: usize = (0..q.nrows()).map(|i| {
+        let want = exact(&x, &q.row(i).to_vec(), 10);
+        idx.row(i).iter().filter(|j| want.contains(j)).count()
+    }).sum();
+    assert!(hit as f64 / (10 * q.nrows()) as f64 > 0.95, "recall@10 with rerank 200 = {hit}/200");
+}
