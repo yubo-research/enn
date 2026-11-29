@@ -341,7 +341,8 @@ impl O1Index {
         max_rows: usize,
     ) -> Result<usize, ENNError> {
         match self {
-            Self::Lsh(_) | Self::Lsm(_) | Self::Hlsm(_) | Self::Graph(_) => Ok(0),
+            Self::Lsm(l) => l.maintain(max_rows as u64),
+            Self::Lsh(_) | Self::Hlsm(_) | Self::Graph(_) => Ok(0),
             Self::Forest(f) => f.maintain_now(rows, max_rows),
         }
     }

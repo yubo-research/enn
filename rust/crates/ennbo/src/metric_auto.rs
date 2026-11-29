@@ -42,7 +42,7 @@ fn floored_log(w: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-fn release_loo_pages() {
+pub(crate) fn release_free_heap() {
     #[cfg(target_os = "linux")]
     {
         extern "C" {
@@ -282,7 +282,7 @@ impl AutoMetric {
                 .map(|(t, w)| (t / w).ln().abs())
                 .fold(0.0, f64::max);
         if n >= 512 {
-            release_loo_pages();
+            release_free_heap();
         }
         if change > AUTO_RESCALE_TOL {
             return Ok(Some(self.set_weights(&target)?));

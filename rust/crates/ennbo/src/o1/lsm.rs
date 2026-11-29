@@ -5,7 +5,8 @@ use std::time::Instant;
 use super::lsh::io_error;
 use super::lsm_key::Frame;
 use super::lsm_keying::{axis_keys, Keying};
-use super::lsm_merge::{sort_rows, write_sorted, MergeIo, MergeJob, Merger};
+use super::lsm_merge::{sort_rows, write_sorted, MergeIo, MergeJob};
+use super::lsm_pace::Job;
 use super::lsm_pbuild::PtBuild;
 use super::lsm_run::{remove_run, Run, RunMeta, RunWriter, Shape};
 use crate::backend::MmapColumnStore;
@@ -37,6 +38,8 @@ pub(crate) struct LsmStats {
     pub rehashes: u64,
     #[serde(default)]
     pub backlog: u64,
+    #[serde(default)]
+    pub sync_ns: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,7 +78,7 @@ pub(crate) struct LsmIndex {
     pub(crate) span: usize,
     pub(crate) n: usize,
     step: u64,
-    active: Vec<Merger>,
+    active: Vec<Job>,
 }
 
 impl LsmIndex {
@@ -124,7 +127,8 @@ impl LsmIndex {
         Ok(index)
     }
 
-    fn save(&self) -> Result<(), ENNError> {
+    fn save(&mut self) -> Result<(), ENNError> {
+        self.meta.stats.sync_ns = super::lsm_wb::SYNC_NS.load(std::sync::atomic::Ordering::Relaxed);
         ennbo_bpann::bpann_write_json(&self.dir.join(LSM_META), &self.meta).map_err(io_error)
     }
 
@@ -149,30 +153,50 @@ impl LsmIndex {
             self.compact()?;
         }
         if self.step > 0 {
-            self.advance(self.step.saturating_mul(new))?;
+            self.advance(new, 0)?;
         }
         Ok(())
     }
 
-    fn advance(&mut self, rows: u64) -> Result<(), ENNError> {
+    pub(crate) fn maintain(&mut self, rows: u64) -> Result<usize, ENNError> {
+        self.compact()?;
+        if !self.active.is_empty() {
+            self.advance(0, rows)?;
+        }
+        self.save()?;
+        Ok(self.active.iter().map(Job::left).sum::<u64>() as usize)
+    }
+
+    fn advance(&mut self, new: u64, extra: u64) -> Result<(), ENNError> {
         let t0 = Instant::now();
+        let z_rows = self.step.saturating_mul(new).saturating_add(extra);
         let mut i = 0;
         while i < self.active.len() {
-            if self.active[i].step(rows)? {
-                let mg = self.active.swap_remove(i);
-                self.publish(mg, &t0)?;
-            } else {
-                i += 1;
+            match matches!(self.active[i], Job::Z(_)) && self.active[i].step(z_rows)?.is_some() {
+                true => {
+                    let mg = self.active.swap_remove(i);
+                    self.publish(mg, &t0)?;
+                }
+                false => i += 1,
             }
+        }
+        let mut credit = extra.saturating_add(self.active.iter().map(|j| j.need(new, self.step)).sum());
+        while let (true, Some(i)) = (credit > 0, super::lsm_pace::next_pt(&self.active)) {
+            let Some(unspent) = self.active[i].step(credit)? else {
+                break;
+            };
+            credit = unspent;
+            let mg = self.active.swap_remove(i);
+            self.publish(mg, &t0)?;
         }
         self.meta.stats.merge_ns += t0.elapsed().as_nanos() as u64;
         self.compact()?;
-        self.meta.stats.backlog = self.active.iter().map(|m| m.total - m.done).sum();
+        self.meta.stats.backlog = self.active.iter().map(Job::left).sum();
         Ok(())
     }
 
-    fn publish(&mut self, mg: Merger, t0: &Instant) -> Result<(), ENNError> {
-        let inputs = mg.inputs.clone();
+    fn publish(&mut self, mg: Job, t0: &Instant) -> Result<(), ENNError> {
+        let inputs = mg.inputs().to_vec();
         let (meta, io) = mg.finish()?;
         self.runs.retain(|r| !inputs.contains(&r.meta.id));
         self.meta.runs.retain(|r| !inputs.contains(&r.id));
@@ -235,28 +259,34 @@ impl LsmIndex {
     }
 
     fn pt_build(&self, next_tmp: u64) -> PtBuild<'_> {
-        PtBuild { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame, axis: self.meta.pt_axis, next_tmp }
+        let (dir, shape, keying, frame, axis) = (&self.dir, self.shape, &self.keying, &self.meta.frame, self.meta.pt_axis);
+        PtBuild { dir, shape, keying, frame, axis, next_tmp, pace: None, credit: std::cell::Cell::new(0) }
     }
 
     fn busy(&self, id: u64) -> bool {
-        self.active.iter().any(|m| m.inputs.contains(&id))
+        self.active.iter().any(|m| m.inputs().contains(&id))
     }
 
     fn full_level(&self) -> Option<u32> {
         let top = self.meta.runs.iter().map(|r| r.level).max()?;
         (0..=top)
-            .filter(|&l| !self.active.iter().any(|m| m.level == l + 1))
+            .filter(|&l| !self.active.iter().any(|m| m.level() == l + 1))
             .find(|&l| self.meta.runs.iter().filter(|r| r.level == l && !self.busy(r.id)).count() >= self.meta.ratio)
     }
 
     fn compact(&mut self) -> Result<(), ENNError> {
         while let Some(level) = self.full_level() {
-            match self.step == 0 || self.meta.ptree {
+            match self.step == 0 || self.small_merge(level) {
                 true => self.merge_level(level)?,
                 false => self.start_level(level)?,
             }
         }
         Ok(())
+    }
+
+    fn small_merge(&self, level: u32) -> bool {
+        let rows: u64 = self.meta.runs.iter().filter(|r| r.level == level).map(|r| r.rows).sum();
+        self.meta.ptree && rows <= 2 * super::lsm_pbuild::mem_rows_of(&self.shape)
     }
 
     fn start_level(&mut self, level: u32) -> Result<(), ENNError> {
@@ -267,11 +297,19 @@ impl LsmIndex {
             .filter(|r| r.level == level && !self.busy(r.id))
             .map(|r| Run::open_bare(&self.dir, r.clone()))
             .collect::<Result<_, _>>()?;
-        let rows = inputs.iter().map(|r| r.meta.rows).sum();
+        let rows: u64 = inputs.iter().map(|r| r.meta.rows).sum();
         let out_id = self.take_id();
         let mut next_tmp = (1u64 << 62) | (out_id << 20);
-        let job = MergeJob { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame };
-        let mg = job.start(inputs, out_id, level + 1, &mut next_tmp)?;
+        let mg = match self.meta.ptree {
+            true => {
+                let spec = super::lsm_pacer::PtSpec { dir: self.dir.clone(), shape: self.shape, keying: self.keying.clone(), frame: self.meta.frame.clone(), axis: self.meta.pt_axis, next_tmp };
+                Job::Pt(super::lsm_pace::PtJob::spawn(spec, inputs, out_id, level + 1, (self.n as u64, (rows / 2).max(1)))?)
+            }
+            false => {
+                let job = MergeJob { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame };
+                Job::Z(Box::new(job.start(inputs, out_id, level + 1, &mut next_tmp)?))
+            }
+        };
         self.meta.stats.merges += 1;
         self.meta.stats.max_merge_rows = self.meta.stats.max_merge_rows.max(rows);
         self.meta.stats.merged_rows += rows;

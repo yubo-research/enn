@@ -172,7 +172,7 @@ impl RunWriter {
     pub(crate) fn finish(mut self) -> Result<(u64, u64), ENNError> {
         self.end_block()?;
         let run = self.run.into_inner().map_err(|e| io_error(e.into_error()))?;
-        run.sync_data().map_err(io_error)?;
+        super::lsm_wb::sync(&run)?;
         if let Some(b) = self.boxes.take() {
             b.into_inner().map_err(|e| io_error(e.into_error()))?;
             self.bytes += build_upper(&self.box_file, &self.shape, self.blocks)?;
@@ -210,7 +210,7 @@ fn build_upper(path: &Path, shape: &Shape, blocks: usize) -> Result<u64, ENNErro
             written += out.len() as u64;
         }
     }
-    f.sync_data().map_err(io_error)?;
+    super::lsm_wb::sync(&f)?;
     Ok(written)
 }
 

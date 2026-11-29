@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::path::Path;
 
 use super::lsm_key::Frame;
 use super::lsm_keying::Keying;
 use super::lsm_merge::{MergeIo, Stream};
+use super::lsm_pacer::{Pacer, PtSpec};
 use super::lsm_ptree::{Layout, Top};
 use super::lsm_run::{block_row, remove_run, Run, RunMeta, RunWriter, Shape};
 use crate::error::ENNError;
@@ -63,19 +65,55 @@ pub(crate) struct PtBuild<'a> {
     pub frame: &'a Frame,
     pub axis: bool,
     pub next_tmp: u64,
+    pub pace: Option<&'a Pacer>,
+    pub credit: Cell<u64>,
+}
+
+pub(crate) fn mem_rows_of(shape: &Shape) -> u64 {
+    (env_num("ENN_PT_MEM", 4 << 20) / shape.row_bytes()).max(2 * shape.per) as u64
+}
+
+fn fan_of(rows: u64, mem: u64) -> u64 {
+    (2 * rows).div_ceil(mem).next_power_of_two().clamp(2, env_num("ENN_PT_F", 64).max(2) as u64)
+}
+
+pub(crate) fn work_rows(shape: &Shape, rows: u64) -> u64 {
+    let mem = mem_rows_of(shape);
+    let (mut m, mut passes) = (rows, 1);
+    while m > mem && passes <= MAX_DEPTH as u64 {
+        m /= fan_of(m, mem);
+        passes += 1;
+    }
+    rows * passes
 }
 
 fn total_rows(runs: &[Run]) -> u64 {
     runs.iter().map(|r| r.meta.rows).sum()
 }
 
-impl PtBuild<'_> {
+impl<'a> PtBuild<'a> {
+    pub(crate) fn paced(spec: &'a PtSpec, pace: &'a Pacer, credit: u64) -> Self {
+        let (dir, shape, keying, frame, axis, next_tmp) = (&spec.dir, spec.shape, &spec.keying, &spec.frame, spec.axis, spec.next_tmp);
+        Self { dir, shape, keying, frame, axis, next_tmp, pace: Some(pace), credit: Cell::new(credit) }
+    }
+
+    fn tick(&self) -> Result<(), ENNError> {
+        let Some(p) = self.pace else {
+            return Ok(());
+        };
+        while self.credit.get() == 0 {
+            self.credit.set(p.take()?);
+        }
+        self.credit.set(self.credit.get() - 1);
+        Ok(())
+    }
+
     fn layout(&self) -> Layout<'_> {
         Layout { d: self.shape.d, per: self.shape.per, scale: &self.frame.scale, axis: self.axis }
     }
 
     fn mem_rows(&self) -> u64 {
-        (env_num("ENN_PT_MEM", 4 << 20) / self.shape.row_bytes()).max(2 * self.shape.per) as u64
+        mem_rows_of(&self.shape)
     }
 
     fn sample_rows(&self, fan: usize) -> usize {
@@ -132,6 +170,7 @@ impl PtBuild<'_> {
         for run in src {
             let mut st = Stream::new(run, &self.shape, 1 << 20);
             while st.advance(&self.shape, io)? {
+                self.tick()?;
                 f(st.id, &st.x)?;
             }
         }
@@ -143,7 +182,7 @@ impl PtBuild<'_> {
         if n <= self.mem_rows() || depth >= MAX_DEPTH || sample.len() < 2 * self.shape.d {
             return self.place_chunks(src, w, io);
         }
-        let fan = ((2 * n).div_ceil(self.mem_rows()) as usize).next_power_of_two().clamp(2, env_num("ENN_PT_F", 64).max(2));
+        let fan = fan_of(n, self.mem_rows()) as usize;
         let top = Top::fit(&self.layout(), &sample, w.rows(), n, fan);
         let parts = self.route(src, &top, fan, io)?;
         for (part, samp) in parts {

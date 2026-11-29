@@ -76,10 +76,15 @@ mod lsm;
 mod lsm_key;
 mod lsm_keying;
 mod lsm_merge;
+mod lsm_pace;
+mod lsm_pacer;
+#[cfg(test)]
+mod lsm_pace_tests;
 mod lsm_pbuild;
 mod lsm_ptree;
 mod lsm_query;
 mod lsm_run;
+mod lsm_wb;
 #[cfg(test)]
 mod lsm_tests;
 mod pending;

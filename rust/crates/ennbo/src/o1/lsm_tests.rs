@@ -73,6 +73,15 @@ fn lsm_ptree_external_partitioning_is_exact_through_reopen_and_metric_change() {
     exact_through_reopen_and_metric_change();
 }
 
+#[test]
+fn lsm_paced_ptree_builds_are_exact_while_in_progress_and_through_reopen() {
+    std::env::set_var("ENN_LSM_LAYOUT", "ptree");
+    std::env::set_var("ENN_LSM_STEP", "1");
+    std::env::set_var("ENN_PT_MEM", "2000");
+    std::env::set_var("ENN_PT_F", "4");
+    exact_through_reopen_and_metric_change();
+}
+
 fn exact_through_reopen_and_metric_change() {
     let (n, d) = (5000, 6);
     let (dir, mut store, x) = build(n, d, 11);
@@ -151,5 +160,32 @@ fn lsm_incremental_merges_with_metric_changes_stay_exact() {
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();
     for i in 0..q.nrows() {
         assert_eq!(idx.row(i).to_vec(), exact(&all, &q.row(i).to_vec(), 10), "query {i}");
+    }
+}
+
+#[test]
+fn lsm_maintain_drains_paced_builds_after_reopen() {
+    std::env::set_var("ENN_LSM_LAYOUT", "kd");
+    std::env::set_var("ENN_LSM_STEP", "1");
+    std::env::set_var("ENN_PT_MEM", "2000");
+    let (n, d) = (6000, 4);
+    let (dir, store, x) = build(n, d, 8);
+    let levels = |p: &std::path::Path| -> Vec<u64> {
+        let m: super::lsm::LsmMeta = ennbo_bpann::bpann_read_json(&p.join(super::lsm::LSM_META)).unwrap().unwrap();
+        let mut c = vec![0u64; 16];
+        m.runs.iter().for_each(|r| c[r.level as usize] += 1);
+        c
+    };
+    drop(store);
+    assert!(levels(dir.path()).iter().any(|&c| c >= 4), "a paced build was cut off by the reopen: {:?}", levels(dir.path()));
+    let mut store = O1Store::open_forest(dir.path().to_path_buf(), d, 1).unwrap();
+    while store.maintain_index(usize::MAX).unwrap() > 0 {}
+    assert!(levels(dir.path()).iter().all(|&c| c < 4), "maintenance merged every full level: {:?}", levels(dir.path()));
+    store.set_probe_budget(1, usize::MAX).unwrap();
+    let mut rng = StdRng::seed_from_u64(1);
+    let q = Array2::from_shape_fn((10, d), |_| rng.gen::<f64>());
+    let (_, idx) = store.search(&q.view(), 10, false).unwrap();
+    for i in 0..q.nrows() {
+        assert_eq!(idx.row(i).to_vec(), exact(&x, &q.row(i).to_vec(), 10), "query {i}");
     }
 }
