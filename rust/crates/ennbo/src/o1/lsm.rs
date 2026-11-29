@@ -310,7 +310,7 @@ impl LsmIndex {
         let mg = match self.meta.ptree {
             true => {
                 let spec = super::lsm_pacer::PtSpec { dir: self.dir.clone(), shape: self.shape, keying: self.keying.clone(), frame: self.meta.frame.clone(), axis: self.meta.pt_axis, next_tmp };
-                Job::Pt(super::lsm_pace::PtJob::spawn(spec, inputs, out_id, level + 1, (self.n as u64, (rows / 2).max(1)))?)
+                Job::Pt(super::lsm_pace::PtJob::spawn(spec, inputs, out_id, level + 1, (self.n as u64, super::lsm_pace::window_of(rows)))?)
             }
             false => {
                 let job = MergeJob { dir: &self.dir, shape: self.shape, keying: &self.keying, frame: &self.meta.frame };

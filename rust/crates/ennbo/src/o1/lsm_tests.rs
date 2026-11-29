@@ -168,7 +168,7 @@ fn lsm_maintain_drains_paced_builds_after_reopen() {
     std::env::set_var("ENN_LSM_LAYOUT", "kd");
     std::env::set_var("ENN_LSM_STEP", "1");
     std::env::set_var("ENN_PT_MEM", "2000");
-    let (n, d) = (6000, 4);
+    let (n, d) = (19500, 4);
     let (dir, store, x) = build(n, d, 8);
     let levels = |p: &std::path::Path| -> Vec<u64> {
         let m: super::lsm::LsmMeta = ennbo_bpann::bpann_read_json(&p.join(super::lsm::LSM_META)).unwrap().unwrap();

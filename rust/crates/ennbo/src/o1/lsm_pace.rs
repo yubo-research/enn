@@ -108,6 +108,12 @@ impl Job {
     }
 }
 
+const WINDOW_DIV: u64 = 30;
+
+pub(crate) fn window_of(rows: u64) -> u64 {
+    (rows / WINDOW_DIV).max(1)
+}
+
 pub(crate) fn next_pt(jobs: &[Job]) -> Option<usize> {
     let max_started = std::env::var("ENN_PT_ACTIVE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(2).max(1);
     let pts: Vec<(usize, bool, u64)> = jobs

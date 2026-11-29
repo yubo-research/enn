@@ -4,7 +4,7 @@ use tempfile::TempDir;
 
 use super::lsm_key::Frame;
 use super::lsm_keying::Keying;
-use super::lsm_pace::{Job, PtJob};
+use super::lsm_pace::{window_of, Job, PtJob};
 use super::lsm_pacer::PtSpec;
 use super::lsm_pbuild::PtBuild;
 use super::lsm_run::{run_path, Run, RunMeta, RunWriter, Shape};
@@ -72,4 +72,11 @@ fn dropping_an_active_paced_build_removes_its_files() {
     assert!(job.step(3000).unwrap().is_none());
     drop(job);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn build_window_is_a_thirtieth_of_the_input_rows() {
+    assert_eq!(window_of(3_000_000), 100_000);
+    assert_eq!(window_of(29), 1);
+    assert_eq!(window_of(0), 1);
 }
