@@ -171,8 +171,7 @@ fn auto_weights_frozen_on_a_fixed_stream() {
     for (got, exp) in w.iter().zip(expect) {
         close(*got, exp);
     }
-    // This stream misses the frozen gain by about 1.02e-5.
-    let gain_gap = (gain - 1.587_039_283_771_839_2).abs();
+    let gain_gap = (gain - 1.589_240_205_347_443_3).abs();
     assert!(gain_gap < 1e-4, "heldout_gain {gain} gap {gain_gap}");
     assert!(w[0] > 1e3 * w[1].max(w[2]));
 }

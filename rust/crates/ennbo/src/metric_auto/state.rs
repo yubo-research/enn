@@ -9,6 +9,8 @@ use crate::reservoir::ReservoirState;
 
 pub(crate) const METRIC_STATE_FILE: &str = "metric_state.json";
 pub(crate) const RESERVOIR_STATE_FILE: &str = "metric_reservoir.json";
+pub(crate) const RESERVOIR_ROWS_FILE: &str = "metric_reservoir_rows.bin";
+pub(crate) const RESERVOIR_SAVE_PERIODS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AutoMetricState {
@@ -46,13 +48,35 @@ impl AutoMetric {
     }
 
     pub(crate) fn save_reservoir_if_due(&mut self, work_dir: &Path) -> Result<(), ENNError> {
-        if self.rows.num_seen() < self.saved_seen + self.rows.capacity() {
+        if self.rows.num_seen() < self.saved_seen + RESERVOIR_SAVE_PERIODS * self.rows.capacity() {
             return Ok(());
         }
+        self.save_reservoir(work_dir)
+    }
+
+    pub(crate) fn save_reservoir(&mut self, work_dir: &Path) -> Result<(), ENNError> {
+        let rows_path = work_dir.join(RESERVOIR_ROWS_FILE);
+        let staged = rows_path.with_extension("bin.tmp");
+        std::fs::write(
+            &staged,
+            encode_rows(self.rows.num_seen(), self.rows.x(), self.rows.y()),
+        )
+        .and_then(|()| std::fs::rename(&staged, &rows_path))
+        .map_err(|e| ENNError::InvalidParameter(format!("{}: {e}", rows_path.display())))?;
         bpann_write_json(&work_dir.join(RESERVOIR_STATE_FILE), &self.rows.state())
             .map_err(file_error)?;
         self.saved_seen = self.rows.num_seen();
         Ok(())
+    }
+
+    pub(crate) fn saved_reservoir_rows(
+        &self,
+        work_dir: &Path,
+        state: &ReservoirState,
+    ) -> Option<(Vec<f64>, Vec<f64>)> {
+        let bytes = std::fs::read(work_dir.join(RESERVOIR_ROWS_FILE)).ok()?;
+        let (d, m) = (self.rows.num_dim(), self.rows.num_outputs());
+        decode_rows(&bytes, state.num_seen, state.slots.len(), d, m)
     }
 
     pub(crate) fn saved_reservoir(
@@ -98,6 +122,36 @@ impl AutoMetric {
         self.heldout_gain = state.heldout_gain;
         self.counters = state.counters;
     }
+}
+
+fn encode_rows(num_seen: usize, x: &[f64], y: &[f64]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 * (2 + x.len() + y.len()));
+    out.extend_from_slice(&(num_seen as u64).to_le_bytes());
+    out.extend_from_slice(&((x.len() + y.len()) as u64).to_le_bytes());
+    for v in x.iter().chain(y) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+fn decode_rows(
+    bytes: &[u8],
+    num_seen: usize,
+    len: usize,
+    d: usize,
+    m: usize,
+) -> Option<(Vec<f64>, Vec<f64>)> {
+    let count = len * (d + m);
+    if bytes.len() != 8 * (2 + count) {
+        return None;
+    }
+    let word = |i: usize| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap());
+    if word(0) != num_seen as u64 || word(1) != count as u64 {
+        return None;
+    }
+    let vals: Vec<f64> = (0..count).map(|i| f64::from_bits(word(2 + i))).collect();
+    let (x, y) = vals.split_at(len * d);
+    Some((x.to_vec(), y.to_vec()))
 }
 
 #[cfg(test)]
@@ -157,6 +211,8 @@ mod tests {
         assert!(part.saved_reservoir(dir.path(), 20).is_none());
         part.replay_rows(&x[6..24], &y[3..12], 9);
         part.save_reservoir_if_due(dir.path()).unwrap();
+        assert!(part.saved_reservoir(dir.path(), 20).is_none());
+        part.save_reservoir(dir.path()).unwrap();
         let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
         resumed.configure(None, None, None, Some(4)).ok();
         assert!(resumed.saved_reservoir(dir.path(), 11).is_none());
@@ -172,6 +228,33 @@ mod tests {
         assert_eq!(resumed.rows.x(), replayed.rows.x());
         assert_eq!(resumed.rows.y(), replayed.rows.y());
         assert_eq!(resumed.num_seen(), replayed.num_seen());
+    }
+
+    #[test]
+    fn saved_rows_restore_the_sample_without_store_reads() {
+        let x: Vec<f64> = (0..60).map(|v| f64::from(v) * 0.5).collect();
+        let y: Vec<f64> = (0..30).map(f64::from).collect();
+        let dir = TempDir::new().unwrap();
+        let mut live = AutoMetric::new(2, 1, vec![], 1).unwrap();
+        live.configure(None, None, None, Some(4)).ok();
+        live.replay_rows(&x[..40], &y[..20], 20);
+        live.save_reservoir(dir.path()).unwrap();
+        let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
+        resumed.configure(None, None, None, Some(4)).ok();
+        let state = resumed.saved_reservoir(dir.path(), 20).unwrap();
+        let (xs, ys) = resumed.saved_reservoir_rows(dir.path(), &state).unwrap();
+        resumed.restore_reservoir(&state, &xs, &ys);
+        live.replay_rows(&x[40..], &y[20..], 10);
+        resumed.replay_rows(&x[40..], &y[20..], 10);
+        assert_eq!(resumed.rows.x(), live.rows.x());
+        assert_eq!(resumed.rows.y(), live.rows.y());
+        let mut stale = state.clone();
+        stale.num_seen += 1;
+        assert!(resumed.saved_reservoir_rows(dir.path(), &stale).is_none());
+        let bytes = std::fs::read(dir.path().join(RESERVOIR_ROWS_FILE)).unwrap();
+        assert!(decode_rows(&bytes[..bytes.len() - 8], 20, 4, 2, 1).is_none());
+        assert!(decode_rows(&bytes, 20, 4, 1, 2).is_some());
+        assert!(decode_rows(&bytes, 20, 3, 2, 1).is_none());
     }
 
     #[test]

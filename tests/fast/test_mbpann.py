@@ -203,7 +203,7 @@ def _stream(tmp_path, f, n: int, batch: int = 50, seed: int = 0):
 def test_auto_refits_on_growth_schedule_and_applies_sobol_weights(tmp_path) -> None:
     x, model, counts = _stream(tmp_path, lambda x: np.sin(6 * x[:, 0]), 600)
     metric = model.metric
-    assert AUTO_REFIT_GROWTH == 1.5 and AUTO_RESERVOIR_CAPACITY == 1000
+    assert AUTO_REFIT_GROWTH == 1.5 and AUTO_RESERVOIR_CAPACITY == 10_000
     assert counts == [0, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5]
     assert metric.uses_learned_metric and metric.heldout_gain > 0
     assert metric.weights[0] > 1e3 * metric.weights[1:].max()

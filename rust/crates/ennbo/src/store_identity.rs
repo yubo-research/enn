@@ -19,6 +19,8 @@ pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
         ORIGINAL_OUTPUTS_FILE,
         STORE_IDENTITY_FILE,
         crate::metric_auto::METRIC_STATE_FILE,
+        crate::metric_auto::RESERVOIR_STATE_FILE,
+        crate::metric_auto::RESERVOIR_ROWS_FILE,
     ] {
         match std::fs::remove_file(work_dir.join(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

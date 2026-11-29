@@ -60,7 +60,10 @@ impl EpistemicNearestNeighbors {
     fn replay_stored_rows(&self, metric: &mut AutoMetric) -> Result<(), ENNError> {
         let mut from = 0;
         if let Some(state) = metric.saved_reservoir(self.layout.work_dir(), self.num_obs) {
-            let (x, y) = self.stored_rows(&state.slots, true)?;
+            let (x, y) = match metric.saved_reservoir_rows(self.layout.work_dir(), &state) {
+                Some(rows) => rows,
+                None => self.stored_rows(&state.slots, true)?,
+            };
             metric.restore_reservoir(&state, &x, &y);
             from = state.num_seen;
         }
@@ -71,7 +74,10 @@ impl EpistemicNearestNeighbors {
             let (x, y) = self.stored_rows(&indices, false)?;
             metric.replay_rows(&x, &y, indices.len());
         }
-        metric.save_reservoir_if_due(self.layout.work_dir())
+        match from {
+            0 if self.num_obs > 0 => metric.save_reservoir(self.layout.work_dir()),
+            _ => metric.save_reservoir_if_due(self.layout.work_dir()),
+        }
     }
 
     pub(crate) fn restore_auto_metric(&mut self) -> Result<(), ENNError> {

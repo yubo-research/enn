@@ -6,12 +6,14 @@ use crate::reservoir::RowReservoir;
 use serde::{Deserialize, Serialize};
 
 mod state;
-pub(crate) use state::{AutoMetricState, METRIC_STATE_FILE};
+pub(crate) use state::{
+    AutoMetricState, METRIC_STATE_FILE, RESERVOIR_ROWS_FILE, RESERVOIR_STATE_FILE,
+};
 
 pub const DEFAULT_REBUILD_DRIFT: f64 = std::f64::consts::LN_2;
 pub const DRIFT_WEIGHT_FLOOR: f64 = 9.210_340_371_976_184;
 pub const AUTO_MIN_HELDOUT_GAIN: f64 = 0.0;
-pub const AUTO_RESERVOIR_CAPACITY: usize = 1000;
+pub const AUTO_RESERVOIR_CAPACITY: usize = 10_000;
 pub const AUTO_K: usize = 10;
 pub const AUTO_REFIT_GROWTH: f64 = 1.5;
 pub const AUTO_RESCALE_TOL: f64 = 0.01;
