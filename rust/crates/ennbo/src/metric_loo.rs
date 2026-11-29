@@ -90,47 +90,85 @@ fn loo_neighbors(
     (nbr, d2n)
 }
 
+fn row_loglik(columns: &[Vec<f64>], nbr: &[usize], d2n: &[f64], k: usize, at: (usize, usize), hyper: (f64, f64)) -> Vec<f64> {
+    let (t, i) = at;
+    let (scale, noise) = hyper;
+    let mut wsum = 0.0;
+    let mut wysums = vec![0.0; columns.len()];
+    for u in 0..k {
+        let w = 1.0 / (EPS + (d2n[t * k + u] * scale).max(0.0) + noise);
+        wsum += w;
+        for (sum, column) in wysums.iter_mut().zip(columns) {
+            *sum += w * column[nbr[t * k + u]];
+        }
+    }
+    let var = 1.0 / wsum + noise;
+    let norm = -0.5 * (2.0 * std::f64::consts::PI * var).ln();
+    wysums
+        .iter()
+        .zip(columns)
+        .map(|(&wy, column)| {
+            let err = column[i] - wy / wsum;
+            norm - 0.5 * err * err / var
+        })
+        .collect()
+}
+
 fn joint_loglik(
     columns: &[Vec<f64>],
     nbr: &[usize],
     d2n: &[f64],
     queries: &[usize],
     k: usize,
-) -> f64 {
+) -> (f64, Vec<f64>) {
     let n = queries.len();
     let m = columns.len();
     let mut best = vec![f64::NEG_INFINITY; m];
+    let mut best_hyper = vec![(SCALE_GRID[0], NOISE_GRID[0]); m];
     let mut sums = vec![0.0; m];
-    let mut wysums = vec![0.0; m];
     for &scale in &SCALE_GRID {
         for &noise in &NOISE_GRID {
             sums.fill(0.0);
             for (t, &i) in queries.iter().enumerate() {
-                let mut wsum = 0.0;
-                wysums.fill(0.0);
-                for u in 0..k {
-                    let w = 1.0 / (EPS + (d2n[t * k + u] * scale).max(0.0) + noise);
-                    wsum += w;
-                    for (sum, column) in wysums.iter_mut().zip(columns) {
-                        *sum += w * column[nbr[t * k + u]];
-                    }
-                }
-                let var = 1.0 / wsum + noise;
-                let norm = -0.5 * (2.0 * std::f64::consts::PI * var).ln();
-                for ((sum, &wy), column) in sums.iter_mut().zip(&wysums).zip(columns) {
-                    let err = column[i] - wy / wsum;
-                    *sum += norm - 0.5 * err * err / var;
+                let row = row_loglik(columns, nbr, d2n, k, (t, i), (scale, noise));
+                for (sum, v) in sums.iter_mut().zip(row) {
+                    *sum += v;
                 }
             }
-            for (best, sum) in best.iter_mut().zip(&sums) {
-                *best = best.max(sum / n as f64);
+            for ((best, hyper), sum) in best.iter_mut().zip(best_hyper.iter_mut()).zip(&sums) {
+                if sum / n as f64 > *best {
+                    *best = sum / n as f64;
+                    *hyper = (scale, noise);
+                }
             }
         }
     }
-    best.iter().sum::<f64>() / m as f64
+    let rows = queries
+        .iter()
+        .enumerate()
+        .map(|(t, &i)| {
+            (0..m)
+                .map(|c| row_loglik(&columns[c..=c], nbr, d2n, k, (t, i), best_hyper[c])[0])
+                .sum::<f64>()
+                / m as f64
+        })
+        .collect();
+    (best.iter().sum::<f64>() / m as f64, rows)
 }
 
 pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64], k: usize) -> f64 {
+    loo_loglik_rows(x, n, d, y, m, a, k).0
+}
+
+pub fn loo_loglik_rows(
+    x: &[f64],
+    n: usize,
+    d: usize,
+    y: &[f64],
+    m: usize,
+    a: &[f64],
+    k: usize,
+) -> (f64, Vec<f64>) {
     let kk = k.min(n - 1);
     let mut mean = vec![0.0; d];
     let mut spr = vec![1.0; d];
@@ -229,5 +267,16 @@ mod tests {
                 assert!((d2n[t * k + u] - all[u].0).abs() < 1e-12);
             }
         }
+    }
+
+    #[test]
+    fn row_logliks_average_to_the_score() {
+        let (n, d, m) = (60, 3, 2);
+        let x: Vec<f64> = (0..n * d).map(|i| (i as f64 * 0.37).sin()).collect();
+        let y: Vec<f64> = (0..n * m).map(|i| (i as f64 * 0.11).cos()).collect();
+        let (score, rows) = super::loo_loglik_rows(&x, n, d, &y, m, &[1.0, 2.0, 0.5], 10);
+        assert_eq!(rows.len(), n);
+        let mean = rows.iter().sum::<f64>() / n as f64;
+        assert!((mean - score).abs() < 1e-12);
     }
 }

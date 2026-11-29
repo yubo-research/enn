@@ -21,6 +21,10 @@ pub(crate) struct AutoMetricState {
     next_refit: usize,
     heldout_gain: Option<f64>,
     counters: MetricCounters,
+    #[serde(default)]
+    gain_se: Option<f64>,
+    #[serde(default)]
+    learned: Option<bool>,
 }
 
 fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
@@ -43,6 +47,8 @@ impl AutoMetric {
             next_refit: self.next_refit,
             heldout_gain: self.heldout_gain,
             counters: self.counters,
+            gain_se: self.gain_se,
+            learned: Some(self.learned),
         };
         bpann_write_json(&work_dir.join(METRIC_STATE_FILE), &state).map_err(file_error)
     }
@@ -120,6 +126,12 @@ impl AutoMetric {
     pub(crate) fn restore_progress(&mut self, state: AutoMetricState) {
         self.next_refit = state.next_refit;
         self.heldout_gain = state.heldout_gain;
+        self.gain_se = state.gain_se;
+        self.learned = state.learned.unwrap_or_else(|| {
+            state
+                .heldout_gain
+                .is_some_and(super::auto_uses_learned_metric)
+        });
         self.counters = state.counters;
     }
 }
@@ -263,5 +275,26 @@ mod tests {
         metric.restore_scale(&[0.5, 2.0]);
         assert_eq!(metric.weights(), &[4.0, 0.25]);
         assert_eq!(metric.built(), &[4.0, 0.25]);
+    }
+
+    #[test]
+    fn learned_flag_round_trips_and_old_states_fall_back_to_the_gain() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = AutoMetric::new(2, 1, vec![], 3).unwrap();
+        saved.heldout_gain = Some(-0.01);
+        saved.gain_se = Some(0.02);
+        saved.learned = true;
+        saved.save_state(dir.path()).unwrap();
+        let state = AutoMetricState::load(dir.path()).unwrap().unwrap();
+        let mut restored = AutoMetric::new(2, 1, vec![], 0).unwrap();
+        restored.restore_progress(state.clone());
+        assert!(restored.uses_learned_metric());
+        assert_eq!(restored.gain_se, Some(0.02));
+        let mut old = state;
+        old.learned = None;
+        old.heldout_gain = Some(0.01);
+        let mut reopened = AutoMetric::new(2, 1, vec![], 0).unwrap();
+        reopened.restore_progress(old);
+        assert!(reopened.uses_learned_metric());
     }
 }
