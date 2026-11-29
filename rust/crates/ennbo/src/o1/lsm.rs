@@ -40,6 +40,10 @@ pub(crate) struct LsmStats {
     pub backlog: u64,
     #[serde(default)]
     pub sync_ns: u64,
+    #[serde(default)]
+    pub refreshes: u64,
+    #[serde(default)]
+    pub refreshed_rows: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,8 +81,9 @@ pub(crate) struct LsmIndex {
     pub(crate) max_rows: usize,
     pub(crate) span: usize,
     pub(crate) n: usize,
-    step: u64,
-    active: Vec<Job>,
+    pub(crate) step: u64,
+    pub(crate) active: Vec<Job>,
+    pub(crate) refresh_credit: u64,
 }
 
 impl LsmIndex {
@@ -121,6 +126,7 @@ impl LsmIndex {
             n: 0,
             step: env_usize("ENN_LSM_STEP").unwrap_or(0) as u64,
             active: Vec::new(),
+            refresh_credit: 0,
         };
         index.save()?;
         index.insert_rows(rows, 0)?;
@@ -154,6 +160,7 @@ impl LsmIndex {
         }
         if self.step > 0 {
             self.advance(new, 0)?;
+            self.refresh(new)?;
         }
         Ok(())
     }
@@ -218,7 +225,7 @@ impl LsmIndex {
         st.bytes_read += io.read;
     }
 
-    fn take_id(&mut self) -> u64 {
+    pub(crate) fn take_id(&mut self) -> u64 {
         self.meta.next_id += 1;
         self.meta.next_id - 1
     }
@@ -270,7 +277,7 @@ impl LsmIndex {
     fn full_level(&self) -> Option<u32> {
         let top = self.meta.runs.iter().map(|r| r.level).max()?;
         (0..=top)
-            .filter(|&l| !self.active.iter().any(|m| m.level() == l + 1))
+            .filter(|&l| !self.active.iter().any(|m| m.level() == l + 1 && !m.refreshing()))
             .find(|&l| self.meta.runs.iter().filter(|r| r.level == l && !self.busy(r.id)).count() >= self.meta.ratio)
     }
 

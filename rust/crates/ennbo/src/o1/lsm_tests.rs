@@ -16,7 +16,7 @@ pub(super) fn exact(x: &Array2<f64>, q: &[f64], k: usize) -> Vec<i64> {
     d.into_iter().take(k).map(|p| p.1).collect()
 }
 
-fn build(n: usize, d: usize, seed: u64) -> (TempDir, O1Store, Array2<f64>) {
+pub(super) fn build(n: usize, d: usize, seed: u64) -> (TempDir, O1Store, Array2<f64>) {
     std::env::set_var("ENN_O1_KIND", "lsm");
     std::env::set_var("ENN_LSM_L0", "300");
     std::env::set_var("ENN_LSM_SPAN", "3");

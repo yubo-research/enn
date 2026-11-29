@@ -38,7 +38,7 @@ impl Pacer {
             return Err(ENNError::InvalidParameter("paced build aborted".into()));
         }
         let got = std::mem::take(&mut s.credit);
-        s.used += got;
+        s.used = s.used.saturating_add(got);
         Ok(got)
     }
 

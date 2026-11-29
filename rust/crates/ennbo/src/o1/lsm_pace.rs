@@ -17,6 +17,7 @@ pub(crate) struct PtJob {
     total: u64,
     deadline: u64,
     window: u64,
+    refresh: bool,
 }
 
 impl PtJob {
@@ -30,7 +31,12 @@ impl PtJob {
             .name("enn-ptree".into())
             .spawn(move || run_job(spec, inputs, out_id, level, &p))
             .map_err(super::lsh::io_error)?;
-        Ok(Self { pace, handle: Some(handle), inputs: ids, level, total, deadline: now + window, window })
+        Ok(Self { pace, handle: Some(handle), inputs: ids, level, total, deadline: now + window, window, refresh: false })
+    }
+
+    pub(crate) fn refreshing(mut self) -> Self {
+        self.refresh = true;
+        self
     }
 
     fn join(&mut self) -> BuildResult {
@@ -66,6 +72,10 @@ impl Job {
             Job::Z(m) => m.level,
             Job::Pt(p) => p.level,
         }
+    }
+
+    pub(crate) fn refreshing(&self) -> bool {
+        matches!(self, Job::Pt(p) if p.refresh)
     }
 
     pub(crate) fn left(&self) -> u64 {
