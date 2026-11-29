@@ -1,12 +1,13 @@
 use std::fs::File;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(crate) const TOKENS: [&str; 2] = ["lrows", "lrows_wb"];
+pub(crate) const TOKENS: [&str; 3] = ["lrows", "nowb", "wb"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hygiene {
     LeafRows = 0,
-    LeafRowsWriteback = 1,
+    NoWriteback = 1,
+    AlwaysWriteback = 2,
 }
 
 fn parse(spec: &str) -> [bool; TOKENS.len()] {
@@ -77,6 +78,76 @@ pub(crate) fn start_writeback(file: &File) {
     }
 }
 
+pub(crate) fn writeback_due() -> bool {
+    if enabled(Hygiene::AlwaysWriteback) {
+        return true;
+    }
+    !enabled(Hygiene::NoWriteback) && io_pressure::stalled()
+}
+
+mod io_pressure {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const MIN_SPAN: Duration = Duration::from_millis(100);
+    const STALLED: f64 = 0.3;
+
+    struct State {
+        at: Instant,
+        total_us: u64,
+        last: bool,
+        stalled: bool,
+    }
+
+    fn path() -> Option<&'static PathBuf> {
+        static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        PATH.get_or_init(|| {
+            let rel = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+            let rel = rel.lines().find_map(|l| l.strip_prefix("0::"))?.trim().to_string();
+            let cg = PathBuf::from("/sys/fs/cgroup").join(rel.trim_start_matches('/')).join("io.pressure");
+            let sys = PathBuf::from("/proc/pressure/io");
+            [cg, sys].into_iter().find(|p| total_us(p).is_some())
+        })
+        .as_ref()
+    }
+
+    fn total_us(p: &std::path::Path) -> Option<u64> {
+        parse(&std::fs::read_to_string(p).ok()?)
+    }
+
+    pub(super) fn parse(text: &str) -> Option<u64> {
+        let some = text.lines().find(|l| l.starts_with("some "))?;
+        some.split_whitespace().find_map(|kv| kv.strip_prefix("total="))?.parse().ok()
+    }
+
+    pub(super) fn share(stall_us: u64, span: Duration) -> bool {
+        stall_us as f64 >= STALLED * span.as_micros() as f64
+    }
+
+    pub(super) fn stalled() -> bool {
+        static STATE: Mutex<Option<State>> = Mutex::new(None);
+        let (Some(p), Ok(mut st)) = (path(), STATE.lock()) else {
+            return false;
+        };
+        let now = Instant::now();
+        match st.as_mut() {
+            Some(s) if now.duration_since(s.at) < MIN_SPAN => s.stalled,
+            _ => {
+                let Some(total) = total_us(p) else {
+                    return false;
+                };
+                let last = st
+                    .as_ref()
+                    .is_some_and(|s| share(total.saturating_sub(s.total_us), now.duration_since(s.at)));
+                let stalled = last && st.as_ref().is_some_and(|s| s.last);
+                *st = Some(State { at: now, total_us: total, last, stalled });
+                stalled
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,10 +156,21 @@ mod tests {
 
     #[test]
     fn parse_accepts_tokens() {
-        assert_eq!(parse(""), [false, false]);
-        assert_eq!(parse("lrows"), [true, false]);
-        assert_eq!(parse(" lrows , lrows_wb"), [true, true]);
-        assert_eq!(parse("lrows_wb"), [false, true]);
+        assert_eq!(parse(""), [false; 3]);
+        assert_eq!(parse("lrows"), [true, false, false]);
+        assert_eq!(parse(" lrows , nowb"), [true, true, false]);
+        assert_eq!(parse("nowb,wb"), [false, true, true]);
+    }
+
+    #[test]
+    fn io_pressure_reads_some_total_and_needs_thirty_percent() {
+        let text = "some avg10=0.00 avg60=0.00 avg300=0.00 total=1234\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=99\n";
+        assert_eq!(io_pressure::parse(text), Some(1234));
+        assert_eq!(io_pressure::parse("full total=3\n"), None);
+        let span = std::time::Duration::from_millis(100);
+        assert!(!io_pressure::share(29_999, span));
+        assert!(io_pressure::share(30_000, span));
+        let _ = io_pressure::stalled();
     }
 
     #[test]

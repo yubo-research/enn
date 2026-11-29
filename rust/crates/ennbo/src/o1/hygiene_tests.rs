@@ -27,3 +27,30 @@ fn hygiene_keeps_every_row_through_deferred_rebuilds_and_answers_exactly() {
     store.set_probe_budget(1 << 20, 1 << 20).unwrap();
     assert_eq!(recall(&store, &queries(4), 10), 1.0);
 }
+
+#[test]
+fn leaf_row_writeback_can_be_disabled() {
+    std::env::set_var("ENN_HYGIENE", "nowb");
+    std::env::set_var("ENN_CLUSTER_LEAVES", "lazy");
+    let dir = TempDir::new().unwrap();
+    let mut store = O1Store::open_forest(dir.path().to_path_buf(), D, 1).unwrap();
+    let before = hygiene::counts();
+    insert_all(&mut store, &trajectory(3000, 5), 10);
+    assert_invariants(&store);
+    let after = hygiene::counts();
+    assert_eq!(after[..3], before[..3], "hygiene ran with ENN_HYGIENE=nowb: {after:?}");
+}
+
+#[test]
+fn leaf_row_writeback_runs_every_batch_when_forced() {
+    std::env::set_var("ENN_HYGIENE", "wb");
+    std::env::set_var("ENN_CLUSTER_LEAVES", "lazy");
+    let dir = TempDir::new().unwrap();
+    let mut store = O1Store::open_forest(dir.path().to_path_buf(), D, 1).unwrap();
+    let before = hygiene::counts();
+    insert_all(&mut store, &trajectory(3000, 5), 10);
+    assert_invariants(&store);
+    let after = hygiene::counts();
+    assert!(after[2] > before[2] && after[3] == before[3], "no leaf-row writeback ran: {after:?}");
+    assert_eq!(after[0], before[0], "pages dropped without ENN_HYGIENE=lrows: {after:?}");
+}

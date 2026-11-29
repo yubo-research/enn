@@ -23,9 +23,9 @@ impl ForestIndex {
     }
 
     pub(crate) fn batch_hygiene(&self) {
-        use super::hygiene::{enabled, Hygiene};
-        let (drop, wb) = (enabled(Hygiene::LeafRows), enabled(Hygiene::LeafRowsWriteback));
-        if !(drop || wb) {
+        use super::hygiene::{enabled, writeback_due, Hygiene};
+        let drop = enabled(Hygiene::LeafRows);
+        if !drop && !writeback_due() {
             return;
         }
         for l in self
