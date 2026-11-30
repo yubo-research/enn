@@ -14,10 +14,7 @@ fn staleness_ignores_a_uniform_rescale_and_sees_an_axis_drop() {
 }
 
 #[test]
-fn a_paced_kd_store_refreshes_runs_left_stale_by_a_metric_change() {
-    std::env::set_var("ENN_LSM_LAYOUT", "kd");
-    std::env::set_var("ENN_LSM_BOX", "raw");
-    std::env::set_var("ENN_LSM_STEP", "1");
+fn a_default_store_refreshes_runs_left_stale_by_a_metric_change() {
     let d = 4;
     let (dir, mut store, x) = build(3000, d, 5);
     let scale = [1.0, 1.0, 1.0, 10.0];

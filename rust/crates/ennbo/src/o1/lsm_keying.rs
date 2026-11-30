@@ -1,13 +1,9 @@
-use super::lsm_key::{Frame, Proj, MAX_AXES};
+use super::lsm_key::{Frame, Proj};
 
 #[derive(Debug, Clone)]
 pub(crate) struct Keying {
     pub proj: Proj,
     pub raw: bool,
-}
-
-pub(crate) fn axis_keys(d: usize) -> bool {
-    d <= MAX_AXES && std::env::var("ENN_LSM_PROJ").is_ok_and(|v| v == "axis")
 }
 
 impl Keying {

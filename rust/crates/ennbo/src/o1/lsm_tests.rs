@@ -3,7 +3,11 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use tempfile::TempDir;
 
+use super::lsm::{use_variant, Variant};
 use super::O1Store;
+
+pub(super) const Z_ORDER: Variant = Variant { ptree: false, pt_axis: false, raw_boxes: false, float_keys: false, no_rekey: false, axis_proj: false, step: 0 };
+pub(super) const PIVOT: Variant = Variant { ptree: true, ..Z_ORDER };
 
 pub(super) fn exact(x: &Array2<f64>, q: &[f64], k: usize) -> Vec<i64> {
     let mut d: Vec<(f64, i64)> = x
@@ -40,34 +44,46 @@ fn lsm_with_unbounded_budget_is_exact_and_survives_reopen_and_metric_change() {
 }
 
 #[test]
+fn a_new_store_uses_paced_kd_runs_with_raw_boxes() {
+    let (dir, _store, _x) = build(1000, 3, 2);
+    let m: super::lsm::LsmMeta = ennbo_bpann::bpann_read_json(&dir.path().join(super::lsm::LSM_META)).unwrap().unwrap();
+    assert!(m.ptree && m.pt_axis && m.raw_boxes, "k-d layout with raw boxes");
+    assert!(!m.float_keys && !m.no_rekey && !m.axis_proj);
+}
+
+#[test]
+fn lsm_z_order_runs_are_exact_through_reopen_and_metric_change() {
+    use_variant(Z_ORDER);
+    exact_through_reopen_and_metric_change();
+}
+
+#[test]
 fn lsm_raw_boxes_are_exact_through_reopen_and_metric_change() {
-    std::env::set_var("ENN_LSM_BOX", "raw");
+    use_variant(Variant { raw_boxes: true, ..Z_ORDER });
     exact_through_reopen_and_metric_change();
 }
 
 #[test]
 fn lsm_axis_keys_with_raw_boxes_are_exact_through_reopen_and_metric_change() {
-    std::env::set_var("ENN_LSM_PROJ", "axis");
-    std::env::set_var("ENN_LSM_BOX", "raw");
+    use_variant(Variant { axis_proj: true, raw_boxes: true, ..Z_ORDER });
     exact_through_reopen_and_metric_change();
 }
 
 #[test]
 fn lsm_ptree_layout_is_exact_through_reopen_and_metric_change() {
-    std::env::set_var("ENN_LSM_LAYOUT", "ptree");
+    use_variant(PIVOT);
     exact_through_reopen_and_metric_change();
 }
 
 #[test]
-fn lsm_kd_layout_with_raw_boxes_is_exact_through_reopen_and_metric_change() {
-    std::env::set_var("ENN_LSM_LAYOUT", "kd");
-    std::env::set_var("ENN_LSM_BOX", "raw");
+fn lsm_synchronous_kd_layout_is_exact_through_reopen_and_metric_change() {
+    use_variant(Variant { step: 0, ..Variant::KD });
     exact_through_reopen_and_metric_change();
 }
 
 #[test]
 fn lsm_ptree_external_partitioning_is_exact_through_reopen_and_metric_change() {
-    std::env::set_var("ENN_LSM_LAYOUT", "ptree");
+    use_variant(PIVOT);
     std::env::set_var("ENN_PT_MEM", "2000");
     std::env::set_var("ENN_PT_F", "4");
     exact_through_reopen_and_metric_change();
@@ -75,8 +91,7 @@ fn lsm_ptree_external_partitioning_is_exact_through_reopen_and_metric_change() {
 
 #[test]
 fn lsm_paced_ptree_builds_are_exact_while_in_progress_and_through_reopen() {
-    std::env::set_var("ENN_LSM_LAYOUT", "ptree");
-    std::env::set_var("ENN_LSM_STEP", "1");
+    use_variant(Variant { step: 1, ..PIVOT });
     std::env::set_var("ENN_PT_MEM", "2000");
     std::env::set_var("ENN_PT_F", "4");
     exact_through_reopen_and_metric_change();
@@ -121,7 +136,7 @@ fn exact_through_reopen_and_metric_change() {
 
 #[test]
 fn lsm_incremental_merges_stay_exact_while_in_progress() {
-    std::env::set_var("ENN_LSM_STEP", "1");
+    use_variant(Variant { step: 1, ..Z_ORDER });
     let (n, d) = (6000, 5);
     let (_dir, mut store, x) = build(n, d, 21);
     store.set_probe_budget(1, usize::MAX).unwrap();
@@ -136,7 +151,7 @@ fn lsm_incremental_merges_stay_exact_while_in_progress() {
 
 #[test]
 fn lsm_incremental_merges_with_metric_changes_stay_exact() {
-    std::env::set_var("ENN_LSM_STEP", "1");
+    use_variant(Variant { step: 1, ..Z_ORDER });
     std::env::set_var("ENN_LSM_CHUNK", "50");
     let (n, d) = (6000, 4);
     let mut rng = StdRng::seed_from_u64(31);
@@ -165,8 +180,7 @@ fn lsm_incremental_merges_with_metric_changes_stay_exact() {
 
 #[test]
 fn lsm_maintain_drains_paced_builds_after_reopen() {
-    std::env::set_var("ENN_LSM_LAYOUT", "kd");
-    std::env::set_var("ENN_LSM_STEP", "1");
+    use_variant(Variant { raw_boxes: false, ..Variant::KD });
     std::env::set_var("ENN_PT_MEM", "2000");
     let (n, d) = (19500, 4);
     let (dir, store, x) = build(n, d, 8);

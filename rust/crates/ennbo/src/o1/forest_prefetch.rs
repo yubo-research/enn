@@ -132,7 +132,7 @@ impl Tree {
                 l.get(page, Some(ids), &mut near)?;
             }
         }
-        if rows.order.is_some() || super::forest_gather::split_gap().is_none() {
+        if rows.order.is_some() {
             return Ok(());
         }
         let mut miss: Vec<u32> = ids.iter().copied().filter(|i| !near.contains_key(i)).collect();

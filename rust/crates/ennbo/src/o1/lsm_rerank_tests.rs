@@ -19,8 +19,7 @@ fn recall(store: &mut O1Store, x: &Array2<f64>, q: &Array2<f64>, budget: usize) 
 
 #[test]
 fn lsm_rerank_is_exact_without_budget_and_keeps_recall_at_small_budget() {
-    std::env::set_var("ENN_LSM_LAYOUT", "kd");
-    std::env::set_var("ENN_LSM_BOX", "raw");
+    super::lsm::use_variant(super::lsm::Variant { step: 0, ..super::lsm::Variant::KD });
     let (n, d) = (20000, 4);
     let (dir, store, x) = build(n, d, 5);
     drop(store);

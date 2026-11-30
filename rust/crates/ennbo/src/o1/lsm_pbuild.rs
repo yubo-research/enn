@@ -16,14 +16,6 @@ fn env_num(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok()).map_or(default, |v| v as usize)
 }
 
-pub(crate) fn ptree_selected() -> bool {
-    std::env::var("ENN_LSM_LAYOUT").is_ok_and(|v| v == "ptree" || v == "kd")
-}
-
-pub(crate) fn ptree_axis() -> bool {
-    std::env::var("ENN_LSM_LAYOUT").is_ok_and(|v| v == "kd")
-}
-
 struct Sampler {
     cap: usize,
     d: usize,

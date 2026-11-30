@@ -6,16 +6,7 @@ use crate::error::ENNError;
 
 const AGES: [u32; 4] = [1 << 14, 1 << 16, 1 << 18, u32::MAX];
 
-pub(crate) fn split_gap() -> Option<usize> {
-    static GAP: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *GAP.get_or_init(|| {
-        match std::env::var("ENN_SPLIT_SEQ") {
-            Ok(v) if v == "off" => None,
-            Ok(v) => Some(v.parse::<usize>().map_or(0, |k| k << 10)),
-            Err(_) => Some(0),
-        }
-    })
-}
+const SPLIT_GAP: usize = 0;
 
 pub(crate) fn runs(ids: &[u32], row_bytes: usize, gap: usize) -> u64 {
     let mut n = 0;
@@ -146,7 +137,7 @@ impl Tree {
             d[8 + AGES.iter().position(|&b| age < b).unwrap_or(3)] += 1;
         }
         let f0 = diag_faults();
-        fill(&mut near, &miss, rows, split_gap().filter(|_| rows.order.is_none()))?;
+        fill(&mut near, &miss, rows, rows.order.is_none().then_some(SPLIT_GAP))?;
         let d = &mut self.stats.split_diag;
         d[5] += t1.elapsed().as_nanos() as u64;
         d[6] += diag_faults().saturating_sub(f0);

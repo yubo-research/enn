@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use super::lsh::io_error;
 use super::lsm_key::Frame;
-use super::lsm_keying::{axis_keys, Keying};
+use super::lsm_key::MAX_AXES;
+use super::lsm_keying::Keying;
 use super::lsm_merge::{sort_rows, write_sorted, MergeIo, MergeJob};
 use super::lsm_pace::Job;
 use super::lsm_pbuild::PtBuild;
@@ -21,6 +22,50 @@ pub(crate) fn selected(work_dir: &Path) -> bool {
 
 fn env_usize(name: &str) -> Option<usize> {
     std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok()).map(|v| v as usize)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Variant {
+    pub ptree: bool,
+    pub pt_axis: bool,
+    pub raw_boxes: bool,
+    pub float_keys: bool,
+    pub no_rekey: bool,
+    pub axis_proj: bool,
+    pub step: u64,
+}
+
+impl Variant {
+    pub(crate) const KD: Self = Self { ptree: true, pt_axis: true, raw_boxes: true, float_keys: false, no_rekey: false, axis_proj: false, step: 1 };
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_VARIANT: std::cell::Cell<Option<Variant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn use_variant(v: Variant) {
+    TEST_VARIANT.with(|c| c.set(Some(v)));
+}
+
+fn new_variant() -> Variant {
+    #[cfg(test)]
+    if let Some(v) = TEST_VARIANT.with(std::cell::Cell::get) {
+        return v;
+    }
+    Variant::KD
+}
+
+fn step_of(meta: &LsmMeta) -> u64 {
+    #[cfg(test)]
+    if let Some(v) = TEST_VARIANT.with(std::cell::Cell::get) {
+        return v.step;
+    }
+    match meta.ptree {
+        true => Variant::KD.step,
+        false => 0,
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -91,6 +136,7 @@ impl LsmIndex {
         let d = rows.ncols;
         let stored: Option<LsmMeta> = ennbo_bpann::bpann_read_json(&work_dir.join(LSM_META)).map_err(io_error)?;
         let meta = stored.unwrap_or_else(|| {
+            let v = new_variant();
             let block = env_usize("ENN_LSM_BLOCK").unwrap_or(4096);
             let l0 = env_usize("ENN_LSM_L0").unwrap_or((1usize << 20) / (8 * d.max(1)));
             LsmMeta {
@@ -102,12 +148,12 @@ impl LsmIndex {
                 flushed: 0,
                 next_id: 0,
                 frame: Frame { scale: fallback_scale.to_vec(), ..Frame::default() },
-                float_keys: std::env::var("ENN_LSM_KEY").is_ok_and(|v| v == "float"),
-                raw_boxes: std::env::var("ENN_LSM_BOX").is_ok_and(|v| v == "raw"),
-                no_rekey: std::env::var("ENN_LSM_REKEY").is_ok_and(|v| v == "off"),
-                axis_proj: axis_keys(d),
-                ptree: super::lsm_pbuild::ptree_selected(),
-                pt_axis: super::lsm_pbuild::ptree_axis(),
+                float_keys: v.float_keys,
+                raw_boxes: v.raw_boxes,
+                no_rekey: v.no_rekey,
+                axis_proj: v.axis_proj && d <= MAX_AXES,
+                ptree: v.ptree,
+                pt_axis: v.pt_axis,
                 runs: Vec::new(),
                 stats: LsmStats::default(),
             }
@@ -115,6 +161,7 @@ impl LsmIndex {
         let keying = Keying::open(d, meta.seed, meta.axis_proj, meta.raw_boxes);
         let shape = Shape::new(d, keying.proj.m, keying.bdim(), meta.block);
         let runs = meta.runs.iter().map(|r| Run::open(work_dir, &shape, r.clone())).collect::<Result<_, _>>()?;
+        let step = step_of(&meta);
         let mut index = Self {
             dir: work_dir.to_path_buf(),
             shape,
@@ -124,7 +171,7 @@ impl LsmIndex {
             max_rows: 3200,
             span: env_usize("ENN_LSM_SPAN").unwrap_or(1).max(1),
             n: 0,
-            step: env_usize("ENN_LSM_STEP").unwrap_or(0) as u64,
+            step,
             active: Vec::new(),
             refresh_credit: 0,
         };
