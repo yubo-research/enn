@@ -19,6 +19,7 @@ mod access;
 mod access_tune;
 mod auto_api;
 mod metric;
+mod moments_file;
 mod outputs_api;
 mod row_validation;
 mod y_bounds_api;
@@ -191,6 +192,7 @@ impl EpistemicNearestNeighbors {
         if reopen || model.num_obs != model.backend.len() {
             sync_obs_stats_from_backend(&mut model)?;
         }
+        model.save_moments()?;
         model.store_original_outputs(original_y, reopen)?;
         model.set_tied_groups(tied_dims.clone())?;
         if let Some((x, y)) = auto_rows {
@@ -235,6 +237,7 @@ impl EpistemicNearestNeighbors {
             self.y_scale = scale_from_moments(n, self.num_metrics, &self.y_sum, &self.y_sumsq, 0.0);
 
             self.num_obs = n;
+            self.save_moments()?;
             self.observe_auto_metric(train_x, train_y)?;
         }
         Ok(())
@@ -356,12 +359,13 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
     if n == 0 {
         return Ok(());
     }
-    let (mut y_sum, mut y_sumsq) = (
-        Array1::zeros(model.num_metrics),
-        Array1::zeros(model.num_metrics),
-    );
+    let saved = moments_file::YMoments::load(model.layout.work_dir(), n, model.num_metrics);
+    let (from, mut y_sum, mut y_sumsq) = match saved {
+        Some(m) => (m.num_obs, Array1::from(m.y_sum), Array1::from(m.y_sumsq)),
+        None => (0, Array1::zeros(model.num_metrics), Array1::zeros(model.num_metrics)),
+    };
     let chunk = stats_chunk_rows(model.num_metrics);
-    for start in (0..n).step_by(chunk) {
+    for start in (from..n).step_by(chunk) {
         let y = model.backend.y_rows(start, (start + chunk).min(n))?;
         accumulate_columns(&mut y_sum, &mut y_sumsq, y.view());
     }
@@ -372,6 +376,12 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
         .backend
         .ensure_index_sync(model.scale_x, &model.x_scale)?;
     Ok(())
+}
+
+impl EpistemicNearestNeighbors {
+    fn save_moments(&self) -> Result<(), ENNError> {
+        moments_file::YMoments::of(self.num_obs, &self.y_sum, &self.y_sumsq).save(self.layout.work_dir())
+    }
 }
 
 fn column_sums_and_sumsq(a: ArrayView2<f64>) -> (Array1<f64>, Array1<f64>) {
@@ -551,7 +561,55 @@ mod tests {
         drop(built);
         let reopened = EpistemicNearestNeighbors::open(dir.path()).unwrap();
         assert_eq!(stats(&reopened), expected);
+        drop(reopened);
+        std::fs::remove_file(dir.path().join(moments_file::Y_MOMENTS_FILE)).unwrap();
+        let rescanned = EpistemicNearestNeighbors::open(dir.path()).unwrap();
+        assert_eq!(stats(&rescanned), expected);
         assert!(stats_chunk_rows(1000) * 1000 * 8 <= STATS_CHUNK_BYTES);
         assert_eq!(stats_chunk_rows(usize::MAX / 16), 1);
+    }
+
+    #[test]
+    fn reopen_scans_only_rows_added_after_the_saved_moments() {
+        use moments_file::{YMoments, Y_MOMENTS_FILE};
+        let dir = tempfile::TempDir::new().unwrap();
+        let rows = |lo: usize, hi: usize| {
+            let x = Array2::from_shape_fn((hi - lo, 2), |(i, j)| (((lo + i) * 7 + j * 3) % 101) as f64 * 0.01);
+            let y = Array2::from_shape_fn((hi - lo, 2), |(i, j)| (((lo + i) * 13 + j) % 97) as f64 * 0.1);
+            (x, y)
+        };
+        let (x, y) = rows(0, 300);
+        let mut model = EpistemicNearestNeighbors::new_with_storage(
+            x,
+            y,
+            None,
+            crate::layout::EnnLayout::new(dir.path().to_path_buf(), true).unwrap(),
+            None,
+        )
+        .unwrap();
+        let at_300 = YMoments::load(dir.path(), 300, 2).unwrap();
+        assert_eq!(at_300.num_obs, 300);
+        let (x, y) = rows(300, 500);
+        model.add(&x.view(), &y.view(), None).unwrap();
+        let expected = (model.num_obs, model.y_sum.clone(), model.y_sumsq.clone(), model.y_scale.clone());
+        assert_eq!(YMoments::load(dir.path(), 500, 2).unwrap().num_obs, 500);
+        drop(model);
+        let stats = |m: &EpistemicNearestNeighbors| (m.num_obs, m.y_sum.clone(), m.y_sumsq.clone(), m.y_scale.clone());
+        let close = |a: &(usize, Array1<f64>, Array1<f64>, Array1<f64>), b: &(usize, Array1<f64>, Array1<f64>, Array1<f64>)| {
+            a.0 == b.0 && [(&a.1, &b.1), (&a.2, &b.2), (&a.3, &b.3)].iter().all(|(u, v)| u.iter().zip(v.iter()).all(|(p, q)| (p - q).abs() <= 1e-9 * q.abs().max(1.0)))
+        };
+        // Saved at 300 of 500 rows (as after a crash between append and save): rows 300..500 are added on reopen.
+        at_300.save(dir.path()).unwrap();
+        let reopened = EpistemicNearestNeighbors::open(dir.path()).unwrap();
+        assert!(close(&stats(&reopened), &expected));
+        assert_eq!(YMoments::load(dir.path(), 500, 2).unwrap().num_obs, 500);
+        drop(reopened);
+        // A file claiming more rows than the store holds is ignored: full scan.
+        YMoments::of(900, &Array1::from(vec![1e9, 1e9]), &Array1::from(vec![1e18, 1e18])).save(dir.path()).unwrap();
+        let rescanned = EpistemicNearestNeighbors::open(dir.path()).unwrap();
+        assert!(close(&stats(&rescanned), &expected));
+        drop(rescanned);
+        std::fs::write(dir.path().join(Y_MOMENTS_FILE), "not json").unwrap();
+        assert!(close(&stats(&EpistemicNearestNeighbors::open(dir.path()).unwrap()), &expected));
     }
 }
