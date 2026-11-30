@@ -1,8 +1,5 @@
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use super::lsh::io_error;
 use crate::error::ENNError;
 
 pub(crate) const PAGE: usize = 4096;
@@ -105,7 +102,7 @@ impl CodeLayout {
 
 pub(crate) struct CodeWriter {
     layout: CodeLayout,
-    file: BufWriter<File>,
+    file: super::lsm_wb::DirectFile,
     page: Vec<u8>,
     in_page: usize,
     pub bytes: u64,
@@ -113,7 +110,7 @@ pub(crate) struct CodeWriter {
 
 impl CodeWriter {
     pub(crate) fn create(dir: &Path, id: u64, layout: CodeLayout) -> Result<Self, ENNError> {
-        let file = BufWriter::with_capacity(1 << 16, File::create(code_path(dir, id)).map_err(io_error)?);
+        let file = super::lsm_wb::DirectFile::create(&code_path(dir, id), 1 << 16)?;
         Ok(Self { layout, file, page: Vec::with_capacity(PAGE), in_page: 0, bytes: 0 })
     }
 
@@ -131,7 +128,7 @@ impl CodeWriter {
             return Ok(());
         }
         self.page.resize(PAGE, 0);
-        self.file.write_all(&self.page).map_err(io_error)?;
+        self.file.write_all(&self.page)?;
         self.bytes += PAGE as u64;
         self.page.clear();
         self.in_page = 0;
@@ -140,7 +137,7 @@ impl CodeWriter {
 
     pub(crate) fn finish(mut self) -> Result<u64, ENNError> {
         self.flush_page()?;
-        let f = self.file.into_inner().map_err(|e| io_error(e.into_error()))?;
+        let f = self.file.finish()?;
         super::lsm_wb::sync(&f)?;
         Ok(self.bytes)
     }

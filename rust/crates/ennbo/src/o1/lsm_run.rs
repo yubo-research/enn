@@ -95,7 +95,7 @@ pub(crate) fn block_row(shape: &Shape, block: &[u8], i: usize, x: &mut [f64]) ->
 
 pub(crate) struct RunWriter {
     shape: Shape,
-    run: BufWriter<File>,
+    run: super::lsm_wb::DirectFile,
     boxes: Option<BufWriter<File>>,
     quant: Option<GroupWriter>,
     groups: usize,
@@ -121,7 +121,7 @@ impl RunWriter {
     }
 
     pub(crate) fn create_cap(dir: &Path, id: u64, shape: Shape, with_boxes: bool, cap: usize) -> Result<Self, ENNError> {
-        let run = BufWriter::with_capacity(cap, File::create(run_path(dir, id)).map_err(io_error)?);
+        let run = super::lsm_wb::DirectFile::create(&run_path(dir, id), cap)?;
         let boxes = with_boxes
             .then(|| File::create(box_path(dir, id)).map(|f| BufWriter::with_capacity(1 << 16, f)))
             .transpose()
@@ -182,7 +182,7 @@ impl RunWriter {
             return Ok(());
         }
         self.block.resize(self.shape.block, 0);
-        self.run.write_all(&self.block).map_err(io_error)?;
+        self.run.write_all(&self.block)?;
         if let Some(c) = self.codes.as_mut() {
             c.push(&self.raw)?;
             self.raw.clear();
@@ -210,8 +210,11 @@ impl RunWriter {
             }
             super::lsm_wb::sync(&q.finish()?)?;
         }
-        let run = self.run.into_inner().map_err(|e| io_error(e.into_error()))?;
-        super::lsm_wb::sync(&run)?;
+        let temp = self.boxes.is_none() && self.run.is_direct();
+        let run = self.run.finish()?;
+        if !temp {
+            super::lsm_wb::sync(&run)?;
+        }
         if let Some(c) = self.codes.take() {
             self.bytes += c.finish()?;
         }

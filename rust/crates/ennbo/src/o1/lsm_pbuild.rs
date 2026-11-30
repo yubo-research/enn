@@ -9,7 +9,7 @@ use super::lsm_ptree::{Layout, Top};
 use super::lsm_run::{block_row, remove_run, Run, RunMeta, RunWriter, Shape};
 use crate::error::ENNError;
 
-const PART_BUF: usize = 32 << 10;
+const PART_BUF: usize = 128 << 10;
 const MAX_DEPTH: u32 = 8;
 
 fn env_num(name: &str, default: usize) -> usize {
