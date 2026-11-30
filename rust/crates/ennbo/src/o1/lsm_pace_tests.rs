@@ -58,7 +58,7 @@ fn paced_pivot_build_writes_the_same_run_as_a_synchronous_build() {
     let read = |id| std::fs::read(run_path(dir.path(), id)).unwrap();
     assert_eq!(read(100), read(101));
     let temps = std::fs::read_dir(dir.path()).unwrap().count();
-    assert_eq!(temps, 4 + 2 * 2, "inputs plus two runs with boxes; no partition files left");
+    assert_eq!(temps, 4 + 2 * 3, "inputs plus two runs with boxes and codes; no partition files left");
 }
 
 #[test]

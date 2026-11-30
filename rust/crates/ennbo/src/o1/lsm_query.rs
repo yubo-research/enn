@@ -1,10 +1,11 @@
 use std::cmp::{Ordering, Reverse};
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::disk_index::O1Occupancy;
 use super::forest_query::Scored;
 use super::lsm::LsmIndex;
 use super::lsm_key::{box_dist2, metric_factor, wbox_dist2};
+use super::lsm_codes::{read_page, CodeLayout};
 use super::lsm_run::{block_row, FANOUT};
 use super::profile::QueryProfile;
 use super::row_fetch::weighted_dist2;
@@ -34,6 +35,17 @@ impl Ord for Cand {
     fn cmp(&self, o: &Self) -> Ordering {
         self.lb.total_cmp(&o.lb)
     }
+}
+
+const ROW: u32 = u32::MAX;
+
+struct Scan {
+    scanned: usize,
+    block: Vec<u8>,
+    seen: HashSet<(u32, u32)>,
+    x: Vec<f64>,
+    pages: HashMap<(usize, usize), Vec<u8>>,
+    ub: TopK,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,35 +144,33 @@ impl LsmIndex {
             }
         }
         let mut io = QueryIo::default();
-        let mut scanned = 0usize;
-        let mut block = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut x = vec![0.0; d];
+        let mut st = Scan { scanned: 0, block: Vec::new(), seen: HashSet::new(), x: vec![0.0; d], pages: HashMap::new(), ub: TopK { need: top.need, heap: BinaryHeap::new() } };
         while let Some(Reverse(c)) = heap.pop() {
             if c.lb >= top.bound() {
                 break;
             }
             let (r, run) = (c.run as usize, &self.runs[c.run as usize]);
-            if c.level == 0 {
-                if scanned >= self.max_rows && top.bound().is_finite() {
+            if c.level == ROW {
+                self.read_full(r, c.idx as usize, query, weights, top, &mut st, &mut io)?;
+                continue;
+            }
+            if st.scanned >= self.max_rows && top.bound().is_finite() {
+                if st.pages.is_empty() {
                     break;
                 }
-                if !seen.insert((c.run, c.idx)) {
-                    continue;
+                continue;
+            }
+            if c.level == 0 {
+                match run.codes() {
+                    Some(&(ref f, lay)) => {
+                        if let Some(lb) = self.code_leaf(r, c.idx as usize, (f, lay), query, weights, &mut st, &mut io)? {
+                            if lb < top.bound().min(st.ub.bound()) {
+                                heap.push(Reverse(Cand { lb, run: c.run, level: ROW, idx: c.idx }));
+                            }
+                        }
+                    }
+                    None => self.read_span(r, c.idx as usize, query, weights, top, &mut st, &mut io)?,
                 }
-                let (lo, hi) = self.span_of(r, c.idx as usize);
-                (lo..hi).for_each(|b| {
-                    seen.insert((c.run, b as u32));
-                });
-                let n = run.read_blocks(&self.shape, lo, hi, &mut block)?;
-                for i in 0..n {
-                    let at = (i / self.shape.per) * self.shape.block;
-                    let id = block_row(&self.shape, &block[at..], i % self.shape.per, &mut x);
-                    top.offer(weighted_dist2(query, &x, weights), id);
-                }
-                scanned += n;
-                io.blocks += (hi - lo) as u64;
-                io.reads += 1;
                 continue;
             }
             io.nodes += 1;
@@ -170,12 +180,68 @@ impl LsmIndex {
             for idx in lo..hi {
                 run.bx(&self.shape, child, idx, &mut bx);
                 let lb = self.box_lb(&zq[r * m..(r + 1) * m], cr[r], query, weights, &bx);
-                if lb < top.bound() {
+                if lb < top.bound().min(st.ub.bound()) {
                     heap.push(Reverse(Cand { lb, run: c.run, level: child as u32, idx: idx as u32 }));
                 }
             }
         }
         Ok(io)
+    }
+}
+
+impl LsmIndex {
+    #[allow(clippy::too_many_arguments)]
+    fn read_span(&self, r: usize, b: usize, query: &[f64], weights: &[f64], top: &mut TopK, st: &mut Scan, io: &mut QueryIo) -> Result<(), ENNError> {
+        if !st.seen.insert((r as u32, b as u32)) {
+            return Ok(());
+        }
+        let (lo, hi) = self.span_of(r, b);
+        (lo..hi).for_each(|b| {
+            st.seen.insert((r as u32, b as u32));
+        });
+        self.score_blocks(r, (lo, hi), query, weights, top, st, io)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_full(&self, r: usize, b: usize, query: &[f64], weights: &[f64], top: &mut TopK, st: &mut Scan, io: &mut QueryIo) -> Result<(), ENNError> {
+        match st.seen.insert((r as u32, b as u32)) {
+            true => self.score_blocks(r, (b, b + 1), query, weights, top, st, io),
+            false => Ok(()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_blocks(&self, r: usize, (lo, hi): (usize, usize), query: &[f64], weights: &[f64], top: &mut TopK, st: &mut Scan, io: &mut QueryIo) -> Result<(), ENNError> {
+        let n = self.runs[r].read_blocks(&self.shape, lo, hi, &mut st.block)?;
+        for i in 0..n {
+            let at = (i / self.shape.per) * self.shape.block;
+            let id = block_row(&self.shape, &st.block[at..], i % self.shape.per, &mut st.x);
+            top.offer(weighted_dist2(query, &st.x, weights), id);
+        }
+        st.scanned += n;
+        io.blocks += (hi - lo) as u64;
+        io.reads += 1;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn code_leaf(&self, r: usize, b: usize, (f, lay): (&std::fs::File, CodeLayout), query: &[f64], weights: &[f64], st: &mut Scan, io: &mut QueryIo) -> Result<Option<f64>, ENNError> {
+        if st.seen.contains(&(r as u32, b as u32)) {
+            return Ok(None);
+        }
+        let p = lay.page_of(b);
+        if let std::collections::hash_map::Entry::Vacant(e) = st.pages.entry((r, p)) {
+            let mut buf = Vec::new();
+            read_page(f, p, &mut buf)?;
+            e.insert(buf);
+            st.scanned += self.shape.per;
+            io.blocks += 1;
+            io.reads += 1;
+        }
+        let rec = &st.pages[&(r, p)][lay.slot(b)];
+        let ub = &mut st.ub;
+        let n = self.runs[r].rows_in(&self.shape, b);
+        Ok(Some(lay.bound_rows(rec, n, query, weights, &mut |u| ub.offer(u, 0))))
     }
 }
 

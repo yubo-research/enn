@@ -6,6 +6,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use super::lsh::io_error;
+use super::lsm_codes::{code_path, CodeLayout, CodeWriter};
 use super::lsm_key::{empty_box, grow_box, union_box, Frame};
 use crate::error::ENNError;
 
@@ -95,6 +96,8 @@ pub(crate) struct RunWriter {
     shape: Shape,
     run: BufWriter<File>,
     boxes: Option<BufWriter<File>>,
+    codes: Option<CodeWriter>,
+    raw: Vec<f64>,
     box_file: PathBuf,
     block: Vec<u8>,
     in_block: usize,
@@ -120,10 +123,14 @@ impl RunWriter {
             .then(|| File::create(box_path(dir, id)).map(|f| BufWriter::with_capacity(1 << 16, f)))
             .transpose()
             .map_err(io_error)?;
+        let layout = CodeLayout::new(shape.d, shape.per).filter(|_| with_boxes);
+        let codes = layout.map(|l| CodeWriter::create(dir, id, l)).transpose()?;
         Ok(Self {
             shape,
             run,
             boxes,
+            codes,
+            raw: Vec::new(),
             box_file: box_path(dir, id),
             block: Vec::with_capacity(shape.block),
             in_block: 0,
@@ -141,6 +148,9 @@ impl RunWriter {
     pub(crate) fn push(&mut self, id: u32, x: &[f64], z: &[f64]) -> Result<(), ENNError> {
         self.block.extend_from_slice(&id.to_le_bytes());
         put_f64s(&mut self.block, x);
+        if self.codes.is_some() {
+            self.raw.extend_from_slice(x);
+        }
         grow_box(&mut self.bx, z);
         self.in_block += 1;
         self.rows += 1;
@@ -156,6 +166,10 @@ impl RunWriter {
         }
         self.block.resize(self.shape.block, 0);
         self.run.write_all(&self.block).map_err(io_error)?;
+        if let Some(c) = self.codes.as_mut() {
+            c.push(&self.raw)?;
+            self.raw.clear();
+        }
         if let Some(b) = self.boxes.as_mut() {
             let mut bytes = Vec::with_capacity(self.shape.box_bytes());
             put_f64s(&mut bytes, &self.bx);
@@ -173,6 +187,9 @@ impl RunWriter {
         self.end_block()?;
         let run = self.run.into_inner().map_err(|e| io_error(e.into_error()))?;
         super::lsm_wb::sync(&run)?;
+        if let Some(c) = self.codes.take() {
+            self.bytes += c.finish()?;
+        }
         if let Some(b) = self.boxes.take() {
             b.into_inner().map_err(|e| io_error(e.into_error()))?;
             self.bytes += build_upper(&self.box_file, &self.shape, self.blocks)?;
@@ -218,6 +235,7 @@ pub(crate) struct Run {
     pub meta: RunMeta,
     file: File,
     boxes: Option<Mmap>,
+    codes: Option<(File, CodeLayout)>,
     pub levels: Vec<(usize, usize)>,
 }
 
@@ -227,10 +245,12 @@ impl Run {
         let bf = File::open(box_path(dir, meta.id)).map_err(io_error)?;
         let boxes = unsafe { Mmap::map(&bf) }.map_err(io_error)?;
         let levels = shape.levels(shape.blocks(meta.rows));
+        let codes = File::open(code_path(dir, meta.id)).ok().zip(CodeLayout::new(shape.d, shape.per));
         Ok(Self {
             meta,
             file,
             boxes: Some(boxes),
+            codes,
             levels,
         })
     }
@@ -241,8 +261,13 @@ impl Run {
             meta,
             file,
             boxes: None,
+            codes: None,
             levels: Vec::new(),
         })
+    }
+
+    pub(crate) fn codes(&self) -> Option<&(File, CodeLayout)> {
+        self.codes.as_ref()
     }
 
     pub(crate) fn file(&self) -> &File {
@@ -273,4 +298,5 @@ impl Run {
 pub(crate) fn remove_run(dir: &Path, id: u64) {
     let _ = std::fs::remove_file(run_path(dir, id));
     let _ = std::fs::remove_file(box_path(dir, id));
+    let _ = std::fs::remove_file(code_path(dir, id));
 }

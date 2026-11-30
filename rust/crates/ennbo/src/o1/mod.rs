@@ -72,6 +72,9 @@ pub mod io_streams;
 mod keys;
 mod lsh;
 mod lsm;
+mod lsm_codes;
+#[cfg(test)]
+mod lsm_codes_tests;
 mod lsm_key;
 mod lsm_keying;
 mod lsm_merge;
