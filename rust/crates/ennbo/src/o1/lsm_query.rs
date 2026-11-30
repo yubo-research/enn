@@ -48,6 +48,14 @@ struct Scan {
     ub: TopK,
 }
 
+fn offer_est(est: &mut Vec<(f64, u32, u32)>, need: usize, e: (f64, u32, u32)) {
+    if est.len() < need {
+        est.push(e);
+    } else if let Some(at) = (0..est.len()).max_by(|&a, &b| est[a].0.total_cmp(&est[b].0)).filter(|&at| e.0 < est[at].0) {
+        est[at] = e;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Hit(pub f64, pub u32);
 impl Eq for Hit {}
@@ -144,6 +152,7 @@ impl LsmIndex {
             }
         }
         let mut io = QueryIo::default();
+        let mut ranked = false;
         let mut st = Scan { scanned: 0, block: Vec::new(), seen: HashSet::new(), x: vec![0.0; d], pages: HashMap::new(), ub: TopK { need: top.need, heap: BinaryHeap::new() } };
         while let Some(Reverse(c)) = heap.pop() {
             if c.lb >= top.bound() {
@@ -154,9 +163,13 @@ impl LsmIndex {
                 self.read_full(r, c.idx as usize, query, weights, top, &mut st, &mut io)?;
                 continue;
             }
-            if st.scanned >= self.max_rows && top.bound().is_finite() {
+            if st.scanned >= self.max_rows && (top.bound().is_finite() || !st.pages.is_empty()) {
                 if st.pages.is_empty() {
                     break;
+                }
+                if !ranked {
+                    self.rerank(query, weights, top, &mut st, &mut io)?;
+                    ranked = true;
                 }
                 continue;
             }
@@ -190,6 +203,27 @@ impl LsmIndex {
 }
 
 impl LsmIndex {
+    fn rerank(&self, query: &[f64], weights: &[f64], top: &mut TopK, st: &mut Scan, io: &mut QueryIo) -> Result<(), ENNError> {
+        let need = top.need;
+        let mut keys: Vec<(usize, usize)> = st.pages.keys().copied().collect();
+        keys.sort_unstable();
+        let mut est = Vec::with_capacity(need);
+        for (r, p) in keys {
+            let (run, buf) = (&self.runs[r], &st.pages[&(r, p)]);
+            let Some(&(_, lay)) = run.codes() else { continue };
+            for b in (p * lay.lpp..(p + 1) * lay.lpp).filter(|&b| b < self.shape.blocks(run.meta.rows)) {
+                lay.estimate_rows(&buf[lay.slot(b)], run.rows_in(&self.shape, b), query, weights, &mut |e| offer_est(&mut est, need, (e, r as u32, b as u32)));
+            }
+        }
+        let mut picks: Vec<(u32, u32)> = est.into_iter().map(|e| (e.1, e.2)).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        for (r, b) in picks {
+            self.read_full(r as usize, b as usize, query, weights, top, st, io)?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn read_span(&self, r: usize, b: usize, query: &[f64], weights: &[f64], top: &mut TopK, st: &mut Scan, io: &mut QueryIo) -> Result<(), ENNError> {
         if !st.seen.insert((r as u32, b as u32)) {

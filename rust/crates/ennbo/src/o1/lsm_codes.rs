@@ -84,6 +84,24 @@ impl CodeLayout {
         }
         best * (1.0 - 1e-9)
     }
+
+    pub(crate) fn estimate_rows(&self, rec: &[u8], n: usize, q: &[f64], w: &[f64], est: &mut impl FnMut(f64)) {
+        let d = self.d;
+        let mut lo = vec![0.0; d];
+        let mut hi = vec![0.0; d];
+        decode(&rec[..8 * d], &mut lo);
+        decode(&rec[8 * d..16 * d], &mut hi);
+        let codes = &rec[16 * d..];
+        for r in 0..n {
+            let mut e2 = 0.0;
+            for j in 0..d {
+                let width = (hi[j] - lo[j]) / CELLS;
+                let g = lo[j] + (f64::from(codes[r * d + j]) + 0.5) * width - q[j];
+                e2 += w[j] * g * g;
+            }
+            est(e2);
+        }
+    }
 }
 
 pub(crate) struct CodeWriter {
