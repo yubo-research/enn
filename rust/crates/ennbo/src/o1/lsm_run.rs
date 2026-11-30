@@ -6,6 +6,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use super::lsh::io_error;
+use super::lsm_boxq::{boxq_path, decode, GroupWriter};
 use super::lsm_codes::{code_path, CodeLayout, CodeWriter};
 use super::lsm_key::{empty_box, grow_box, union_box, Frame};
 use crate::error::ENNError;
@@ -96,6 +97,8 @@ pub(crate) struct RunWriter {
     shape: Shape,
     run: BufWriter<File>,
     boxes: Option<BufWriter<File>>,
+    quant: Option<GroupWriter>,
+    groups: usize,
     codes: Option<CodeWriter>,
     raw: Vec<f64>,
     box_file: PathBuf,
@@ -123,12 +126,15 @@ impl RunWriter {
             .then(|| File::create(box_path(dir, id)).map(|f| BufWriter::with_capacity(1 << 16, f)))
             .transpose()
             .map_err(io_error)?;
+        let quant = with_boxes.then(|| GroupWriter::create(dir, id, shape.bm, FANOUT)).transpose()?;
         let layout = CodeLayout::new(shape.d, shape.per).filter(|_| with_boxes);
         let codes = layout.map(|l| CodeWriter::create(dir, id, l)).transpose()?;
         Ok(Self {
             shape,
             run,
             boxes,
+            quant,
+            groups: 0,
             codes,
             raw: Vec::new(),
             box_file: box_path(dir, id),
@@ -160,6 +166,17 @@ impl RunWriter {
         Ok(())
     }
 
+    fn put_upper(&mut self, bx: &[f64]) -> Result<(), ENNError> {
+        if let Some(b) = self.boxes.as_mut() {
+            let mut bytes = Vec::with_capacity(self.shape.box_bytes());
+            put_f64s(&mut bytes, bx);
+            b.write_all(&bytes).map_err(io_error)?;
+            self.bytes += self.shape.box_bytes() as u64;
+            self.groups += 1;
+        }
+        Ok(())
+    }
+
     fn end_block(&mut self) -> Result<(), ENNError> {
         if self.in_block == 0 {
             return Ok(());
@@ -170,12 +187,13 @@ impl RunWriter {
             c.push(&self.raw)?;
             self.raw.clear();
         }
-        if let Some(b) = self.boxes.as_mut() {
-            let mut bytes = Vec::with_capacity(self.shape.box_bytes());
-            put_f64s(&mut bytes, &self.bx);
-            b.write_all(&bytes).map_err(io_error)?;
+        if let Some(q) = self.quant.as_mut() {
+            self.bytes += 2 * self.shape.bm as u64;
+            if let Some(bx) = q.push(&self.bx)? {
+                self.put_upper(&bx)?;
+            }
         }
-        self.bytes += (self.shape.block + self.boxes.as_ref().map_or(0, |_| self.shape.box_bytes())) as u64;
+        self.bytes += self.shape.block as u64;
         self.block.clear();
         self.in_block = 0;
         self.blocks += 1;
@@ -185,6 +203,13 @@ impl RunWriter {
 
     pub(crate) fn finish(mut self) -> Result<(u64, u64), ENNError> {
         self.end_block()?;
+        if let Some(mut q) = self.quant.take() {
+            if q.pending() {
+                let bx = q.flush()?;
+                self.put_upper(&bx)?;
+            }
+            super::lsm_wb::sync(&q.finish()?)?;
+        }
         let run = self.run.into_inner().map_err(|e| io_error(e.into_error()))?;
         super::lsm_wb::sync(&run)?;
         if let Some(c) = self.codes.take() {
@@ -192,7 +217,7 @@ impl RunWriter {
         }
         if let Some(b) = self.boxes.take() {
             b.into_inner().map_err(|e| io_error(e.into_error()))?;
-            self.bytes += build_upper(&self.box_file, &self.shape, self.blocks)?;
+            self.bytes += build_upper(&self.box_file, &self.shape, self.groups)?;
         }
         Ok((self.rows, self.bytes))
     }
@@ -235,6 +260,7 @@ pub(crate) struct Run {
     pub meta: RunMeta,
     file: File,
     boxes: Option<Mmap>,
+    leaves: Option<Mmap>,
     codes: Option<(File, CodeLayout)>,
     pub levels: Vec<(usize, usize)>,
 }
@@ -244,12 +270,17 @@ impl Run {
         let file = File::open(run_path(dir, meta.id)).map_err(io_error)?;
         let bf = File::open(box_path(dir, meta.id)).map_err(io_error)?;
         let boxes = unsafe { Mmap::map(&bf) }.map_err(io_error)?;
+        let leaves = match File::open(boxq_path(dir, meta.id)) {
+            Ok(f) => Some(unsafe { Mmap::map(&f) }.map_err(io_error)?),
+            Err(_) => None,
+        };
         let levels = shape.levels(shape.blocks(meta.rows));
         let codes = File::open(code_path(dir, meta.id)).ok().zip(CodeLayout::new(shape.d, shape.per));
         Ok(Self {
             meta,
             file,
             boxes: Some(boxes),
+            leaves,
             codes,
             levels,
         })
@@ -261,6 +292,7 @@ impl Run {
             meta,
             file,
             boxes: None,
+            leaves: None,
             codes: None,
             levels: Vec::new(),
         })
@@ -288,9 +320,25 @@ impl Run {
 
     pub(crate) fn bx(&self, shape: &Shape, level: usize, idx: usize, out: &mut [f64]) {
         let bb = shape.box_bytes();
-        let at = (self.levels[level].0 + idx) * bb;
-        if let Some(m) = self.boxes.as_ref() {
-            get_f64s(&m[at..at + bb], out);
+        let Some(m) = self.boxes.as_ref() else { return };
+        match self.leaves.as_ref() {
+            None => {
+                let at = (self.levels[level].0 + idx) * bb;
+                get_f64s(&m[at..at + bb], out);
+            }
+            Some(q) => {
+                let up = self.levels[0].1;
+                if level > 0 {
+                    let at = (self.levels[level].0 - up + idx) * bb;
+                    get_f64s(&m[at..at + bb], out);
+                    return;
+                }
+                let at = idx / FANOUT * bb;
+                let mut parent = vec![0.0; 2 * shape.bm];
+                get_f64s(&m[at..at + bb], &mut parent);
+                let qb = 2 * shape.bm;
+                decode(&parent, &q[idx * qb..(idx + 1) * qb], out);
+            }
         }
     }
 }
@@ -298,5 +346,6 @@ impl Run {
 pub(crate) fn remove_run(dir: &Path, id: u64) {
     let _ = std::fs::remove_file(run_path(dir, id));
     let _ = std::fs::remove_file(box_path(dir, id));
+    let _ = std::fs::remove_file(boxq_path(dir, id));
     let _ = std::fs::remove_file(code_path(dir, id));
 }

@@ -2,6 +2,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use tempfile::TempDir;
 
+use super::lsm_boxq::boxq_path;
 use super::lsm_key::Frame;
 use super::lsm_keying::Keying;
 use super::lsm_pace::{window_of, Job, PtJob};
@@ -57,8 +58,10 @@ fn paced_pivot_build_writes_the_same_run_as_a_synchronous_build() {
     assert_eq!((a.rows, a.level), (b.rows, b.level));
     let read = |id| std::fs::read(run_path(dir.path(), id)).unwrap();
     assert_eq!(read(100), read(101));
+    let leaves = |id| std::fs::read(boxq_path(dir.path(), id)).unwrap();
+    assert_eq!(leaves(100), leaves(101));
     let temps = std::fs::read_dir(dir.path()).unwrap().count();
-    assert_eq!(temps, 4 + 2 * 3, "inputs plus two runs with boxes and codes; no partition files left");
+    assert_eq!(temps, 4 + 2 * 4, "inputs plus two runs with leaf boxes, upper boxes and codes; no partition files left");
 }
 
 #[test]
