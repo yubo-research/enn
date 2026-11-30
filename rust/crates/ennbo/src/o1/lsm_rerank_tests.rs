@@ -26,7 +26,26 @@ fn lsm_rerank_is_exact_without_budget_and_keeps_recall_at_small_budget() {
     let mut store = O1Store::open_forest(dir.path().to_path_buf(), d, 1).unwrap();
     let mut rng = StdRng::seed_from_u64(9);
     let q = Array2::from_shape_fn((40, d), |_| rng.gen::<f64>());
+    store.set_stop_eps(0.0).unwrap();
     assert_eq!(recall(&mut store, &x, &q, usize::MAX), 1.0);
     let small = recall(&mut store, &x, &q, 300);
     assert!(small >= 0.8, "recall {small} at budget 300");
+}
+
+#[test]
+fn lsm_ratio_stop_keeps_recall_and_zero_restores_exact() {
+    super::lsm::use_variant(super::lsm::Variant { step: 0, ..super::lsm::Variant::KD });
+    let (n, d) = (20000, 4);
+    let (dir, store, x) = build(n, d, 7);
+    drop(store);
+    let mut store = O1Store::open_forest(dir.path().to_path_buf(), d, 1).unwrap();
+    let mut rng = StdRng::seed_from_u64(11);
+    let q = Array2::from_shape_fn((40, d), |_| rng.gen::<f64>());
+    let near = recall(&mut store, &x, &q, usize::MAX);
+    assert!(near >= 0.95, "recall {near} at the default ratio stop");
+    store.set_stop_eps(3.0).unwrap();
+    let loose = recall(&mut store, &x, &q, usize::MAX);
+    assert!(loose <= near, "recall {loose} at eps 3 above {near}");
+    store.set_stop_eps(0.0).unwrap();
+    assert_eq!(recall(&mut store, &x, &q, usize::MAX), 1.0);
 }

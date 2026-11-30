@@ -82,6 +82,7 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::py_index_diag::index_order_rows, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_index_diag::index_set_par_rebuild, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_index_diag::index_set_rerank, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::py_index_diag::index_set_stop_eps, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_index_diag::index_set_trees, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_index_diag::index_set_pread_pivots, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_index_diag::index_set_repair, m)?)?;

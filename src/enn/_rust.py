@@ -33,6 +33,7 @@ index_set_probe_budget = _ext.model.index_set_probe_budget
 index_set_io_width = _ext.model.index_set_io_width
 index_set_bound = _ext.model.index_set_bound
 index_set_rerank = _ext.model.index_set_rerank
+index_set_stop_eps = _ext.model.index_set_stop_eps
 index_set_split_rule = _ext.model.index_set_split_rule
 index_node_io = _ext.model.index_node_io
 index_maint_stats = _ext.model.index_maint_stats

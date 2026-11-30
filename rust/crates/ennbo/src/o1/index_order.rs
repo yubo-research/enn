@@ -36,6 +36,16 @@ impl O1Index {
         }
     }
 
+    pub(crate) fn set_stop_eps(&mut self, eps: f64) -> Result<(), ENNError> {
+        match self {
+            Self::Lsm(l) => {
+                l.set_stop_eps(eps);
+                Ok(())
+            }
+            _ => Err(ENNError::InvalidParameter("only the O1L index has a ratio stop".into())),
+        }
+    }
+
     pub(crate) fn set_rerank(&mut self, rerank: u32) -> Result<(), ENNError> {
         match self {
             Self::Lsh(_) | Self::Lsm(_) | Self::Hlsm(_) | Self::Graph(_) => Err(ENNError::InvalidParameter(

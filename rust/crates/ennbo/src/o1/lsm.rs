@@ -13,6 +13,8 @@ use super::lsm_run::{remove_run, Run, RunMeta, RunWriter, Shape};
 use crate::backend::MmapColumnStore;
 use crate::error::ENNError;
 
+pub(crate) const STOP_EPS: f64 = 0.3;
+
 pub(crate) const LSM_META: &str = "o1l_meta.json";
 
 pub(crate) fn selected(work_dir: &Path) -> bool {
@@ -124,6 +126,7 @@ pub(crate) struct LsmIndex {
     pub(crate) meta: LsmMeta,
     pub(crate) runs: Vec<Run>,
     pub(crate) max_rows: usize,
+    pub(crate) stop_eps: f64,
     pub(crate) span: usize,
     pub(crate) n: usize,
     pub(crate) step: u64,
@@ -169,6 +172,7 @@ impl LsmIndex {
             meta,
             runs,
             max_rows: 3200,
+            stop_eps: STOP_EPS,
             span: env_usize("ENN_LSM_SPAN").unwrap_or(1).max(1),
             n: 0,
             step,
@@ -408,5 +412,13 @@ impl LsmIndex {
 
     pub(crate) fn set_budget(&mut self, _max_leaves: usize, max_candidates: usize) {
         self.max_rows = max_candidates.max(1);
+    }
+
+    pub(crate) fn set_stop_eps(&mut self, eps: f64) {
+        self.stop_eps = eps.max(0.0);
+    }
+
+    pub(crate) fn near_enough(&self, lb: f64, t: f64) -> bool {
+        self.stop_eps > 0.0 && t.is_finite() && lb * (1.0 + self.stop_eps).powi(2) >= t
     }
 }

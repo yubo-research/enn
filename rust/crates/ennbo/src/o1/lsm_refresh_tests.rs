@@ -32,6 +32,7 @@ fn a_default_store_refreshes_runs_left_stale_by_a_metric_change() {
     let fresh = meta.runs.iter().filter(|r| staleness(&r.frame.scale, &scale) < STALE).count();
     assert!(fresh * 2 > meta.runs.len(), "most runs use the current frame");
     store.set_probe_budget(1, usize::MAX).unwrap();
+    store.set_stop_eps(0.0).unwrap();
     let all = ndarray::concatenate![ndarray::Axis(0), x, more];
     let w: Vec<f64> = scale.iter().map(|s| 1.0 / (s * s)).collect();
     let q = Array2::from_shape_fn((10, d), |_| rng.gen::<f64>());

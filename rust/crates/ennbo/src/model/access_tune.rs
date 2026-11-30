@@ -38,6 +38,13 @@ impl EnnIndexAccess<'_> {
             .ok_or_else(|| ENNError::InvalidParameter("OLOGN has no trees".into()))
     }
 
+    pub fn set_stop_eps(&self, eps: f64) -> Result<(), ENNError> {
+        self.model
+            .backend
+            .with_o1(|s| s.set_stop_eps(eps))?
+            .ok_or_else(|| ENNError::InvalidParameter("OLOGN has no ratio stop".into()))
+    }
+
     pub fn set_rerank(&self, rerank: u32) -> Result<(), ENNError> {
         self.model
             .backend

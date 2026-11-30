@@ -102,6 +102,7 @@ fn exact_through_reopen_and_metric_change() {
     let (dir, mut store, x) = build(n, d, 11);
     assert!(dir.path().join(super::lsm::LSM_META).exists());
     store.set_probe_budget(1, usize::MAX).unwrap();
+    store.set_stop_eps(0.0).unwrap();
     let mut rng = StdRng::seed_from_u64(3);
     let q = Array2::from_shape_fn((20, d), |_| rng.gen::<f64>());
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();
@@ -117,6 +118,7 @@ fn exact_through_reopen_and_metric_change() {
     drop(store);
     let mut store = O1Store::open_forest(dir.path().to_path_buf(), d, 1).unwrap();
     store.set_probe_budget(1, usize::MAX).unwrap();
+    store.set_stop_eps(0.0).unwrap();
     let all = ndarray::concatenate![ndarray::Axis(0), x, more];
     let w = [1.0, 0.25, 4.0, 1.0, 1.0 / 9.0, 1.0];
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();
@@ -140,6 +142,7 @@ fn lsm_incremental_merges_stay_exact_while_in_progress() {
     let (n, d) = (6000, 5);
     let (_dir, mut store, x) = build(n, d, 21);
     store.set_probe_budget(1, usize::MAX).unwrap();
+    store.set_stop_eps(0.0).unwrap();
     let mut rng = StdRng::seed_from_u64(4);
     let q = Array2::from_shape_fn((15, d), |_| rng.gen::<f64>());
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();
@@ -171,6 +174,7 @@ fn lsm_incremental_merges_with_metric_changes_stay_exact() {
         .set_metric_scale(&ndarray::Array1::from(vec![1.0; d]), true)
         .unwrap();
     store.set_probe_budget(1, usize::MAX).unwrap();
+    store.set_stop_eps(0.0).unwrap();
     let q = Array2::from_shape_fn((10, d), |_| rng.gen::<f64>());
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();
     for i in 0..q.nrows() {
@@ -196,6 +200,7 @@ fn lsm_maintain_drains_paced_builds_after_reopen() {
     while store.maintain_index(usize::MAX).unwrap() > 0 {}
     assert!(levels(dir.path()).iter().all(|&c| c < 4), "maintenance merged every full level: {:?}", levels(dir.path()));
     store.set_probe_budget(1, usize::MAX).unwrap();
+    store.set_stop_eps(0.0).unwrap();
     let mut rng = StdRng::seed_from_u64(1);
     let q = Array2::from_shape_fn((10, d), |_| rng.gen::<f64>());
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();

@@ -103,15 +103,15 @@ def test_encoded_categoricals_share_one_weight_per_variable() -> None:
 
 
 def test_model_ties_encoded_categoricals(tmp_path) -> None:
-    encoder, x, y = _encoded_mixed(400)
+    encoder, x, y = _encoded_mixed(800)
     model = EpistemicNearestNeighbors(
-        x[:200],
-        y[:200, None],
+        x[:400],
+        y[:400, None],
         weighting=True,
         work_dir=tmp_path,
     )
     assert model.tied_dims == encoder.tied_dims()
-    model.add(x[200:], y[200:, None])
+    model.add(x[400:], y[400:, None])
     metric = model.metric
     assert metric.uses_learned_metric
     for group in encoder.tied_dims():

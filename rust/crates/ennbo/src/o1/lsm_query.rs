@@ -163,7 +163,8 @@ impl LsmIndex {
                 self.read_full(r, c.idx as usize, query, weights, top, &mut st, &mut io)?;
                 continue;
             }
-            if st.scanned >= self.max_rows && (top.bound().is_finite() || !st.pages.is_empty()) {
+            let near = self.near_enough(c.lb, top.bound().min(st.ub.bound()));
+            if near || st.scanned >= self.max_rows && (top.bound().is_finite() || !st.pages.is_empty()) {
                 if st.pages.is_empty() {
                     break;
                 }

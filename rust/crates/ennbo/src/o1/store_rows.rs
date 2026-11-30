@@ -84,6 +84,10 @@ impl O1Store {
         self.index.set_par_rebuild(above)
     }
 
+    pub fn set_stop_eps(&mut self, eps: f64) -> Result<(), ENNError> {
+        self.index.set_stop_eps(eps)
+    }
+
     pub fn set_rerank(&mut self, rerank: u32) -> Result<(), ENNError> {
         self.index.set_rerank(rerank)
     }

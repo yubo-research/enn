@@ -136,6 +136,11 @@ pub fn index_set_rerank(model: PyRef<'_, PyEpistemicNearestNeighbors>, rerank: u
 }
 
 #[pyfunction]
+pub fn index_set_stop_eps(model: PyRef<'_, PyEpistemicNearestNeighbors>, eps: f64) -> PyResult<()> {
+    model.inner.index_access().set_stop_eps(eps).map_err(py_err)
+}
+
+#[pyfunction]
 pub fn index_set_trees(model: PyRef<'_, PyEpistemicNearestNeighbors>, n: usize) -> PyResult<()> {
     model.inner.index_access().set_trees(n).map_err(py_err)
 }
@@ -301,6 +306,6 @@ mod tests {
     #[test]
     fn index_diag_functions_are_linked() {
         let _ = (index_occupancy, index_candidates, index_set_probe_budget, index_set_io_width, index_set_bound, index_set_split_rule, index_node_io, index_set_repair, index_maintain, index_compact, occupancy_dict);
-        let _ = (index_set_cache, index_cache_stats, index_set_profile, index_take_profile, index_maint_stats, index_set_pread_pivots, index_set_row_order, index_order_rows, index_set_par_rebuild, index_set_rerank, index_set_trees, io_stream_stats, py_err);
+        let _ = (index_set_cache, index_cache_stats, index_set_profile, index_take_profile, index_maint_stats, index_set_pread_pivots, index_set_row_order, index_order_rows, index_set_par_rebuild, index_set_rerank, index_set_stop_eps, index_set_trees, io_stream_stats, py_err);
     }
 }
