@@ -5,7 +5,8 @@ use super::disk_index::O1Occupancy;
 use super::forest_query::Scored;
 use super::lsm::LsmIndex;
 use super::lsm_key::{box_dist2, metric_factor, wbox_dist2};
-use super::lsm_codes::{read_page, CodeLayout};
+use super::lsm_codes::{CodeLayout, PAGE};
+use super::lsm_window::Windows;
 use super::lsm_run::{block_row, FANOUT};
 use super::profile::QueryProfile;
 use super::row_fetch::weighted_dist2;
@@ -46,6 +47,8 @@ struct Scan {
     x: Vec<f64>,
     pages: HashMap<(usize, usize), Vec<u8>>,
     ub: TopK,
+    cwin: Windows,
+    bwin: Windows,
 }
 
 fn offer_est(est: &mut Vec<(f64, u32, u32)>, need: usize, e: (f64, u32, u32)) {
@@ -153,7 +156,7 @@ impl LsmIndex {
         }
         let mut io = QueryIo::default();
         let mut ranked = false;
-        let mut st = Scan { scanned: 0, block: Vec::new(), seen: HashSet::new(), x: vec![0.0; d], pages: HashMap::new(), ub: TopK { need: top.need, heap: BinaryHeap::new() } };
+        let mut st = Scan { scanned: 0, block: Vec::new(), seen: HashSet::new(), x: vec![0.0; d], pages: HashMap::new(), ub: TopK { need: top.need, heap: BinaryHeap::new() }, cwin: Windows::new(self.code_win), bwin: Windows::new(self.block_win) };
         while let Some(Reverse(c)) = heap.pop() {
             if c.lb >= top.bound() {
                 break;
@@ -247,7 +250,15 @@ impl LsmIndex {
 
     #[allow(clippy::too_many_arguments)]
     fn score_blocks(&self, r: usize, (lo, hi): (usize, usize), query: &[f64], weights: &[f64], top: &mut TopK, st: &mut Scan, io: &mut QueryIo) -> Result<(), ENNError> {
-        let n = self.runs[r].read_blocks(&self.shape, lo, hi, &mut st.block)?;
+        let run = &self.runs[r];
+        let (n, fresh) = match hi - lo == 1 && st.bwin.w > 1 {
+            true => {
+                let (buf, fresh) = st.bwin.take(run.file(), (r, lo), self.shape.blocks(run.meta.rows), self.shape.block)?;
+                st.block = buf;
+                (run.rows_in(&self.shape, lo), fresh)
+            }
+            false => (run.read_blocks(&self.shape, lo, hi, &mut st.block)?, true),
+        };
         for i in 0..n {
             let at = (i / self.shape.per) * self.shape.block;
             let id = block_row(&self.shape, &st.block[at..], i % self.shape.per, &mut st.x);
@@ -255,7 +266,7 @@ impl LsmIndex {
         }
         st.scanned += n;
         io.blocks += (hi - lo) as u64;
-        io.reads += 1;
+        io.reads += u64::from(fresh);
         Ok(())
     }
 
@@ -266,12 +277,12 @@ impl LsmIndex {
         }
         let p = lay.page_of(b);
         if let std::collections::hash_map::Entry::Vacant(e) = st.pages.entry((r, p)) {
-            let mut buf = Vec::new();
-            read_page(f, p, &mut buf)?;
+            let pages = self.shape.blocks(self.runs[r].meta.rows).div_ceil(lay.lpp);
+            let (buf, fresh) = st.cwin.take(f, (r, p), pages, PAGE)?;
             e.insert(buf);
             st.scanned += self.shape.per;
             io.blocks += 1;
-            io.reads += 1;
+            io.reads += u64::from(fresh);
         }
         let rec = &st.pages[&(r, p)][lay.slot(b)];
         let ub = &mut st.ub;

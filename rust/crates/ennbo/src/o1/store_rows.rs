@@ -88,6 +88,10 @@ impl O1Store {
         self.index.set_stop_eps(eps)
     }
 
+    pub fn set_read_windows(&mut self, code: usize, block: usize) -> Result<(), ENNError> {
+        self.index.set_read_windows(code, block)
+    }
+
     pub fn set_rerank(&mut self, rerank: u32) -> Result<(), ENNError> {
         self.index.set_rerank(rerank)
     }

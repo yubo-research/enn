@@ -46,6 +46,16 @@ impl O1Index {
         }
     }
 
+    pub(crate) fn set_read_windows(&mut self, code: usize, block: usize) -> Result<(), ENNError> {
+        match self {
+            Self::Lsm(l) => {
+                l.set_read_windows(code, block);
+                Ok(())
+            }
+            _ => Err(ENNError::InvalidParameter("only the O1L index has window reads".into())),
+        }
+    }
+
     pub(crate) fn set_rerank(&mut self, rerank: u32) -> Result<(), ENNError> {
         match self {
             Self::Lsh(_) | Self::Lsm(_) | Self::Hlsm(_) | Self::Graph(_) => Err(ENNError::InvalidParameter(

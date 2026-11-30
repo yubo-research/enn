@@ -49,3 +49,21 @@ fn lsm_ratio_stop_keeps_recall_and_zero_restores_exact() {
     store.set_stop_eps(0.0).unwrap();
     assert_eq!(recall(&mut store, &x, &q, usize::MAX), 1.0);
 }
+
+#[test]
+fn lsm_window_reads_return_the_same_neighbours() {
+    super::lsm::use_variant(super::lsm::Variant { step: 0, ..super::lsm::Variant::KD });
+    let (n, d) = (20000, 4);
+    let (dir, store, _x) = build(n, d, 13);
+    drop(store);
+    let mut store = O1Store::open_forest(dir.path().to_path_buf(), d, 1).unwrap();
+    let mut rng = StdRng::seed_from_u64(17);
+    let q = Array2::from_shape_fn((40, d), |_| rng.gen::<f64>());
+    store.set_probe_budget(1, 300).unwrap();
+    store.set_read_windows(1, 1).unwrap();
+    let one = store.search(&q.view(), 10, false).unwrap();
+    store.set_read_windows(8, 4).unwrap();
+    let wide = store.search(&q.view(), 10, false).unwrap();
+    assert_eq!(one.1, wide.1);
+    assert_eq!(one.0, wide.0);
+}

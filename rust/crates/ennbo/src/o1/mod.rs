@@ -87,6 +87,7 @@ mod lsm_pace_tests;
 mod lsm_pbuild;
 mod lsm_ptree;
 mod lsm_query;
+mod lsm_window;
 mod lsm_refresh;
 #[cfg(test)]
 mod lsm_refresh_tests;

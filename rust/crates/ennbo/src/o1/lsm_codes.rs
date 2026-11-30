@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use super::lsh::io_error;
@@ -145,11 +144,6 @@ impl CodeWriter {
         super::lsm_wb::sync(&f)?;
         Ok(self.bytes)
     }
-}
-
-pub(crate) fn read_page(file: &File, page: usize, out: &mut Vec<u8>) -> Result<(), ENNError> {
-    out.resize(PAGE, 0);
-    file.read_exact_at(out, (page * PAGE) as u64).map_err(io_error)
 }
 
 fn decode(bytes: &[u8], out: &mut [f64]) {

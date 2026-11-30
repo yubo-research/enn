@@ -119,6 +119,9 @@ pub(crate) struct LsmMeta {
     pub stats: LsmStats,
 }
 
+pub(crate) const CODE_WIN: usize = 8;
+pub(crate) const BLOCK_WIN: usize = 4;
+
 pub(crate) struct LsmIndex {
     pub(crate) dir: PathBuf,
     pub(crate) shape: Shape,
@@ -128,6 +131,8 @@ pub(crate) struct LsmIndex {
     pub(crate) max_rows: usize,
     pub(crate) stop_eps: f64,
     pub(crate) span: usize,
+    pub(crate) code_win: usize,
+    pub(crate) block_win: usize,
     pub(crate) n: usize,
     pub(crate) step: u64,
     pub(crate) active: Vec<Job>,
@@ -174,6 +179,8 @@ impl LsmIndex {
             max_rows: 3200,
             stop_eps: STOP_EPS,
             span: env_usize("ENN_LSM_SPAN").unwrap_or(1).max(1),
+            code_win: CODE_WIN,
+            block_win: BLOCK_WIN,
             n: 0,
             step,
             active: Vec::new(),
@@ -416,6 +423,11 @@ impl LsmIndex {
 
     pub(crate) fn set_stop_eps(&mut self, eps: f64) {
         self.stop_eps = eps.max(0.0);
+    }
+
+    pub(crate) fn set_read_windows(&mut self, code: usize, block: usize) {
+        self.code_win = code.max(1);
+        self.block_win = block.max(1);
     }
 
     pub(crate) fn near_enough(&self, lb: f64, t: f64) -> bool {
