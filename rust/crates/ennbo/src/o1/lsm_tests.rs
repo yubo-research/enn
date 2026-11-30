@@ -208,3 +208,15 @@ fn lsm_maintain_drains_paced_builds_after_reopen() {
         assert_eq!(idx.row(i).to_vec(), exact(&x, &q.row(i).to_vec(), 10), "query {i}");
     }
 }
+
+#[test]
+fn a_batch_answered_in_kd_order_matches_queries_answered_one_by_one() {
+    let (_dir, store, _x) = build(3000, 4, 59);
+    let mut rng = StdRng::seed_from_u64(60);
+    let q = Array2::from_shape_fn((100, 4), |_| 0.5 + 0.1 * (rng.gen::<f64>() - 0.5));
+    let batch = store.search(&q.view(), 10, false).unwrap();
+    for i in 0..q.nrows() {
+        let one = store.search(&q.slice(ndarray::s![i..i + 1, ..]), 10, false).unwrap();
+        assert_eq!((one.0.row(0), one.1.row(0)), (batch.0.row(i), batch.1.row(i)), "query {i}");
+    }
+}

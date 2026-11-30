@@ -7,6 +7,7 @@ use super::cache::ObjCache;
 use super::forest_query::Scored;
 use super::index_kind::O1Index;
 use super::profile::{QueryProfile, Stage};
+use super::query_order::kd_order;
 use super::row_fetch::{fetch_row, weighted_dist2, X_COLUMN};
 use super::row_order::Rows;
 use crate::error::ENNError;
@@ -232,11 +233,12 @@ impl SearchContext<'_> {
         let k_out = search_k.min(n.saturating_sub(usize::from(exclude_nearest)));
         let mut dist = Array2::from_elem((queries.nrows(), k_out), f64::INFINITY);
         let mut idx = Array2::zeros((queries.nrows(), k_out));
-        let ranked: Result<Vec<Vec<(f64, u32)>>, ENNError> = (0..queries.nrows())
-            .into_par_iter()
-            .map(|qi| self.ranked_excluding(&queries.row(qi).to_vec(), fetch, exclude_nearest))
+        let order = kd_order(queries, self.weights);
+        let ranked: Result<Vec<Vec<(f64, u32)>>, ENNError> = order
+            .par_iter()
+            .map(|&qi| self.ranked_excluding(&queries.row(qi).to_vec(), fetch, exclude_nearest))
             .collect();
-        for (qi, row) in ranked?.into_iter().enumerate() {
+        for (&qi, row) in order.iter().zip(ranked?) {
             for (j, (d, id)) in row.into_iter().take(k_out).enumerate() {
                 dist[[qi, j]] = d;
                 idx[[qi, j]] = i64::from(id);

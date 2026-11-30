@@ -102,6 +102,7 @@ mod profile;
 mod row_build;
 mod row_codes;
 mod row_fetch;
+mod query_order;
 mod row_order;
 mod row_sort;
 #[cfg(test)]
