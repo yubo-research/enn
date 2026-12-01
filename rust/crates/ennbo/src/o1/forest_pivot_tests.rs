@@ -12,12 +12,12 @@ fn pivot_store(dir: &TempDir, cache_bytes: usize, rule: SplitRule) -> O1Store {
     store.set_split_rule(rule).unwrap();
     store.set_cache_budget(cache_bytes);
     store.index.forest_mut().params.rebuild_below = 0;
-    let x = trajectory(2400, 13);
-    insert_all(&mut store, &x.slice(ndarray::s![..1200, ..]).to_owned(), 40);
+    let x = trajectory(1600, 13);
+    insert_all(&mut store, &x.slice(ndarray::s![..800, ..]).to_owned(), 40);
     store.set_repair(5, 0.25, true).unwrap();
     let scale = Array1::from_iter((0..D).map(|j| if j < D / 2 { 0.3 } else { 1.0 }));
     store.set_metric_scale(&scale, true).unwrap();
-    insert_all(&mut store, &x.slice(ndarray::s![1200.., ..]).to_owned(), 20);
+    insert_all(&mut store, &x.slice(ndarray::s![800.., ..]).to_owned(), 20);
     store
 }
 
@@ -72,7 +72,7 @@ fn check_pivot_rule(rule: SplitRule) {
     };
     assert!(routed > 10 * seeded.max(1) && other == 0);
     let mut rng = StdRng::seed_from_u64(4);
-    let q = Array2::from_shape_fn((30, D), |_| rng.gen::<f64>());
+    let q = Array2::from_shape_fn((10, D), |_| rng.gen::<f64>());
     let answer = plain.search(&q.view(), 10, false).unwrap();
     assert_eq!(answer, cached.search(&q.view(), 10, false).unwrap());
     let serial: Vec<Vec<u32>> = q

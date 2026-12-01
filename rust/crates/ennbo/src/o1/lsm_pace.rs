@@ -109,13 +109,13 @@ impl Job {
 }
 
 const WINDOW_DIV: u64 = 30;
+const MAX_STARTED_BUILDS: usize = 2;
 
 pub(crate) fn window_of(rows: u64) -> u64 {
     (rows / WINDOW_DIV).max(1)
 }
 
 pub(crate) fn next_pt(jobs: &[Job]) -> Option<usize> {
-    let max_started = std::env::var("ENN_PT_ACTIVE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(2).max(1);
     let pts: Vec<(usize, bool, u64)> = jobs
         .iter()
         .enumerate()
@@ -124,7 +124,7 @@ pub(crate) fn next_pt(jobs: &[Job]) -> Option<usize> {
             Job::Z(_) => None,
         })
         .collect();
-    let room = pts.iter().filter(|p| p.1).count() < max_started;
+    let room = pts.iter().filter(|p| p.1).count() < MAX_STARTED_BUILDS;
     pts.iter().filter(|p| p.1 || room).min_by_key(|p| p.2).map(|p| p.0)
 }
 
