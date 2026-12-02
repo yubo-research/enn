@@ -179,12 +179,14 @@ pub fn dependence_weights(
     Ok((0..d).map(|j| (u * s[unit[j]] / s_sum) / spr[j]).collect())
 }
 
+pub fn lengthscales_from_weights(weights: &[f64]) -> Vec<f64> {
+    weights.iter().map(|w| 1.0 / w.sqrt()).collect()
+}
+
 pub fn trust_region_sides(weights: &[f64]) -> Vec<f64> {
-    let inv: Vec<f64> = weights.iter().map(|w| 1.0 / w).collect();
-    let mean = inv.iter().sum::<f64>() / inv.len() as f64;
-    let s: Vec<f64> = inv.iter().map(|v| v / mean).collect();
-    let geo = (s.iter().map(|v| v.ln()).sum::<f64>() / s.len() as f64).exp();
-    s.iter().map(|v| v / geo).collect()
+    let ls = lengthscales_from_weights(weights);
+    let geo = (ls.iter().map(|v| v.ln()).sum::<f64>() / ls.len() as f64).exp();
+    ls.iter().map(|v| v / geo).collect()
 }
 
 pub fn too_few_rows(n: usize) -> bool {
@@ -216,6 +218,43 @@ pub fn resolve_tied_groups(
             ENNError::InvalidParameter("tied_dims do not match the categorical blocks on x".into()),
         ),
         Some(groups) => Ok(groups.to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::{lengthscales_from_weights, trust_region_sides};
+
+    fn assert_ratios_are_sqrt_weight_ratios(w: &[f64]) {
+        let s = trust_region_sides(w);
+        let log_mean = s.iter().map(|v| v.ln()).sum::<f64>() / s.len() as f64;
+        assert!(log_mean.abs() < 1e-12, "product of sides must be 1: {s:?}");
+        for i in 0..w.len() {
+            for j in 0..w.len() {
+                let want = (w[j] / w[i]).sqrt();
+                assert!((s[i] / s[j] - want).abs() < 1e-12, "{w:?} -> {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn side_ratios_are_square_roots_of_weight_ratios() {
+        assert_ratios_are_sqrt_weight_ratios(&[1.0, 4.0, 9.0]);
+        assert_ratios_are_sqrt_weight_ratios(&[2.0, 2.0, 8.0]);
+        assert_ratios_are_sqrt_weight_ratios(&[0.01, 3.0, 100.0, 0.3]);
+        let s = trust_region_sides(&[1.0, 4.0, 9.0]);
+        assert!((s[1] / s[0] - 0.5).abs() < 1e-12 && (s[2] / s[0] - 1.0 / 3.0).abs() < 1e-12);
+        let tied = trust_region_sides(&[2.0, 2.0, 8.0]);
+        assert_eq!(tied[0], tied[1]);
+    }
+
+    #[test]
+    fn lengthscales_are_inverse_sqrt_weights_without_normalization() {
+        assert_eq!(
+            lengthscales_from_weights(&[1.0, 4.0, 0.01]),
+            vec![1.0, 0.5, 10.0]
+        );
+        assert_eq!(trust_region_sides(&[3.0; 4]), vec![1.0; 4]);
     }
 }
 

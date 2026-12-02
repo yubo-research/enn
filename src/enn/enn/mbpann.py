@@ -55,6 +55,10 @@ class MBPANNMetric:
     def weights(self) -> np.ndarray:
         return np.asarray(self._snapshot().weights, dtype=float)
 
+    @property
+    def lengthscales(self) -> np.ndarray:
+        return np.asarray(self._snapshot().lengthscales, dtype=float)
+
     def set_weights(self, weights: np.ndarray) -> bool:
         w = np.asarray(weights, dtype=float)
         return bool(_rust.metric_set_weights(self._inner, w, None))

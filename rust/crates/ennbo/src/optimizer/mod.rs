@@ -338,6 +338,10 @@ impl Optimizer {
         &mut self.tr_state
     }
 
+    pub fn lengthscales(&self) -> Option<Array1<f64>> {
+        self.surrogate().and_then(|s| s.lengthscales())
+    }
+
     pub fn tr_length(&self) -> f64 {
         self.tr_state.length()
     }

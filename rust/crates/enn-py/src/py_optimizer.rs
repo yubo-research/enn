@@ -282,6 +282,12 @@ impl PyOptimizer {
             .map(|x| x.into_dyn().into_pyarray_bound(py))
     }
 
+    fn lengthscales<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
+        self.inner
+            .lengthscales()
+            .map(|ls| ls.into_dyn().into_pyarray_bound(py))
+    }
+
     fn best_x<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .best_x()
@@ -485,6 +491,7 @@ mod kiss_pymethods_coverage {
             PyOptimizer::x_obs,
             PyOptimizer::y_obs,
             PyOptimizer::incumbent_x,
+            PyOptimizer::lengthscales,
             PyOptimizer::best_x,
             PyOptimizer::best_y,
             PyOptimizer::bounds,

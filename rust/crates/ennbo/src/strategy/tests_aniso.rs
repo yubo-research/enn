@@ -32,7 +32,10 @@ fn equal_weights_give_the_cube() {
 #[test]
 fn unequal_weights_scale_sides_and_keep_volume() {
     let s = Array1::from(trust_region_sides(&[1.0, 4.0]));
-    assert!((s[0] - 2.0).abs() < 1e-12 && (s[1] - 0.5).abs() < 1e-12);
+    assert!(
+        (s[0] - std::f64::consts::SQRT_2).abs() < 1e-12
+            && (s[1] - 1.0 / std::f64::consts::SQRT_2).abs() < 1e-12
+    );
     let length = 0.4;
     let tr = turbo_tr(2, length);
     let center = array![0.5, 0.5];

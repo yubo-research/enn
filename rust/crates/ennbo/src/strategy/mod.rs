@@ -339,7 +339,7 @@ fn ask_turbo(
         .incumbent_x_unit()
         .map(|x| x.to_owned())
         .unwrap_or(default_center);
-    let lengthscales = optimizer.surrogate().and_then(|s| s.lengthscales());
+    let lengthscales = optimizer.lengthscales();
     let ls_ref: Option<ArrayView1<f64>> = lengthscales.as_ref().map(|ls| ls.view());
 
     let (lower_1d, upper_1d) = optimizer

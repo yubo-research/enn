@@ -1098,7 +1098,10 @@ mod tests {
             vec![1.0, 1.0]
         );
         let s = fitted_sides(auto("b"), Some(&[1.0, 4.0])).unwrap();
-        assert!((s[0] - 2.0).abs() < 1e-12 && (s[1] - 0.5).abs() < 1e-12);
+        assert!(
+            (s[0] - std::f64::consts::SQRT_2).abs() < 1e-12
+                && (s[1] - 1.0 / std::f64::consts::SQRT_2).abs() < 1e-12
+        );
         let dir = tempfile::tempdir().unwrap();
         assert!(fitted_sides(
             crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
