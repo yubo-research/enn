@@ -3,7 +3,7 @@ use std::path::Path;
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
 use serde::{Deserialize, Serialize};
 
-use super::{AutoMetric, MetricCounters};
+use super::{AutoMetric, MetricCounters, PrevFit};
 use crate::error::ENNError;
 use crate::reservoir::ReservoirState;
 
@@ -25,6 +25,8 @@ pub(crate) struct AutoMetricState {
     gain_se: Option<f64>,
     #[serde(default)]
     learned: Option<bool>,
+    #[serde(default)]
+    prev_fit: Option<PrevFit>,
 }
 
 fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
@@ -49,6 +51,7 @@ impl AutoMetric {
             counters: self.counters,
             gain_se: self.gain_se,
             learned: Some(self.learned),
+            prev_fit: self.prev_fit.clone(),
         };
         bpann_write_json(&work_dir.join(METRIC_STATE_FILE), &state).map_err(file_error)
     }
@@ -133,6 +136,7 @@ impl AutoMetric {
                 .is_some_and(super::auto_uses_learned_metric)
         });
         self.counters = state.counters;
+        self.prev_fit = state.prev_fit;
     }
 }
 
@@ -181,6 +185,11 @@ mod tests {
         saved.heldout_gain = Some(f64::NEG_INFINITY);
         saved.next_refit = 77;
         saved.counters.num_refits = 4;
+        let prev = PrevFit {
+            z: gain_z_extreme(),
+            passed: vec![true, false],
+        };
+        saved.prev_fit = Some(prev.clone());
         saved.save_state(dir.path()).unwrap();
 
         let state = AutoMetricState::load(dir.path()).unwrap().unwrap();
@@ -194,6 +203,11 @@ mod tests {
         assert_eq!(restored.next_refit, 77);
         assert_eq!(restored.heldout_gain, None);
         assert_eq!(restored.counters.num_refits, 4);
+        assert_eq!(restored.prev_fit, Some(prev));
+    }
+
+    fn gain_z_extreme() -> f64 {
+        super::super::gain_z(1.0, 0.0)
     }
 
     #[test]

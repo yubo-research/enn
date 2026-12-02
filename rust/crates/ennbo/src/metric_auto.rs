@@ -1,11 +1,13 @@
 use crate::error::ENNError;
 use crate::metric_loo::loo_loglik_rows;
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
-use crate::metric_weights::{dependence_weights, too_few_rows, validate_tied_dims};
+use crate::metric_weights::{too_few_rows, validate_tied_dims, Dependence, DEPENDENCE_FLOOR};
 use crate::reservoir::RowReservoir;
 use serde::{Deserialize, Serialize};
 
+mod confirm;
 mod state;
+use confirm::{gain_z, MetricFit, PrevFit};
 pub(crate) use state::{
     AutoMetricState, METRIC_STATE_FILE, RESERVOIR_ROWS_FILE, RESERVOIR_STATE_FILE,
 };
@@ -83,6 +85,14 @@ pub fn auto_switches_metric(learned_now: bool, heldout_gain: f64, gain_se: f64) 
     }
 }
 
+pub fn auto_switches_confirmed(learned_now: bool, z: f64, prev_z: f64) -> bool {
+    if learned_now {
+        z < 0.0 && prev_z < 0.0
+    } else {
+        z > AUTO_SWITCH_Z && prev_z > AUTO_SWITCH_Z
+    }
+}
+
 pub fn auto_weights(
     x: &[f64],
     n: usize,
@@ -115,15 +125,38 @@ pub fn auto_weights_with_error(
     k: usize,
     tied: &[Vec<usize>],
 ) -> Result<(Vec<f64>, f64, f64), ENNError> {
+    fit_metric(x, n, d, y, m, k, tied).map(|f| (f.weights, f.gain, f.se))
+}
+
+fn fit_metric(
+    x: &[f64],
+    n: usize,
+    d: usize,
+    y: &[f64],
+    m: usize,
+    k: usize,
+    tied: &[Vec<usize>],
+) -> Result<MetricFit, ENNError> {
     validate_tied_dims(tied, d)?;
     if too_few_rows(n) {
-        return Ok((vec![1.0; d], f64::NEG_INFINITY, 0.0));
+        return Ok(MetricFit {
+            weights: vec![1.0; d],
+            gain: f64::NEG_INFINITY,
+            se: 0.0,
+            dependence: None,
+        });
     }
-    let w = dependence_weights(x, n, d, y, m, tied, crate::metric_weights::DEPENDENCE_FLOOR)?;
+    let dep = Dependence::new(x, n, d, y, m, tied)?;
+    let w = dep.weights(DEPENDENCE_FLOOR, None);
     let ones = vec![1.0; d];
     let (learned, learned_rows) = loo_loglik_rows(x, n, d, y, m, &w, k);
     let (uniform, uniform_rows) = loo_loglik_rows(x, n, d, y, m, &ones, k);
-    Ok((w, learned - uniform, paired_se(&learned_rows, &uniform_rows)))
+    Ok(MetricFit {
+        weights: w,
+        gain: learned - uniform,
+        se: paired_se(&learned_rows, &uniform_rows),
+        dependence: Some(dep),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +195,7 @@ pub struct AutoMetric {
     learned: bool,
     counters: MetricCounters,
     saved_seen: usize,
+    prev_fit: Option<PrevFit>,
 }
 
 impl AutoMetric {
@@ -189,6 +223,7 @@ impl AutoMetric {
             learned: false,
             counters: MetricCounters::default(),
             saved_seen: 0,
+            prev_fit: None,
         })
     }
 
@@ -300,9 +335,28 @@ impl AutoMetric {
         Ok(ScaleUpdate { x_scale, rebuild })
     }
 
+    fn confirming(&self) -> Option<&PrevFit> {
+        if self.num_seen() > self.rows.capacity() {
+            self.prev_fit.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn served_target(&self, fit: &MetricFit, keep: Option<&[bool]>) -> Vec<f64> {
+        if !self.learned {
+            return vec![1.0; self.rows.num_dim()];
+        }
+        match (&fit.dependence, keep) {
+            (Some(dep), Some(k)) if k.iter().any(|v| *v) => dep.weights(DEPENDENCE_FLOOR, Some(k)),
+            (Some(_), Some(_)) => self.weights.clone(),
+            _ => fit.weights.clone(),
+        }
+    }
+
     pub fn refit(&mut self) -> Result<Option<ScaleUpdate>, ENNError> {
         let n = self.rows.len();
-        let (w, gain, se) = auto_weights_with_error(
+        let fit = fit_metric(
             self.rows.x(),
             n,
             self.rows.num_dim(),
@@ -311,19 +365,33 @@ impl AutoMetric {
             AUTO_K,
             &self.tied,
         )?;
+        let (gain, se) = (fit.gain, fit.se);
         self.heldout_gain = Some(gain);
         self.gain_se = Some(se);
         self.counters.num_refits += 1;
         let grown = (self.refit_growth * self.num_seen() as f64).ceil() as usize;
         self.next_refit = grown.max(MIN_DEPENDENCE_ROWS);
-        if auto_switches_metric(self.learned, gain, se) {
-            self.learned = !self.learned;
-        }
-        let target = if self.learned {
-            w
-        } else {
-            vec![1.0; self.rows.num_dim()]
+        let z = gain_z(gain, se);
+        let passed = fit.dependence.as_ref().map(Dependence::passed);
+        let keep = match (self.confirming().cloned(), &passed) {
+            (Some(prev), Some(now)) => {
+                if gain.is_finite() && auto_switches_confirmed(self.learned, z, prev.z) {
+                    self.learned = !self.learned;
+                }
+                let both = now.iter().zip(&prev.passed).map(|(a, b)| *a && *b);
+                Some(both.collect::<Vec<bool>>())
+            }
+            _ => {
+                if auto_switches_metric(self.learned, gain, se) {
+                    self.learned = !self.learned;
+                }
+                None
+            }
         };
+        let target = self.served_target(&fit, keep.as_deref());
+        if let Some(now) = passed {
+            self.prev_fit = Some(PrevFit { z, passed: now });
+        }
         let change = 0.5
             * target
                 .iter()
@@ -454,6 +522,88 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_switches_need_both_fits() {
+        let z = AUTO_SWITCH_Z;
+        assert!(auto_switches_confirmed(false, 1.1 * z, 1.1 * z));
+        assert!(!auto_switches_confirmed(false, 1.1 * z, 0.9 * z));
+        assert!(!auto_switches_confirmed(false, 0.9 * z, 1.1 * z));
+        assert!(auto_switches_confirmed(true, -0.1, -0.1));
+        assert!(!auto_switches_confirmed(true, -0.1, 0.1));
+        assert!(!auto_switches_confirmed(true, 1.1 * z, 1.1 * z));
+        assert_eq!(gain_z(1.0, 0.0), f64::MAX);
+        assert_eq!(gain_z(-1.0, 0.0), f64::MIN);
+        assert_eq!(gain_z(0.0, 0.0), 0.0);
+        assert_eq!(gain_z(0.5, 0.25), 2.0);
+    }
+
+    fn one_axis_stream(n: usize, offset: usize) -> (Vec<f64>, Vec<f64>) {
+        let d = 3;
+        let mut x = vec![0.0; n * d];
+        let mut y = vec![0.0; n];
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ offset as u64;
+        for i in 0..n {
+            for j in 0..d {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                x[i * d + j] = (state >> 11) as f64 / (1u64 << 53) as f64;
+            }
+            y[i] = (2.0 * std::f64::consts::PI * x[i * d]).sin();
+        }
+        (x, y)
+    }
+
+    fn metric_past_capacity(prev: PrevFit, learned: bool) -> (AutoMetric, MetricFit) {
+        let mut metric = AutoMetric::new(3, 1, vec![], 5).unwrap();
+        metric.configure(None, None, None, Some(200)).unwrap();
+        let (x, y) = one_axis_stream(300, 0);
+        for i in 0..300 {
+            metric.rows.push_row(&x[3 * i..3 * i + 3], &y[i..i + 1]);
+        }
+        metric.learned = learned;
+        metric.prev_fit = Some(prev);
+        let fit = fit_metric(metric.rows.x(), 200, 3, metric.rows.y(), 1, AUTO_K, &[]).unwrap();
+        (metric, fit)
+    }
+
+    #[test]
+    fn past_capacity_the_gate_waits_for_the_previous_fit() {
+        let doubted = PrevFit {
+            z: 0.0,
+            passed: vec![true; 3],
+        };
+        let (mut metric, fit) = metric_past_capacity(doubted, false);
+        assert!(gain_z(fit.gain, fit.se) > AUTO_SWITCH_Z);
+        metric.refit().unwrap();
+        assert!(!metric.uses_learned_metric());
+        assert_eq!(metric.weights(), &[1.0; 3]);
+        metric.refit().unwrap();
+        assert!(metric.uses_learned_metric());
+    }
+
+    #[test]
+    fn past_capacity_axes_need_the_previous_fit() {
+        let none = PrevFit {
+            z: 10.0,
+            passed: vec![false; 3],
+        };
+        let (mut metric, _) = metric_past_capacity(none, true);
+        assert!(metric.refit().unwrap().is_none());
+        assert_eq!(metric.weights(), &[1.0; 3]);
+        let all = PrevFit {
+            z: 10.0,
+            passed: vec![true; 3],
+        };
+        let (mut metric, fit) = metric_past_capacity(all, true);
+        metric.refit().unwrap();
+        assert_eq!(metric.weights(), &fit.weights[..]);
+        assert_eq!(
+            metric.prev_fit.as_ref().unwrap().passed,
+            fit.dependence.unwrap().passed()
+        );
+    }
+
+    #[test]
     fn paired_se_is_the_standard_error_of_the_differences() {
         let a = [1.0, 2.0, 3.0, 4.0];
         let b = [0.5, 2.5, 2.0, 4.5];
@@ -469,7 +619,9 @@ mod tests {
     fn weights_with_error_match_the_plain_gain() {
         let n = 300;
         let d = 3;
-        let x: Vec<f64> = (0..n * d).map(|i| ((i * 7919) % 1009) as f64 / 1009.0).collect();
+        let x: Vec<f64> = (0..n * d)
+            .map(|i| ((i * 7919) % 1009) as f64 / 1009.0)
+            .collect();
         let y: Vec<f64> = (0..n).map(|i| (5.0 * x[i * d]).sin()).collect();
         let (w, gain) = auto_weights(&x, n, d, &y, 1, 10, &[]).unwrap();
         let (w2, gain2, se) = auto_weights_with_error(&x, n, d, &y, 1, 10, &[]).unwrap();

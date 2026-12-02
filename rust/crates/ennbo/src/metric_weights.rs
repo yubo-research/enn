@@ -149,6 +149,62 @@ fn spread(x: &[f64], n: usize, d: usize) -> Vec<f64> {
     out
 }
 
+pub struct Dependence {
+    s: Vec<f64>,
+    unit: Vec<usize>,
+    spr: Vec<f64>,
+}
+
+impl Dependence {
+    pub fn new(
+        x: &[f64],
+        n: usize,
+        d: usize,
+        y: &[f64],
+        m: usize,
+        tied: &[Vec<usize>],
+    ) -> Result<Self, ENNError> {
+        validate_tied_dims(tied, d)?;
+        let (s, unit) = unit_indices(x, n, d, y, m, tied);
+        let mut spr = spread(x, n, d);
+        for g in tied {
+            for &j in g {
+                spr[j] = 1.0;
+            }
+        }
+        Ok(Self { s, unit, spr })
+    }
+
+    pub fn passed(&self) -> Vec<bool> {
+        self.s.iter().map(|v| *v > 0.0).collect()
+    }
+
+    pub fn weights(&self, floor: f64, keep: Option<&[bool]>) -> Vec<f64> {
+        let mut s: Vec<f64> = match keep {
+            Some(k) => self
+                .s
+                .iter()
+                .zip(k)
+                .map(|(v, &k)| if k { *v } else { 0.0 })
+                .collect(),
+            None => self.s.clone(),
+        };
+        let s_max = s.iter().copied().fold(0.0_f64, f64::max);
+        if s_max > 0.0 {
+            for v in &mut s {
+                *v = v.max(floor * s_max);
+            }
+        } else {
+            s.fill(1.0);
+        }
+        let s_sum = s.iter().sum::<f64>();
+        let u = s.len() as f64;
+        (0..self.unit.len())
+            .map(|j| (u * s[self.unit[j]] / s_sum) / self.spr[j])
+            .collect()
+    }
+}
+
 pub fn dependence_weights(
     x: &[f64],
     n: usize,
@@ -158,25 +214,7 @@ pub fn dependence_weights(
     tied: &[Vec<usize>],
     floor: f64,
 ) -> Result<Vec<f64>, ENNError> {
-    validate_tied_dims(tied, d)?;
-    let (mut s, unit) = unit_indices(x, n, d, y, m, tied);
-    let s_max = s.iter().copied().fold(0.0_f64, f64::max);
-    if s_max > 0.0 {
-        for v in &mut s {
-            *v = v.max(floor * s_max);
-        }
-    } else {
-        s.fill(1.0);
-    }
-    let mut spr = spread(x, n, d);
-    for g in tied {
-        for &j in g {
-            spr[j] = 1.0;
-        }
-    }
-    let s_sum = s.iter().sum::<f64>();
-    let u = s.len() as f64;
-    Ok((0..d).map(|j| (u * s[unit[j]] / s_sum) / spr[j]).collect())
+    Ok(Dependence::new(x, n, d, y, m, tied)?.weights(floor, None))
 }
 
 pub fn trust_region_sides(weights: &[f64]) -> Vec<f64> {
@@ -216,6 +254,31 @@ pub fn resolve_tied_groups(
             ENNError::InvalidParameter("tied_dims do not match the categorical blocks on x".into()),
         ),
         Some(groups) => Ok(groups.to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod dependence_tests {
+    use super::{dependence_weights, Dependence, DEPENDENCE_FLOOR};
+
+    #[test]
+    fn kept_units_reproduce_the_plain_weights_and_dropped_ones_go_to_the_floor() {
+        let (n, d) = (400, 3);
+        let x: Vec<f64> = (0..n * d)
+            .map(|i| ((i * 7919 + 13) % 1009) as f64 / 1009.0)
+            .collect();
+        let y: Vec<f64> = (0..n)
+            .map(|i| (6.0 * x[i * d]).sin() + (3.0 * x[i * d + 1]).cos())
+            .collect();
+        let dep = Dependence::new(&x, n, d, &y, 1, &[]).unwrap();
+        let plain = dependence_weights(&x, n, d, &y, 1, &[], DEPENDENCE_FLOOR).unwrap();
+        assert_eq!(dep.weights(DEPENDENCE_FLOOR, None), plain);
+        assert_eq!(dep.weights(DEPENDENCE_FLOOR, Some(&dep.passed())), plain);
+        let passed = dep.passed();
+        assert!(passed[0] && passed[1]);
+        let dropped = dep.weights(DEPENDENCE_FLOOR, Some(&[true, false, true]));
+        assert!(dropped[1] < 1e-4 * dropped[0]);
+        assert!(dropped[0] > plain[0]);
     }
 }
 

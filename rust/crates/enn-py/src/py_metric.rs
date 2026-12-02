@@ -112,6 +112,31 @@ pub fn auto_weights<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (x, y, k, tied=None))]
+pub fn auto_weights_with_se<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray2<f64>,
+    y: PyReadonlyArray2<f64>,
+    k: usize,
+    tied: Option<Vec<Vec<usize>>>,
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64, f64)> {
+    let x = x.as_array().to_owned();
+    let y = y.as_array().to_owned();
+    let (xf, yf, n, d, m) = flat_xy(&x, &y);
+    let (w, gain, se) = ennbo::metric_auto::auto_weights_with_error(
+        &xf,
+        n,
+        d,
+        &yf,
+        m,
+        k,
+        &tied.unwrap_or_default(),
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok((PyArray1::from_vec_bound(py, w), gain, se))
+}
+
+#[pyfunction]
 #[pyo3(signature = (x, y, num_bins=None))]
 pub fn sobol_index<'py>(
     py: Python<'py>,

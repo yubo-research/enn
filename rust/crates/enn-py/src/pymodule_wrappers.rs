@@ -110,6 +110,7 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::dependence_weights, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::auto_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::py_metric::auto_weights_with_se, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::sobol_index, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::null_sd, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::group_sobol_index, m)?)?;

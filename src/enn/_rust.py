@@ -58,6 +58,7 @@ weight_drift = _ext.model.weight_drift
 auto_uses_learned_metric = _ext.model.auto_uses_learned_metric
 dependence_weights = _ext.model.dependence_weights
 auto_weights = _ext.model.auto_weights
+auto_weights_with_se = _ext.model.auto_weights_with_se
 sobol_index = _ext.model.sobol_index
 null_sd = _ext.model.null_sd
 group_sobol_index = _ext.model.group_sobol_index

@@ -102,3 +102,13 @@ def auto_weights(
     y = _y2(y)
     w, gain = _rust.auto_weights(x, y, int(k), groups)
     return np.asarray(w, dtype=float), float(gain)
+
+
+def auto_weights_with_se(
+    x: np.ndarray, y: np.ndarray, k: int, tied: Sequence[Sequence[int]] = ()
+) -> tuple[np.ndarray, float, float]:
+    groups = [list(g) for g in resolve_tied_groups(x, tied, weighting=True)]
+    x = np.asarray(x, dtype=float)
+    y = _y2(y)
+    w, gain, se = _rust.auto_weights_with_se(x, y, int(k), groups)
+    return np.asarray(w, dtype=float), float(gain), float(se)
