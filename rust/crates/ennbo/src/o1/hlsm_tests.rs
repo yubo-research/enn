@@ -43,8 +43,8 @@ fn meta(dir: &TempDir) -> super::hlsm::EMeta {
 #[test]
 fn hlsm_with_unbounded_window_is_exact_through_reopen_and_metric_change() {
     std::env::set_var("ENN_E_WIN", "1e12");
-    let (n, d) = (5000, 6);
-    let (dir, mut store, x) = build(n, d, 11, 300);
+    let (n, d) = (2000, 6);
+    let (dir, mut store, x) = build(n, d, 11, 100);
     store.set_probe_budget(1, usize::MAX).unwrap();
     let mut rng = StdRng::seed_from_u64(3);
     let q = Array2::from_shape_fn((20, d), |_| rng.gen::<f64>());
@@ -54,8 +54,9 @@ fn hlsm_with_unbounded_window_is_exact_through_reopen_and_metric_change() {
     }
     let scale = [1.0, 2.0, 0.5, 1.0, 3.0, 1.0];
     store.set_metric_scale(&ndarray::Array1::from(scale.to_vec()), true).unwrap();
-    let more = Array2::from_shape_fn((3000, d), |_| rng.gen::<f64>());
-    append(&mut store, &more, 250);
+    let more = Array2::from_shape_fn((1000, d), |_| rng.gen::<f64>());
+    // Each append re-keys at most one stale table, so ten appends cover all eight.
+    append(&mut store, &more, 100);
     drop(store);
     let m = meta(&dir);
     assert!(m.stats.rebuilds >= 8, "every table re-keyed: {:?}", m.stats);
@@ -79,11 +80,15 @@ fn hlsm_with_unbounded_window_is_exact_through_reopen_and_metric_change() {
     assert!(store.occupancy().unwrap().splits > 0);
 }
 
+/// A third of the default 32 KiB window: 780 entries at d=8, so the run sizes (and test cost) shrink by 3x too.
+const THIRD_WINDOW: &str = "10922";
+
 #[test]
-fn hlsm_default_window_finds_most_neighbours() {
-    // One merged run of 12000 entries, about 5x the default 32 KiB window (2340 entries at d=8), so the window is bounded.
-    let (n, d) = (12000, 8);
-    let (_dir, mut store, x) = build(n, d, 5, 750);
+fn hlsm_bounded_window_finds_most_neighbours() {
+    // One merged run of 4000 entries, about 5x the window (780 entries at d=8), so the window is bounded.
+    std::env::set_var("ENN_E_WIN", THIRD_WINDOW);
+    let (n, d) = (4000, 8);
+    let (_dir, mut store, x) = build(n, d, 5, 250);
     store.set_probe_budget(1, 100).unwrap();
     let mut rng = StdRng::seed_from_u64(9);
     let q = Array2::from_shape_fn((30, d), |_| rng.gen::<f64>());
@@ -97,19 +102,19 @@ fn hlsm_default_window_finds_most_neighbours() {
     assert!(recall > 0.9, "recall@10 = {recall}");
 }
 
-
 #[test]
 fn hlsm_per_run_frames_resolve_a_converging_trajectory() {
     std::env::set_var("ENN_O1_KIND", "hlsm");
-    std::env::set_var("ENN_E_L0", "300");
-    let (n, d) = (12000, 6);
+    std::env::set_var("ENN_E_L0", "100");
+    std::env::set_var("ENN_E_WIN", THIRD_WINDOW);
+    let (n, d) = (4000, 6);
     let mut rng = StdRng::seed_from_u64(21);
-    let x = Array2::from_shape_fn((n, d), |(i, j)| 0.5 + (0.3 + 0.03 * rng.gen::<f64>() + 0.01 * j as f64) * (-(i as f64) / 400.0).exp());
+    let x = Array2::from_shape_fn((n, d), |(i, j)| 0.5 + (0.3 + 0.03 * rng.gen::<f64>() + 0.01 * j as f64) * (-(i as f64) / 133.0).exp());
     let dir = TempDir::new().unwrap();
     let mut store = O1Store::open_forest(dir.path().to_path_buf(), d, 1).unwrap();
     append(&mut store, &x, 250);
     store.set_probe_budget(1, 100).unwrap();
-    let picks: Vec<usize> = (0..30).map(|i| 3000 + i * 290).collect();
+    let picks: Vec<usize> = (0..30).map(|i| 1000 + i * 97).collect();
     let q = Array2::from_shape_fn((picks.len(), d), |(i, j)| x[[picks[i], j]]);
     let (_, idx) = store.search(&q.view(), 10, false).unwrap();
     let mut hit = 0;
