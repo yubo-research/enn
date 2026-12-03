@@ -124,9 +124,11 @@ impl ENNNormal {
         }
     }
 
-    pub fn with_y_bounds(mut self, y_bounds: Array2<f64>) -> Self {
+    pub fn with_y_bounds(mut self, y_bounds: Array2<f64>) -> Result<Self, crate::error::ENNError> {
+        let num_metrics = self.mu.shape().last().copied().unwrap_or(0);
+        crate::y_bounds::validate_bounds(&y_bounds, num_metrics)?;
         self.y_bounds = Some(y_bounds);
-        self
+        Ok(self)
     }
 
     pub fn sample(
@@ -196,6 +198,25 @@ mod tests {
         assert_eq!(params.epistemic_variance_scale, 1.0);
         assert_eq!(params.aleatoric_variance_scale, 0.1);
         assert_eq!(params.tau, 0.0);
+    }
+
+    #[test]
+    fn with_y_bounds_rejects_invalid_and_accepts_one_sided() {
+        let mk = || {
+            let a = ArrayD::from_elem(IxDyn(&[1, 1]), 0.5);
+            ENNNormal::new(a.clone(), a.clone(), a.clone(), a, None)
+        };
+        for bad in [
+            array![[1.0, 0.0]],
+            array![[f64::NAN, 1.0]],
+            array![[0.5, 0.5]],
+            array![[f64::INFINITY, f64::INFINITY]],
+            array![[0.0, 1.0], [0.0, 1.0]],
+        ] {
+            assert!(mk().with_y_bounds(bad).is_err());
+        }
+        let ok = mk().with_y_bounds(array![[0.0, f64::INFINITY]]).unwrap();
+        assert!(ok.sample(8, 0, None).unwrap().iter().all(|&v| v >= 0.0));
     }
 
     #[test]

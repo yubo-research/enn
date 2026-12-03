@@ -4,7 +4,7 @@ use rand::{RngExt, SeedableRng};
 
 use crate::error::ENNError;
 use crate::ndtri::ndtri;
-use crate::y_bounds::{clip_scalar, is_identity_bounds};
+use crate::y_bounds::{clip_scalar, is_identity_bounds, validate_bounds};
 
 pub fn z_crit(level: f64) -> Result<f64, ENNError> {
     if !(0.0 < level && level < 1.0) {
@@ -39,11 +39,12 @@ impl<'a> MetricBounds<'a> {
         let Some(bounds) = y_bounds.filter(|b| !is_identity_bounds(b)) else {
             return Ok(Self { bounds: None });
         };
-        if mu.shape().last().copied() != Some(bounds.nrows()) {
+        let Some(&num_metrics) = mu.shape().last() else {
             return Err(ENNError::InvalidParameter(
-                "mu last axis does not match y_bounds".into(),
+                "mu must have a metric axis to apply y_bounds".into(),
             ));
-        }
+        };
+        validate_bounds(bounds, num_metrics)?;
         Ok(Self {
             bounds: Some(bounds),
         })
@@ -154,5 +155,20 @@ mod tests {
         let (lo, _) = confidence_interval(&mu, &se, Some(&id), 0.9).unwrap();
         let (lo_none, _) = confidence_interval(&mu, &se, None, 0.9).unwrap();
         assert_eq!(lo, lo_none);
+    }
+
+    #[test]
+    fn invalid_bounds_return_errors_instead_of_panicking() {
+        let mu = dyn2(vec![0.5], 1);
+        let se = dyn2(vec![0.3], 1);
+        for bad in [
+            array![[1.0, 0.0]],
+            array![[f64::NAN, 1.0]],
+            array![[0.5, 0.5]],
+            array![[f64::INFINITY, f64::INFINITY]],
+        ] {
+            assert!(sample_normal(&mu, &se, Some(&bad), 4, 0, None).is_err(), "{bad:?}");
+            assert!(confidence_interval(&mu, &se, Some(&bad), 0.9).is_err(), "{bad:?}");
+        }
     }
 }

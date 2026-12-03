@@ -130,3 +130,26 @@ def test_sample_mass_on_the_bound_matches_the_latent_tail():
     draws = post.sample(20_000, seed=5)
     assert np.all(draws >= 0.0)
     assert np.mean(draws == 0.0) == pytest.approx(0.5, abs=0.02)
+
+
+INVALID_BOUNDS = [
+    [[1.0, 0.0]],
+    [[np.nan, 1.0]],
+    [[0.5, 0.5]],
+    [[np.inf, np.inf]],
+]
+
+
+@pytest.mark.parametrize("bounds", INVALID_BOUNDS)
+def test_invalid_y_bounds_raise_value_error_not_a_rust_panic(bounds):
+    from enn import _rust
+
+    mu = np.array([[0.5]], dtype=float)
+    se = np.array([[0.3]], dtype=float)
+    b = np.array(bounds, dtype=float)
+    with pytest.raises(ValueError):
+        ENNNormal(mu, se, se.copy(), np.zeros_like(se), y_bounds=b)
+    with pytest.raises(ValueError):
+        _rust.sample_normal(mu, se, 4, 0, b)
+    with pytest.raises(ValueError):
+        _rust.confidence_interval(mu, se, 0.9, b)

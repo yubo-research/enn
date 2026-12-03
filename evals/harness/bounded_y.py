@@ -4,7 +4,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.stats import truncnorm
 
 from evals.harness import metric_12d
 from evals.harness.metric_12d import Metric12dConfig
@@ -70,6 +69,8 @@ def _prob(u: np.ndarray) -> np.ndarray:
 def _truncnorm(
     mean: np.ndarray, sd: float, lo: float, hi: float, rng: np.random.Generator
 ) -> np.ndarray:
+    from scipy.stats import truncnorm
+
     a, b = (lo - mean) / sd, (hi - mean) / sd
     return truncnorm.rvs(a, b, loc=mean, scale=sd, random_state=rng)
 

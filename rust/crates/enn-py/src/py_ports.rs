@@ -256,7 +256,7 @@ impl PyENNNormal {
         se_ale: PyReadonlyArrayDyn<f64>,
         idx: Option<PyReadonlyArray2<i64>>,
         y_bounds: Option<PyReadonlyArray2<f64>>,
-    ) -> Self {
+    ) -> PyResult<Self> {
         let mut inner = ennbo::ENNNormal::new(
             mu.as_array().to_owned(),
             se.as_array().to_owned(),
@@ -265,9 +265,11 @@ impl PyENNNormal {
             idx.map(|v| v.as_array().to_owned()),
         );
         if let Some(bounds) = y_bounds {
-            inner = inner.with_y_bounds(bounds.as_array().to_owned());
+            inner = inner
+                .with_y_bounds(bounds.as_array().to_owned())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
         }
-        Self { inner }
+        Ok(Self { inner })
     }
 
     #[getter]
