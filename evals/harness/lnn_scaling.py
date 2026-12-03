@@ -12,9 +12,16 @@ import numpy as np
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_fitter import ENNStatefulFitter
 from enn.enn.enn_store import ENNStore
+from evals.harness.cold_cache import CallProbe, ColdStore
 from evals.harness.metric_12d import NUM_FIT_CANDIDATES, NUM_FIT_SAMPLES, K, build_model
 from evals.harness.metrics import format_directed, format_plain, gaussian_loglik, rmse
-from evals.harness.o1_measure import fs_type, io_counters, io_delta, work_parent
+from evals.harness.o1_measure import (
+    IO_KEYS,
+    fs_type,
+    io_counters,
+    io_delta,
+    work_parent,
+)
 from evals.harness.o1_workloads import Workload, queries, rows
 from evals.harness.scaling_fit import ShapeFit, shape_fit
 from evals.harness.work_dirs import scoped_work_dir
@@ -32,6 +39,11 @@ N_GRID: tuple[int, ...] = tuple(
 DEFAULT_NUM_DIM = 10
 DEFAULT_NUM_DRAWS = 10
 WORK_DIR_PREFIX = "enn_lnn_scaling_"
+WARM_DIR = "warmup"
+WARM_SEED = 7919
+WARM_ROWS = 2000
+DEFAULT_COLD_REPS = 7
+TIME_KEYS = ("s", "dev_read_ios", "dev_ms_per_read", "major_faults")
 LNN_SHAPES: dict[str, tuple[str, ...]] = {
     "add_cum_s": ("N", "NlnN"),
     "post_s": ("lnN",),
@@ -50,6 +62,7 @@ DECADE_METRICS = (
     "add_per_row_read_bytes",
     "add_per_row_write_bytes",
     "query_per_point_read_bytes",
+    "post_per_point_dev_read_ios",
 )
 TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
 
@@ -68,6 +81,8 @@ class LnNConfig:
     store: str = ENNStore.OLOGN.value
     o1_kind: str = ""
     weighting: bool = True
+    cold_queries: bool = False
+    cold_reps: int = DEFAULT_COLD_REPS
 
     def __post_init__(self) -> None:
         if self.pattern not in PATTERN_KINDS:
@@ -78,8 +93,8 @@ class LnNConfig:
             raise ValueError("o1_kind applies only to the O1F store")
         if not self.weighting and self.store != ENNStore.OLOGN.value:
             raise ValueError("weighting=False applies only to the OLOGN store")
-        if self.max_n < 1 or min(self.num_test, self.num_draws, self.k) < 1:
-            raise ValueError("max_n, num_test, num_draws and k must be >= 1")
+        if min(self.max_n, self.num_test, self.num_draws, self.k, self.cold_reps) < 1:
+            raise ValueError("max_n, num_test, num_draws, k and cold_reps must be >= 1")
 
     @property
     def n_grid(self) -> tuple[int, ...]:
@@ -122,11 +137,19 @@ class LnNRun:
         self.add_cum_s = 0.0
         seed = int(np.random.default_rng(config.seed + 1).integers(2**63 - 1))
         self.fitter = ENNStatefulFitter(k=config.k, seed=seed)
+        self.params = None
+        self.cold = (
+            ColdStore(work_dir, os.path.join(work_dir, WARM_DIR), self.warm_up)
+            if config.cold_queries
+            else None
+        )
+        self.warm_model = None
 
-    def build(self, x: np.ndarray, y: np.ndarray):
+    def build(self, x: np.ndarray, y: np.ndarray, parent: str | None = None):
+        parent = parent or self.work_dir
         if self.config.store == ENNStore.OLOGN.value:
-            return build_model(self.config.model_name, x, y, self.work_dir)
-        model_dir = os.path.join(self.work_dir, self.config.model_name)
+            return build_model(self.config.model_name, x, y, parent)
+        model_dir = os.path.join(parent, self.config.model_name)
         os.makedirs(model_dir, exist_ok=True)
         return EpistemicNearestNeighbors(
             x, y, work_dir=model_dir, store=self.config.store
@@ -160,28 +183,71 @@ class LnNRun:
         )
         return params, time.perf_counter() - t0
 
-    def query(self, params) -> dict[str, float]:
-        cfg = self.config
-        x, y = queries(cfg.workload, self.num_rows(), cfg.num_test, "data", cfg.seed)
-        io0 = io_counters()
-        t0 = time.perf_counter()
-        post = self.model.posterior(x, params=params, flags=DRAW_FLAGS)
-        t1 = time.perf_counter()
-        io1 = io_counters()
-        self.model.posterior_function_draw(
+    def warm_up(self) -> None:
+        if self.warm_model is None:
+            warm = Workload(kind="uniform", num_dim=self.config.num_dim, seed=WARM_SEED)
+            _, x, y = next(rows(warm, 0, WARM_ROWS))
+            parent = os.path.join(self.work_dir, WARM_DIR)
+            os.makedirs(parent, exist_ok=True)
+            self.warm_model = self.build(x, y, parent)
+        x, _ = queries(self.config.workload, 1, self.config.num_test, "data", 0)
+        self.call(self.warm_model, "post", x)
+        self.call(self.warm_model, "draw", x)
+
+    def call(self, model, kind: str, x: np.ndarray):
+        if kind == "post":
+            return model.posterior(x, params=self.params, flags=DRAW_FLAGS)
+        return model.posterior_function_draw(
             x,
-            params=params,
-            function_seeds=list(range(cfg.num_draws)),
+            params=self.params,
+            function_seeds=list(range(self.config.num_draws)),
             flags=DRAW_FLAGS,
         )
-        t2 = time.perf_counter()
-        io2 = io_counters()
+
+    def timed_call(self, kind: str, x: np.ndarray) -> tuple[object, dict[str, float]]:
+        probe = CallProbe(self.cold)
+        probe.start()
+        io0, t0 = io_counters(), time.perf_counter()
+        out = self.call(self.model, kind, x)
+        elapsed = time.perf_counter() - t0
+        stats = io_delta(io0, io_counters(), self.config.num_test, f"{kind}_per_point")
+        return out, {f"{kind}_s": elapsed, **stats, **probe.finish(kind)}
+
+    def call_pairs(self, x: np.ndarray) -> tuple[object, list[dict[str, float]]]:
+        reps = self.config.cold_reps if self.cold else 1
+        post, stats = None, []
+        for rep in range(reps):
+            order = ("post", "draw") if rep % 2 == 0 else ("draw", "post")
+            pair: dict[str, float] = {}
+            for kind in order:
+                out, st = self.timed_call(kind, x)
+                post = out if kind == "post" and post is None else post
+                pair.update(st)
+            stats.append(pair)
+        return post, stats
+
+    def query(self, params) -> dict[str, float]:
+        cfg = self.config
+        self.params = params
+        x, y = queries(cfg.workload, self.num_rows(), cfg.num_test, "data", cfg.seed)
+        post, pairs = self.call_pairs(x)
+        merged = dict(pairs[0])
+        for kind in ("post", "draw"):
+            merged[f"{kind}_first_s"] = pairs[0][f"{kind}_s"]
+            for key in TIME_KEYS:
+                name = f"{kind}_{key}"
+                merged[name] = float(np.median([p[name] for p in pairs]))
+            merged[f"{kind}_per_point_dev_read_ios"] = (
+                merged[f"{kind}_dev_read_ios"] / cfg.num_test
+            )
+        query_io = {
+            f"query_per_point_{k}": merged[f"post_per_point_{k}"]
+            + merged[f"draw_per_point_{k}"]
+            for k in IO_KEYS
+        }
         return {
-            "post_s": t1 - t0,
-            "draw_s": t2 - t1,
-            **io_delta(io0, io1, cfg.num_test, "post_per_point"),
-            **io_delta(io1, io2, cfg.num_test, "draw_per_point"),
-            **io_delta(io0, io2, cfg.num_test, "query_per_point"),
+            **merged,
+            **query_io,
             "nrmse": rmse(y, post.mu) / float(np.std(y)),
             "loglik": gaussian_loglik(y, post.mu, post.se),
         }

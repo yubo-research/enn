@@ -109,7 +109,7 @@ def run_here(options: dict[str, object]) -> None:
     type=click.Choice(harness.STORES),
     default=DEFAULTS.store,
     show_default=True,
-    help="OLOGN: bpann_disk_auto (default). LNN: single-pass fan-in-4 LSM k-d store. O1/O1F: ennbo o1 stores.",
+    help="OLOGN: bpann_disk_auto (default). LNN: single-pass fan-in-8 LSM k-d store. O1/O1F: ennbo o1 stores.",
 )
 @click.option(
     "--o1-kind",
@@ -123,6 +123,19 @@ def run_here(options: dict[str, object]) -> None:
     default=DEFAULTS.weighting,
     show_default=True,
     help="Auto metric learning for OLOGN (bpann_disk_auto vs bpann_disk).",
+)
+@click.option(
+    "--cold-queries/--no-cold-queries",
+    default=DEFAULTS.cold_queries,
+    show_default=True,
+    help="Make the store genuinely cold (page cache incl. mmapped pages reclaimed, code kept warm) before each timed posterior and draw batch.",
+)
+@click.option(
+    "--cold-reps",
+    type=int,
+    default=DEFAULTS.cold_reps,
+    show_default=True,
+    help="Cold posterior+draw pairs per checkpoint (alternating order); times are medians.",
 )
 @click.option(
     "--work-parent",

@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 pub const STANDARD_L0_CAP: usize = 512;
 pub const STANDARD_COMPACT_WORK_RATE: usize = 12;
 pub const STANDARD_LEAVES_PER_LN_N: f64 = 0.12;
+pub const LNN_LEAF_BUDGET: usize = 1;
+pub const LNN_FAN_IN: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LsmProfile {
@@ -22,7 +24,7 @@ impl LsmProfile {
     pub const fn fan_in(self) -> usize {
         match self {
             Self::Standard => 2,
-            Self::Lnn => 4,
+            Self::Lnn => LNN_FAN_IN,
         }
     }
 
@@ -85,10 +87,13 @@ impl LsmProfile {
         }
     }
 
-    pub const fn leaves_per_ln_n(self) -> f64 {
+    pub fn leaf_budget(self, total_rows: usize) -> usize {
         match self {
-            Self::Standard => STANDARD_LEAVES_PER_LN_N,
-            Self::Lnn => 0.06,
+            Self::Standard => {
+                let ln_n = (total_rows.max(2) as f64).ln();
+                ((STANDARD_LEAVES_PER_LN_N * ln_n).ceil() as usize).max(1)
+            }
+            Self::Lnn => LNN_LEAF_BUDGET,
         }
     }
 }
@@ -116,6 +121,19 @@ mod tests {
         for d in 4..=10 {
             let b = 1usize << d;
             assert!(b * LsmProfile::Lnn.compact_io_buf_for(b) <= 8 * 1024 * 1024);
+        }
+    }
+
+    #[test]
+    fn leaf_budget_standard_grows_like_ln_n_and_lnn_is_constant() {
+        let grid = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000];
+        let std: Vec<usize> = grid.iter().map(|&n| LsmProfile::Standard.leaf_budget(n)).collect();
+        for w in std.windows(2) {
+            assert!(w[0] <= w[1], "budget must be monotonic: {std:?}");
+        }
+        assert!(std[0] >= 1 && *std.last().unwrap() <= 4);
+        for &n in &grid {
+            assert_eq!(LsmProfile::Lnn.leaf_budget(n), super::LNN_LEAF_BUDGET);
         }
     }
 

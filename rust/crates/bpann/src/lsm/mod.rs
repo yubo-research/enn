@@ -375,7 +375,7 @@ impl LsmKdIndex {
             indexed_rows: self.indexed_rows,
             scale_x,
             x_scale,
-            leaves_per_ln_n: self.profile.leaves_per_ln_n(),
+            leaf_budget: self.profile.leaf_budget(train_x.nrows),
         };
         search_batch(&ctx, queries, search_k, exclude_nearest)
     }

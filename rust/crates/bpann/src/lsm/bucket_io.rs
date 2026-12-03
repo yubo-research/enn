@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,10 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct OutputWriter {
     pub(crate) layout: LeafLayout,
-    nodes_writer: BufWriter<File>,
-    num_nodes: u32,
+    path_nodes: PathBuf,
+    band_writers: Vec<BufWriter<File>>,
+    band_counts: Vec<u32>,
+    pending_heights: HashMap<u32, u32>,
     leaves_writer: BufWriter<File>,
     num_leaves: u32,
     leaf_buf: Vec<u8>,
@@ -29,12 +32,8 @@ impl OutputWriter {
         path_leaves: &Path,
         layout: LeafLayout,
     ) -> Result<Self, BpannError> {
-        let nf = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(path_nodes)
-            .map_err(io_err)?;
+        run::remove_node_files(path_nodes);
+        let nf = create_truncated(path_nodes)?;
         let lf = OpenOptions::new()
             .create(true)
             .truncate(true)
@@ -43,8 +42,10 @@ impl OutputWriter {
             .map_err(io_err)?;
         Ok(Self {
             layout,
-            nodes_writer: BufWriter::with_capacity(32 * 1024, nf),
-            num_nodes: 0,
+            path_nodes: path_nodes.to_path_buf(),
+            band_writers: vec![BufWriter::with_capacity(32 * 1024, nf)],
+            band_counts: vec![0],
+            pending_heights: HashMap::new(),
             leaves_writer: BufWriter::with_capacity(32 * 1024, lf),
             num_leaves: 0,
             leaf_buf: vec![0u8; layout.page_bytes],
@@ -83,13 +84,34 @@ impl OutputWriter {
         Ok(id | LEAF_BIT)
     }
 
+    fn take_height(&mut self, child: u32) -> u32 {
+        if child & LEAF_BIT != 0 {
+            0
+        } else {
+            self.pending_heights.remove(&child).unwrap_or(0)
+        }
+    }
+
+    fn band_writer(&mut self, band: usize) -> Result<&mut BufWriter<File>, BpannError> {
+        while self.band_writers.len() <= band {
+            let path = run::band_path(&self.path_nodes, self.band_writers.len());
+            let f = create_truncated(&path)?;
+            self.band_writers.push(BufWriter::with_capacity(8 * 1024, f));
+            self.band_counts.push(0);
+        }
+        Ok(&mut self.band_writers[band])
+    }
+
     pub(crate) fn push_node(&mut self, node: KdNode) -> Result<u32, BpannError> {
-        let id = self.num_nodes;
+        let height = 1 + self.take_height(node.left).max(self.take_height(node.right));
+        let band = (((height - 1) / run::BAND_LEVELS) as usize).min(run::MAX_BANDS - 1);
         let bytes = unsafe {
             std::slice::from_raw_parts(&node as *const KdNode as *const u8, run::NODE_BYTES)
         };
-        self.nodes_writer.write_all(bytes).map_err(io_err)?;
-        self.num_nodes += 1;
+        self.band_writer(band)?.write_all(bytes).map_err(io_err)?;
+        let id = run::band_node_id(band, self.band_counts[band]);
+        self.band_counts[band] += 1;
+        self.pending_heights.insert(id, height);
         Ok(id)
     }
 
@@ -102,14 +124,58 @@ impl OutputWriter {
                 run::fadvise_dontneed(&f, 0, 0);
             }
         }
-        self.nodes_writer.flush().map_err(io_err)?;
+        for w in &mut self.band_writers {
+            w.flush().map_err(io_err)?;
+        }
+        let num_nodes: usize = self.band_counts.iter().map(|&c| c as usize).sum();
         Ok((
-            self.num_nodes as usize,
+            num_nodes,
             self.num_leaves as usize,
             self.bbox_min,
             self.bbox_max,
         ))
     }
+}
+
+fn create_truncated(path: &Path) -> Result<File, BpannError> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)
+        .map_err(io_err)
+}
+
+pub(crate) const fn raw_row_bytes(num_dim: usize, num_metrics: usize) -> usize {
+    4 + 4 * num_dim + 8 * num_metrics
+}
+
+const RAW_STACK_BYTES: usize = 4 + 4 * 64 + 8 * 8;
+
+fn encode_raw_row(buf: &mut [u8], id: u32, x: &[f64], y: &[f64]) {
+    buf[0..4].copy_from_slice(&id.to_le_bytes());
+    let mut off = 4;
+    for &xj in x {
+        buf[off..off + 4].copy_from_slice(&(xj as f32).to_le_bytes());
+        off += 4;
+    }
+    for &yj in y {
+        buf[off..off + 8].copy_from_slice(&yj.to_le_bytes());
+        off += 8;
+    }
+}
+
+fn decode_raw_row(raw: &[u8], x: &mut [f64], y: &mut [f64]) -> u32 {
+    let d = x.len();
+    for (j, slot) in x.iter_mut().enumerate() {
+        let off = 4 + j * 4;
+        *slot = f64::from(f32::from_le_bytes(raw[off..off + 4].try_into().unwrap()));
+    }
+    for (j, slot) in y.iter_mut().enumerate() {
+        let off = 4 + d * 4 + j * 8;
+        *slot = f64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+    }
+    u32::from_le_bytes(raw[0..4].try_into().unwrap())
 }
 
 pub(crate) fn write_raw_row(
@@ -118,12 +184,15 @@ pub(crate) fn write_raw_row(
     x: &[f64],
     y: &[f64],
 ) -> Result<(), BpannError> {
-    w.write_all(&id.to_le_bytes()).map_err(io_err)?;
-    let xb = unsafe { std::slice::from_raw_parts(x.as_ptr() as *const u8, std::mem::size_of_val(x)) };
-    w.write_all(xb).map_err(io_err)?;
-    let yb = unsafe { std::slice::from_raw_parts(y.as_ptr() as *const u8, std::mem::size_of_val(y)) };
-    w.write_all(yb).map_err(io_err)?;
-    Ok(())
+    let n = raw_row_bytes(x.len(), y.len());
+    if n <= RAW_STACK_BYTES {
+        let mut raw = [0u8; RAW_STACK_BYTES];
+        encode_raw_row(&mut raw[..n], id, x, y);
+        return w.write_all(&raw[..n]).map_err(io_err);
+    }
+    let mut big = vec![0u8; n];
+    encode_raw_row(&mut big, id, x, y);
+    w.write_all(&big).map_err(io_err)
 }
 
 pub(crate) fn read_raw_row(
@@ -131,17 +200,15 @@ pub(crate) fn read_raw_row(
     x: &mut [f64],
     y: &mut [f64],
 ) -> Result<u32, BpannError> {
-    let mut id_b = [0u8; 4];
-    r.read_exact(&mut id_b).map_err(io_err)?;
-    let xb = unsafe {
-        std::slice::from_raw_parts_mut(x.as_mut_ptr() as *mut u8, std::mem::size_of_val(x))
-    };
-    r.read_exact(xb).map_err(io_err)?;
-    let yb = unsafe {
-        std::slice::from_raw_parts_mut(y.as_mut_ptr() as *mut u8, std::mem::size_of_val(y))
-    };
-    r.read_exact(yb).map_err(io_err)?;
-    Ok(u32::from_le_bytes(id_b))
+    let mut raw = [0u8; RAW_STACK_BYTES];
+    let n = raw_row_bytes(x.len(), y.len());
+    if n <= RAW_STACK_BYTES {
+        r.read_exact(&mut raw[..n]).map_err(io_err)?;
+        return Ok(decode_raw_row(&raw[..n], x, y));
+    }
+    let mut big = vec![0u8; n];
+    r.read_exact(&mut big).map_err(io_err)?;
+    Ok(decode_raw_row(&big, x, y))
 }
 
 pub(crate) fn read_raw_batch(
@@ -170,7 +237,7 @@ pub(crate) fn sample_raw_file(
     sample_cap: usize,
 ) -> Result<RowBatch, BpannError> {
     let mut f = File::open(path).map_err(io_err)?;
-    let row_bytes = (4 + 8 * num_dim + 8 * num_metrics) as u64;
+    let row_bytes = raw_row_bytes(num_dim, num_metrics) as u64;
     let stride = (count / sample_cap).max(1);
     let want = sample_cap.min(count);
     let mut batch = RowBatch::with_capacity(num_dim, num_metrics, want);
@@ -184,15 +251,7 @@ pub(crate) fn sample_raw_file(
         }
         f.seek(SeekFrom::Start((idx as u64) * row_bytes)).map_err(io_err)?;
         f.read_exact(&mut raw).map_err(io_err)?;
-        let id = u32::from_le_bytes(raw[0..4].try_into().unwrap());
-        for (j, slot) in x.iter_mut().enumerate() {
-            let off = 4 + j * 8;
-            *slot = f64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-        }
-        for (j, slot) in y.iter_mut().enumerate() {
-            let off = 4 + num_dim * 8 + j * 8;
-            *slot = f64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-        }
+        let id = decode_raw_row(&raw, &mut x, &mut y);
         batch.push(id, &x, &y);
     }
     Ok(batch)
@@ -267,22 +326,132 @@ pub(crate) fn sample_sources(
     }
     let mut buf = Vec::new();
     let mut tmp = RowBatch::with_capacity(l0.num_dim, l0.num_metrics, 256);
+    let total = total_rows.max(1);
     for run in runs {
+        if run.num_leaves == 0 {
+            continue;
+        }
+        let quota = (sample_cap * run.num_rows).div_ceil(total).max(1);
+        let n_read = ((sample_cap / 4) * run.num_rows)
+            .div_ceil(total)
+            .clamp(1, run.num_leaves);
+        let per_leaf = quota.div_ceil(n_read);
         buf.resize(run.layout.page_bytes, 0);
-        let leaf_stride = (run.num_leaves / (sample_cap / 4).max(1)).max(1);
-        for leaf_id in (0..run.num_leaves).step_by(leaf_stride) {
+        for j in 0..n_read {
+            let leaf_id = j * run.num_leaves / n_read;
             run.read_leaf(leaf_id as u32, &mut buf)?;
             tmp.clear();
             unpack_leaf(&run.layout, &buf, &mut tmp);
-            for i in 0..tmp.len() {
-                if sample.len() < sample_cap {
-                    sample.push(tmp.ids[i], tmp.x_row(i), tmp.y_row(i));
-                }
-            }
-            if sample.len() >= sample_cap {
-                break;
+            let take = per_leaf.min(tmp.len());
+            for t in 0..take {
+                let i = t * tmp.len() / take;
+                sample.push(tmp.ids[i], tmp.x_row(i), tmp.y_row(i));
             }
         }
     }
     Ok(sample)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lsm::build::{build_run, SampleTree};
+    use tempfile::TempDir;
+
+    fn push_complete(out: &mut OutputWriter, height: u32, next_leaf: &mut u32) -> u32 {
+        if height == 0 {
+            *next_leaf += 1;
+            return (*next_leaf - 1) | LEAF_BIT;
+        }
+        let left = push_complete(out, height - 1, next_leaf);
+        let right = push_complete(out, height - 1, next_leaf);
+        out.push_node(KdNode {
+            split_val: f64::from(height),
+            left,
+            right,
+            dim: 0,
+            _pad: 0,
+        })
+        .unwrap()
+    }
+
+    fn check_subtree(run: &LsmRun, id: u32, height: u32, leaves: &mut u32) {
+        if height == 0 {
+            assert_eq!(id, *leaves | LEAF_BIT);
+            *leaves += 1;
+            return;
+        }
+        assert_eq!(run::node_band(id), ((height - 1) / run::BAND_LEVELS) as usize);
+        let node = run.node(id);
+        assert_eq!(node.split_val, f64::from(height));
+        check_subtree(run, node.left, height - 1, leaves);
+        check_subtree(run, node.right, height - 1, leaves);
+    }
+
+    #[test]
+    fn banded_node_files_round_trip_and_cluster_bands() {
+        let dir = TempDir::new().unwrap();
+        let (pn, pl) = (dir.path().join("r.nodes"), dir.path().join("r.leaves"));
+        let layout = LeafLayout::new(2, 1);
+        let mut out = OutputWriter::new(&pn, &pl, layout).unwrap();
+        let height = 2 * run::BAND_LEVELS + 2;
+        let mut next_leaf = 0;
+        let root = push_complete(&mut out, height, &mut next_leaf);
+        let (num_nodes, _, _, _) = out.finish().unwrap();
+        assert_eq!(num_nodes, (1usize << height) - 1);
+        assert_eq!(run::node_band(root), 2);
+        let bottom = (1usize << height) - (1usize << (height - run::BAND_LEVELS));
+        let band0 = std::fs::metadata(&pn).unwrap().len() as usize;
+        assert_eq!(band0, bottom * run::NODE_BYTES);
+        assert!(run::band_path(&pn, 2).exists() && !run::band_path(&pn, 3).exists());
+        let opened = LsmRun::open(
+            pn.clone(), pl, layout, 0, num_nodes, 0, root, vec![], vec![],
+        )
+        .unwrap();
+        let mut leaves = 0;
+        check_subtree(&opened, root, height, &mut leaves);
+        assert_eq!(leaves, next_leaf);
+        opened.delete_files();
+        assert!(!run::band_path(&pn, 1).exists() && !pn.exists());
+    }
+
+    fn uniform_batch(seed: u64, rows: usize) -> RowBatch {
+        let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut batch = RowBatch::with_capacity(2, 1, rows);
+        for i in 0..rows {
+            batch.push(i as u32, &[next(), next()], &[0.0]);
+        }
+        batch
+    }
+
+    #[test]
+    fn sample_sources_spans_every_run_so_partition_buckets_balance() {
+        let dir = TempDir::new().unwrap();
+        let layout = LeafLayout::new(2, 1);
+        let inv_scale = [1.0, 1.0];
+        let batches: Vec<RowBatch> = (0..8).map(|s| uniform_batch(s, 20_000)).collect();
+        let runs: Vec<LsmRun> = batches
+            .iter()
+            .enumerate()
+            .map(|(g, b)| build_run(dir.path(), g as u64, layout, b, &[], &inv_scale).unwrap())
+            .collect();
+        let refs: Vec<&LsmRun> = runs.iter().collect();
+        let empty = RowBatch::with_capacity(2, 1, 0);
+        let sample = sample_sources(&empty, &refs, 160_000, SAMPLE_CAP).unwrap();
+        let stree = SampleTree::build(&sample, &inv_scale, 4);
+        let mut counts = [0usize; 16];
+        for b in &batches {
+            for i in 0..b.len() {
+                counts[stree.route(b.x_row(i), b.ids[i])] += 1;
+            }
+        }
+        let max = *counts.iter().max().unwrap();
+        assert!(max * 16 < 160_000 * 3 / 2, "max bucket {max} of mean 10000");
+    }
 }

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
 use crate::lsm::bucket_io::{self, OutputWriter};
-use crate::lsm::build::{build_in_mem_rec, SampleTree};
+use crate::lsm::build::{build_in_mem_rec, build_unsplittable, split_failed, SampleTree};
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::profile::LsmProfile;
-use crate::lsm::run::{fadvise_dontneed, io_err, run_paths, LsmRun};
+use crate::lsm::run::{self, fadvise_dontneed, io_err, run_paths, LsmRun};
 
 pub(crate) const STEP_ROWS: usize = 2_048;
 
@@ -212,7 +212,7 @@ impl CompactionJob {
             unpack_leaf(&run.layout, &buf, &mut tmp);
             for i in 0..tmp.len() {
                 let x = tmp.x_row(i);
-                let b = stree.route(x);
+                let b = stree.route(x, tmp.ids[i]);
                 bucket_io::write_raw_row(&mut buckets[b].1, tmp.ids[i], x, tmp.y_row(i))?;
                 counts[b] += 1;
             }
@@ -302,7 +302,7 @@ impl CompactionJob {
             JobPhase::Small | JobPhase::Finished => {}
         }
         self.out.take();
-        let _ = fs::remove_file(&self.path_nodes);
+        run::remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
     }
 }
@@ -319,7 +319,7 @@ fn step_sub_split(sub: &mut SubSplit, d: usize, m: usize) -> Result<(bool, usize
     let mut y = vec![0.0f64; m];
     for _ in 0..take {
         let id = bucket_io::read_raw_row(&mut sub.reader, &mut x, &mut y)?;
-        let b = sub.stree.route(&x);
+        let b = sub.stree.route(&x, id);
         bucket_io::write_raw_row(&mut sub.buckets[b].1, id, &x, &y)?;
         sub.counts[b] += 1;
     }
@@ -332,8 +332,6 @@ fn step_sub_split(sub: &mut SubSplit, d: usize, m: usize) -> Result<(bool, usize
 
 fn finish_sub_split(
     sub: SubSplit,
-    d: usize,
-    m: usize,
     inv_scale: &[f64],
     out: &mut OutputWriter,
 ) -> Result<Result<BuildFrame, u32>, BpannError> {
@@ -341,15 +339,11 @@ fn finish_sub_split(
     let paths = bucket_io::flush_buckets(sub.buckets)?;
     let total: usize = sub.counts.iter().sum();
     let max_c = sub.counts.iter().copied().max().unwrap_or(0);
-    if max_c > (total * 9) / 10 || sub.depth >= 24 {
+    if split_failed(max_c, total) || sub.depth >= 24 {
         for p in &paths {
             let _ = fs::remove_file(p);
         }
-        let batch = bucket_io::read_raw_batch(&sub.src_path, d, m, total)?;
-        let _ = fs::remove_file(&sub.src_path);
-        let mut idx: Vec<usize> = (0..batch.len()).collect();
-        let root = build_in_mem_rec(&batch, &mut idx, inv_scale, out)?;
-        return Ok(Err(root));
+        return Ok(Err(build_unsplittable(&sub.src_path, total, inv_scale, out)?));
     }
     let _ = fs::remove_file(&sub.src_path);
     Ok(Ok(BuildFrame {
@@ -379,7 +373,7 @@ fn advance_build_stack(
         let (done, work) = step_sub_split(sub, d, m)?;
         if done {
             let sub = frame.split.take().unwrap();
-            match finish_sub_split(sub, d, m, inv_scale, out)? {
+            match finish_sub_split(sub, inv_scale, out)? {
                 Ok(child) => stack.push(child),
                 Err(root) => {
                     let b = frame.next_b;

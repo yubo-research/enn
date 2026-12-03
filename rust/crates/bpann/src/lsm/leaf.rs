@@ -138,6 +138,10 @@ impl TopK {
     }
 
     #[inline]
+    pub fn is_full(&self) -> bool {
+        self.heap.len() >= self.k
+    }
+
     pub fn limit(&self) -> f64 {
         if self.heap.len() < self.k {
             f64::INFINITY

@@ -20,6 +20,38 @@ pub struct KdNode {
 }
 
 pub const NODE_BYTES: usize = std::mem::size_of::<KdNode>();
+pub const NODE_PAGE_BYTES: usize = 4096;
+pub const BAND_LEVELS: u32 = 7;
+pub const BAND_SHIFT: u32 = 28;
+pub const MAX_BANDS: usize = 8;
+const BAND_INDEX_MASK: u32 = (1 << BAND_SHIFT) - 1;
+const PAGE_KEY_SHIFT: u32 = 40;
+
+#[inline]
+pub fn node_band(id: u32) -> usize {
+    ((id & !LEAF_BIT) >> BAND_SHIFT) as usize
+}
+
+#[inline]
+pub fn band_node_id(band: usize, index: u32) -> u32 {
+    debug_assert!(band < MAX_BANDS && index <= BAND_INDEX_MASK);
+    ((band as u32) << BAND_SHIFT) | index
+}
+
+pub fn band_path(path_nodes: &Path, band: usize) -> PathBuf {
+    if band == 0 {
+        return path_nodes.to_path_buf();
+    }
+    let mut name = path_nodes.as_os_str().to_owned();
+    name.push(format!(".b{band}"));
+    PathBuf::from(name)
+}
+
+pub fn remove_node_files(path_nodes: &Path) {
+    for band in 0..MAX_BANDS {
+        let _ = fs::remove_file(band_path(path_nodes, band));
+    }
+}
 
 pub fn fadvise_willneed(file: &File, offset: u64, len: u64) {
     #[cfg(target_os = "linux")]
@@ -107,7 +139,7 @@ pub struct LsmRun {
     pub root: u32,
     pub bbox_min: Vec<f64>,
     pub bbox_max: Vec<f64>,
-    nodes_mmap: Option<Mmap>,
+    nodes_mmaps: Vec<Mmap>,
     leaves_file: File,
 }
 
@@ -126,14 +158,19 @@ impl LsmRun {
         bbox_min: Vec<f64>,
         bbox_max: Vec<f64>,
     ) -> Result<Self, BpannError> {
-        let nodes_mmap = if num_nodes > 0 {
-            let nf = File::open(&path_nodes).map_err(io_err)?;
+        let num_bands = if num_nodes > 0 && root & LEAF_BIT == 0 {
+            node_band(root) + 1
+        } else {
+            0
+        };
+        let mut nodes_mmaps = Vec::with_capacity(num_bands);
+        for band in 0..num_bands {
+            let nf = File::open(band_path(&path_nodes, band)).map_err(io_err)?;
             let mm = unsafe { Mmap::map(&nf) }.map_err(io_err)?;
             let _ = mm.advise(memmap2::Advice::WillNeed);
-            Some(mm)
-        } else {
-            None
-        };
+            let _ = mm.advise(memmap2::Advice::Random);
+            nodes_mmaps.push(mm);
+        }
         let leaves_file = File::open(&path_leaves).map_err(io_err)?;
         fadvise_random(&leaves_file);
         Ok(Self {
@@ -146,7 +183,7 @@ impl LsmRun {
             root,
             bbox_min,
             bbox_max,
-            nodes_mmap,
+            nodes_mmaps,
             leaves_file,
         })
     }
@@ -173,8 +210,8 @@ impl LsmRun {
 
     #[inline]
     pub fn node(&self, idx: u32) -> KdNode {
-        let mm = self.nodes_mmap.as_ref().expect("nodes_mmap");
-        let off = idx as usize * NODE_BYTES;
+        let mm = &self.nodes_mmaps[node_band(idx)];
+        let off = (idx & BAND_INDEX_MASK) as usize * NODE_BYTES;
         debug_assert!(off + NODE_BYTES <= mm.len());
         unsafe { std::ptr::read_unaligned(mm.as_ptr().add(off) as *const KdNode) }
     }
@@ -192,9 +229,20 @@ impl LsmRun {
         );
     }
 
-    pub fn prefetch_nodes(&self) {
-        if let Some(mm) = self.nodes_mmap.as_ref() {
-            let _ = mm.advise(memmap2::Advice::WillNeed);
+    pub fn node_page(idx: u32) -> usize {
+        let page = (idx & BAND_INDEX_MASK) as usize * NODE_BYTES / NODE_PAGE_BYTES;
+        (node_band(idx) << PAGE_KEY_SHIFT) | page
+    }
+
+    pub fn prefetch_node_page(&self, page_key: usize) {
+        let band = page_key >> PAGE_KEY_SHIFT;
+        let page = page_key & ((1usize << PAGE_KEY_SHIFT) - 1);
+        if let Some(mm) = self.nodes_mmaps.get(band) {
+            let off = page * NODE_PAGE_BYTES;
+            if off < mm.len() {
+                let len = NODE_PAGE_BYTES.min(mm.len() - off);
+                let _ = mm.advise_range(memmap2::Advice::WillNeed, off, len);
+            }
         }
     }
 
@@ -214,7 +262,7 @@ impl LsmRun {
     }
 
     pub fn delete_files(&self) {
-        let _ = fs::remove_file(&self.path_nodes);
+        remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
     }
 

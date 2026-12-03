@@ -84,3 +84,26 @@ def cgroup_limits(cgroup_dir: Path | None = None) -> dict[str, str]:
         "memory.max": read_cgroup_file("memory.max", cgroup_dir),
         "memory.swap.max": read_cgroup_file("memory.swap.max", cgroup_dir),
     }
+
+
+def reclaim_page_cache(cgroup_dir: Path | None = None) -> bool:
+    """Ask the kernel to reclaim this cgroup's page cache, memory-mapped pages included.
+
+    ``POSIX_FADV_DONTNEED`` skips pages that a process has mapped, so it cannot make
+    an mmap-backed store cold. ``memory.reclaim`` can. With swap disabled only file
+    pages are reclaimable, so the kernel reports a short reclaim (``EAGAIN``); that is
+    the expected outcome, not a failure. Returns ``False`` when the interface is absent.
+    """
+    base = own_cgroup_dir() if cgroup_dir is None else cgroup_dir
+    if base is None:
+        return False
+    target = read_cgroup_file("memory.current", base)
+    if not target.isdigit():
+        return False
+    try:
+        (base / "memory.reclaim").write_text(target, encoding="ascii")
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return True

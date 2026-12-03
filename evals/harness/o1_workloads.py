@@ -128,7 +128,10 @@ def rows(workload: Workload, lo: int, hi: int):
 def queries(workload: Workload, num_seen: int, num: int, mode: str, seed: int):
     if mode not in QUERY_MODES:
         raise ValueError(f"unknown query mode: {mode!r}")
-    rng = np.random.default_rng([workload.seed, 15485863, num_seen, len(mode)])
+    seq = [workload.seed, 15485863, num_seen, len(mode)]
+    if seed != 0:
+        seq.append(seed)
+    rng = np.random.default_rng(seq)
     if mode == "data":
         positions = rng.integers(num_seen, size=num)
     else:
