@@ -20,7 +20,7 @@ use crate::calibration::AffineCalibrator;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
 use crate::distribution::ENNDistribution;
-use crate::likelihood::{check_rows, latent_draws_to_natural};
+use crate::likelihood::{check_rows, latent_draws_to_natural, Likelihood};
 use crate::params::{ENNParams, PosteriorFlags};
 use crate::traits::PosteriorComputation;
 
@@ -32,8 +32,8 @@ impl EpistemicNearestNeighbors {
         flags: &PosteriorFlags,
     ) -> Result<ENNDistribution, ENNError> {
         crate::util::check_finite_query(x)?;
-        let all_closed_form = self.families().iter().all(|f| f.is_closed_form());
-        let (mu, se_epi, se_ale, idx) = if all_closed_form && !self.has_yvar() {
+        let all_weighted_mean = self.families().iter().all(Likelihood::mode_is_weighted_mean);
+        let (mu, se_epi, se_ale, idx) = if all_weighted_mean && !self.has_yvar() {
             let (mu, _, se_epi, se_ale, idx) = compute_posterior_light(self, x, params, flags)?;
             (mu, se_epi, se_ale, idx)
         } else {

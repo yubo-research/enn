@@ -1,7 +1,10 @@
 use ndarray::Array3;
 
 use super::family::Likelihood;
+use super::latent::{LatentMode, MAX_NEWTON_ITERS, MAX_NEWTON_STEP, MIN_NEWTON_TAU, NEWTON_TOL};
 use crate::normal_cdf::log_ndtr;
+
+const MIN_BACKTRACK: f64 = 1.0 / 1024.0;
 
 #[inline]
 pub fn censored_normal_logpdf(y: f64, mu: f64, se: f64, a: f64, b: f64) -> f64 {
@@ -13,6 +16,62 @@ pub fn censored_normal_logpdf(y: f64, mu: f64, se: f64, a: f64, b: f64) -> f64 {
     }
     let r = (y - mu) / se;
     -0.5 * (2.0 * std::f64::consts::PI).ln() - se.ln() - 0.5 * r * r
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CensoredTerm {
+    pub log_lik: f64,
+    pub grad: f64,
+    pub curvature: f64,
+}
+
+pub fn is_on_bound(y: f64, lo: f64, hi: f64) -> bool {
+    (lo.is_finite() && y <= lo) || (hi.is_finite() && y >= hi)
+}
+
+pub fn censored_term(y: f64, w: f64, f: f64, lo: f64, hi: f64) -> CensoredTerm {
+    if !is_on_bound(y, lo, hi) {
+        let r = y - f;
+        return CensoredTerm { log_lik: -0.5 * w * r * r, grad: w * r, curvature: w };
+    }
+    let sw = w.sqrt();
+    let (z, sign) = if lo.is_finite() && y <= lo { ((lo - f) * sw, -1.0) } else { ((f - hi) * sw, 1.0) };
+    let log_cdf = log_ndtr(z);
+    let mills = (-0.5 * z * z - 0.5 * (2.0 * std::f64::consts::PI).ln() - log_cdf).exp();
+    CensoredTerm {
+        log_lik: log_cdf,
+        grad: sign * sw * mills,
+        curvature: w * mills * (mills + z),
+    }
+}
+
+fn objective(ys: &[f64], ws: &[f64], f: f64, lo: f64, hi: f64, tau: f64) -> (f64, f64, f64) {
+    ys.iter().zip(ws).fold((-0.5 * tau * f * f, -tau * f, tau), |(v, g, h), (&y, &w)| {
+        let t = censored_term(y, w, f, lo, hi);
+        (v + t.log_lik, g + t.grad, h + t.curvature)
+    })
+}
+
+pub fn solve_censored(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64, f_init: f64) -> LatentMode {
+    let all_on_bound = ys.iter().all(|&y| is_on_bound(y, lo, hi));
+    let tau = if all_on_bound { tau.max(MIN_NEWTON_TAU) } else { tau };
+    let mut f = f_init;
+    let mut iters = MAX_NEWTON_ITERS;
+    for it in 1..=MAX_NEWTON_ITERS {
+        let (v, g, h) = objective(ys, ws, f, lo, hi, tau);
+        let step = (g / h).clamp(-MAX_NEWTON_STEP, MAX_NEWTON_STEP);
+        let mut t = 1.0;
+        while t > MIN_BACKTRACK && objective(ys, ws, f + t * step, lo, hi, tau).0 < v {
+            t *= 0.5;
+        }
+        f += t * step;
+        if (t * step).abs() < NEWTON_TOL {
+            iters = it;
+            break;
+        }
+    }
+    let h = objective(ys, ws, f, lo, hi, tau).2;
+    LatentMode { f, s: 1.0 / h.sqrt(), iters }
 }
 
 pub fn latent_draws_to_natural(draws: &mut Array3<f64>, families: &[Likelihood]) {
@@ -42,6 +101,51 @@ mod tests {
         let at_one = censored_normal_logpdf(1.0, 0.7, 0.3, 0.0, 1.0);
         assert!((at_one - at_zero).abs() < 1e-14);
         assert!(censored_normal_logpdf(0.0, 30.0, 1.0, 0.0, 1.0).is_finite());
+    }
+
+    const YS: [f64; 5] = [0.2, 1.0, 1.0, 0.0, 0.7];
+    const WS: [f64; 5] = [3.0, 0.5, 2.0, 1.0, 0.8];
+
+    #[test]
+    fn censored_term_derivatives_match_finite_differences() {
+        for (y, f) in [(0.4, 0.3), (1.0, 0.8), (1.0, 3.0), (0.0, 0.1), (0.0, -2.0), (1.0, -6.0)] {
+            let (t, h) = (censored_term(y, 1.7, f, 0.0, 1.0), 1e-5);
+            let up = censored_term(y, 1.7, f + h, 0.0, 1.0);
+            let dn = censored_term(y, 1.7, f - h, 0.0, 1.0);
+            assert!((t.grad - (up.log_lik - dn.log_lik) / (2.0 * h)).abs() < 1e-6, "grad at {y} {f}");
+            assert!((t.curvature + (up.grad - dn.grad) / (2.0 * h)).abs() < 1e-6, "curv at {y} {f}");
+            assert!(t.curvature > 0.0 && t.curvature <= 1.7 + 1e-12);
+        }
+    }
+
+    #[test]
+    fn without_values_on_a_bound_the_mode_is_the_weighted_mean() {
+        let (ys, ws, tau) = ([0.2, 0.5, 0.9], [3.0, 0.5, 2.0], 0.3);
+        let w_sum: f64 = ws.iter().sum();
+        let want = ys.iter().zip(&ws).map(|(y, w)| y * w).sum::<f64>() / (tau + w_sum);
+        let mode = solve_censored(&ys, &ws, 0.0, 1.0, tau, 0.0);
+        assert!((mode.f - want).abs() < 1e-12);
+        assert!((mode.s - 1.0 / (tau + w_sum).sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_mode_maximizes_the_censored_objective() {
+        let mode = solve_censored(&YS, &WS, 0.0, 1.0, 0.1, 0.5);
+        let obj = |f: f64| objective(&YS, &WS, f, 0.0, 1.0, 0.1).0;
+        let best = (0..40_001).map(|i| -2.0 + 4.0 * f64::from(i) / 40_000.0).fold(0.5, |b, f| if obj(f) > obj(b) { f } else { b });
+        assert!((mode.f - best).abs() < 2e-4, "{} vs {best}", mode.f);
+        let mean = YS.iter().zip(&WS).map(|(y, w)| y * w).sum::<f64>() / (0.1 + WS.iter().sum::<f64>());
+        assert!(mode.f > mean, "more mass on hi than on lo must pull the mode up");
+    }
+
+    #[test]
+    fn all_values_on_the_upper_bound_give_a_finite_mode_beyond_it() {
+        let mode = solve_censored(&[1.0; 20], &[2.0; 20], 0.0, 1.0, 0.0, 1.0);
+        assert!(mode.f.is_finite() && mode.s.is_finite() && mode.s > 0.0);
+        let p_hi = censored_normal_logpdf(1.0, mode.f, (mode.s * mode.s + 0.5).sqrt(), 0.0, 1.0).exp();
+        assert!(mode.f > 1.0 && p_hi > 0.8, "{mode:?} gives P(hi) = {p_hi}");
+        let lower = solve_censored(&[0.0; 3], &[2.0; 3], 0.0, f64::INFINITY, 0.0, 0.0);
+        assert!(lower.f < -1.0 && lower.s.is_finite(), "{lower:?}");
     }
 
     #[test]

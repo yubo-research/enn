@@ -1,4 +1,4 @@
-use crate::likelihood::{GaussHermite, Likelihood};
+use crate::likelihood::{censored_normal_logpdf, censored_term, GaussHermite, Likelihood};
 
 pub const COUNT_C_GRID: [f64; 5] = [0.1, 0.3, 1.0, 3.0, 10.0];
 const MAX_ITERS: usize = 30;
@@ -6,6 +6,10 @@ const MAX_HALVINGS: usize = 20;
 const STEP_TOL: f64 = 1e-8;
 
 fn predictive_derivs(fam: &Likelihood, y: f64, g: f64, s: f64) -> (f64, f64, f64) {
+    if let Likelihood::Censored { lo, hi } = *fam {
+        let t = censored_term(y, 1.0 / (s * s), g, lo, hi);
+        return (censored_normal_logpdf(y, g, s, lo, hi), t.grad, -t.curvature);
+    }
     let gh = GaussHermite::shared();
     let terms: Vec<(f64, f64, f64)> = gh
         .z
@@ -86,7 +90,7 @@ impl Column<'_> {
     }
 }
 
-pub fn fit_count_column(fam: &Likelihood, f: &[f64], s: &[f64], y: &[f64]) -> (f64, f64, f64) {
+pub fn fit_likelihood_column(fam: &Likelihood, f: &[f64], s: &[f64], y: &[f64]) -> (f64, f64, f64) {
     if f.len() < 2 {
         return (0.0, 1.0, 1.0);
     }
@@ -128,11 +132,29 @@ mod tests {
         let f: Vec<f64> = (0..200).map(|i| -1.0 + 3.0 * i as f64 / 200.0).collect();
         let s = vec![0.05; f.len()];
         let y: Vec<f64> = f.iter().map(|&fi| (fi + 0.7f64).exp().round()).collect();
-        let (a, b, c) = fit_count_column(&fam, &f, &s, &y);
+        let (a, b, c) = fit_likelihood_column(&fam, &f, &s, &y);
         assert!((a - 0.7).abs() < 0.15 && (b - 1.0).abs() < 0.15, "a={a} b={b}");
         assert!(COUNT_C_GRID.contains(&c));
         let col = Column { fam: &fam, f: &f, s: &s, y: &y };
         assert!(col.objective(a, b, c).0 >= col.objective(0.0, 1.0, 1.0).0);
-        assert_eq!(fit_count_column(&fam, &f[..1], &s[..1], &y[..1]), (0.0, 1.0, 1.0));
+        assert_eq!(fit_likelihood_column(&fam, &f[..1], &s[..1], &y[..1]), (0.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn censored_calibration_recovers_a_shift_and_keeps_saturated_mass() {
+        let fam = Likelihood::censored(0.0, 1.0).unwrap();
+        let (l0, d1, d2) = predictive_derivs(&fam, 1.0, 0.8, 0.3);
+        let (lp, d1p, _) = predictive_derivs(&fam, 1.0, 0.8 + 1e-5, 0.3);
+        assert!((l0 - censored_normal_logpdf(1.0, 0.8, 0.3, 0.0, 1.0)).abs() < 1e-15);
+        assert!(((lp - l0) / 1e-5 - d1).abs() < 1e-4 && ((d1p - d1) / 1e-5 - d2).abs() < 1e-4);
+        let f: Vec<f64> = (0..200).map(|i| -0.5 + 2.0 * i as f64 / 200.0).collect();
+        let s = vec![0.1; f.len()];
+        let y: Vec<f64> = f.iter().map(|&fi| (fi + 0.3).clamp(0.0, 1.0)).collect();
+        let (a, b, c) = fit_likelihood_column(&fam, &f, &s, &y);
+        assert!((a - 0.3).abs() < 0.05 && (b - 1.0).abs() < 0.05, "a={a} b={b} c={c}");
+        let sat = vec![1.0; 20];
+        let (a, b, c) = fit_likelihood_column(&fam, &[2.0; 20], &[0.5; 20], &sat);
+        assert!(c > 0.0, "a saturated column must keep a positive scale: c={c}");
+        assert!(censored_normal_logpdf(1.0, a + b * 2.0, c * 0.5, 0.0, 1.0) >= (0.97f64).ln());
     }
 }

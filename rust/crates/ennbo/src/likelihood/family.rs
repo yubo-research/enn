@@ -147,6 +147,10 @@ impl Likelihood {
         matches!(self, Self::Gaussian | Self::Censored { .. })
     }
 
+    pub fn mode_is_weighted_mean(&self) -> bool {
+        matches!(self, Self::Gaussian)
+    }
+
     pub fn standardizes_y(&self) -> bool {
         self.is_closed_form()
     }

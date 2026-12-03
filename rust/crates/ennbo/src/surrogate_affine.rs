@@ -4,7 +4,7 @@ use rand::RngExt;
 use crate::calibration::AffineCalibrator;
 use crate::distribution::ENNDistribution;
 use crate::error::ENNError;
-use crate::likelihood::Uncertainty;
+use crate::likelihood::{is_on_bound, Likelihood, Uncertainty};
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 
@@ -30,18 +30,27 @@ pub fn fit_calibrator<R: RngExt>(
     let mut cal = AffineCalibrator::fit(mu.view(), y.view(), Some(se.view()))?;
     let s_epi = to_2d(&post.latent_se(Uncertainty::Epistemic))?;
     for (j, fam) in model.families().iter().enumerate() {
-        if !fam.is_closed_form() {
+        if needs_likelihood_calibration(fam, &y.column(j).to_vec()) {
             let col = |a: &Array2<f64>| a.column(j).to_vec();
-            let (a, b, c) = crate::calibration_counts::fit_count_column(
+            let s = if fam.is_closed_form() { &se } else { &s_epi };
+            let (a, b, c) = crate::calibration_counts::fit_likelihood_column(
                 fam,
                 &col(&mu),
-                &col(&s_epi),
+                &col(s),
                 &col(&y),
             );
             (cal.a[j], cal.b[j], cal.c[j]) = (a, b, c);
         }
     }
     Ok(cal)
+}
+
+fn needs_likelihood_calibration(fam: &Likelihood, y: &[f64]) -> bool {
+    match *fam {
+        Likelihood::Gaussian => false,
+        Likelihood::Censored { lo, hi } => y.iter().any(|&v| is_on_bound(v, lo, hi)),
+        Likelihood::Binomial { .. } | Likelihood::Poisson => true,
+    }
 }
 
 pub fn calibrate_distribution(
@@ -99,4 +108,18 @@ fn to_2d(arr: &ndarray::ArrayD<f64>) -> Result<Array2<f64>, ENNError> {
     arr.clone()
         .into_dimensionality()
         .map_err(|e| ENNError::InvalidParameter(format!("Shape error: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn censored_columns_use_the_likelihood_fit_only_when_a_value_is_on_a_bound() {
+        let unit = Likelihood::censored(0.0, 1.0).unwrap();
+        assert!(!needs_likelihood_calibration(&unit, &[0.2, 0.5, 0.98]));
+        assert!(needs_likelihood_calibration(&unit, &[0.2, 1.0]));
+        assert!(needs_likelihood_calibration(&Likelihood::Poisson, &[1.0]));
+        assert!(!needs_likelihood_calibration(&Likelihood::Gaussian, &[0.0]));
+    }
 }

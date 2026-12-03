@@ -1,6 +1,6 @@
 use ndarray::ArrayView2;
 
-use crate::likelihood::{count_weight, solve_latent, Likelihood, MIN_COUNT_TAU};
+use crate::likelihood::{count_weight, solve_latent, Likelihood, MIN_NEWTON_TAU};
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
 use crate::stats::WeightedStats;
@@ -29,7 +29,7 @@ fn fit_metric(
     params: &ENNParams,
     stats: &mut WeightedStats,
 ) {
-    let tau = params.tau.max(MIN_COUNT_TAU);
+    let tau = params.tau.max(MIN_NEWTON_TAU);
     let k = dist2s.ncols();
     let mut w = vec![0.0; k];
     for i in 0..dist2s.nrows() {

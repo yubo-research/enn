@@ -238,8 +238,11 @@ fn count_function_draws_are_coherent_with_latent_marginals_and_natural_after_pub
 }
 
 #[test]
-fn closed_form_light_path_matches_the_weighted_path_including_aleatoric() {
-    let model = unit_model_with_points_on_the_bounds();
+fn gaussian_light_path_matches_the_weighted_path_including_aleatoric() {
+    let model = crate::test_helpers::test_model_with(false, |layout| {
+        let (x, y) = (array![[0.0], [1.0], [0.5], [0.25]], array![[0.0], [1.0], [0.5], [0.0]]);
+        EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, None).unwrap()
+    });
     let params = ENNParams::new(3, 1.0, 0.2).unwrap().with_tau(0.4).unwrap();
     let flags = PosteriorFlags::new();
     let q = array![[0.1], [0.7]];
@@ -269,7 +272,7 @@ fn empty_count_model_returns_the_prior() {
     let post = model.posterior(&array![[0.3]].view(), &params, &PosteriorFlags::new()).unwrap();
     assert_eq!(post.latent_mean()[[0, 0]], 0.0);
     let s = post.latent_se(Uncertainty::Epistemic)[[0, 0]];
-    assert!((s - 1.0 / crate::likelihood::MIN_COUNT_TAU.sqrt()).abs() < 1e-12);
+    assert!((s - 1.0 / crate::likelihood::MIN_NEWTON_TAU.sqrt()).abs() < 1e-12);
     assert!((post.mean()[[0, 0]] - 0.5).abs() < 1e-12);
 }
 
@@ -293,5 +296,47 @@ fn count_ucb_on_the_natural_scale_ranks_like_latent_ucb() {
         let by_natural = ucb.select(&natural.view(), Some(&latent.view()), 7, &mut r1).unwrap();
         let by_latent = ucb.select(&latent.view(), None, 7, &mut r2).unwrap();
         assert_eq!(by_natural, by_latent);
+    }
+}
+
+fn saturated_censored_model() -> crate::test_helpers::TestModel {
+    let x = Array2::from_shape_fn((20, 1), |(i, _)| i as f64 / 20.0);
+    let y = Array2::from_elem((20, 1), 1.0);
+    crate::test_helpers::test_model_with(false, |layout| {
+        let fams = Some(vec![Likelihood::censored(0.0, 1.0).unwrap()]);
+        EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, fams).unwrap()
+    })
+}
+
+#[test]
+fn censored_mass_on_a_bound_follows_the_neighbours_instead_of_capping_at_one_half() {
+    let model = saturated_censored_model();
+    let params = ENNParams::new(5, 1.0, 0.1).unwrap().with_tau(0.3).unwrap();
+    let q = array![[0.5]];
+    let post = model.posterior(&q.view(), &params, &PosteriorFlags::new()).unwrap();
+    assert!(post.latent_mean()[[0, 0]] > 1.0, "{:?}", post.latent_mean());
+    let p_hi = post.log_prob(&array![[1.0]].into_dyn().view()).unwrap()[[0, 0]].exp();
+    // Old code: exactly 0.5. Laplace's rule of succession for 5 of 5 neighbours gives 6/7.
+    assert!(p_hi > 0.8, "every neighbour is at the bound, so P(y = hi) = {p_hi}");
+    assert_eq!(post.mean()[[0, 0]], 1.0);
+}
+
+#[test]
+fn censored_function_draws_are_coherent_with_the_tobit_marginals() {
+    let model = unit_model_with_points_on_the_bounds();
+    let params = ENNParams::new(3, 1.0, 0.2).unwrap().with_tau(0.4).unwrap();
+    let flags = PosteriorFlags::new();
+    let q = array![[0.05], [0.9]];
+    let seeds: Vec<i64> = (0..4000).collect();
+    let (latent, _) = model
+        .posterior_function_draw_latent(&q.view(), &params, &seeds, &flags)
+        .unwrap();
+    let post = model.posterior(&q.view(), &params, &flags).unwrap();
+    let s = post.latent_se(Uncertainty::Epistemic);
+    for i in 0..2 {
+        let col = latent.slice(ndarray::s![.., i, 0]);
+        let (m, sd) = (col.mean().unwrap(), col.std(0.0));
+        assert!((m - post.latent_mean()[[i, 0]]).abs() < 0.1 * s[[i, 0]], "mean {i}");
+        assert!((sd / s[[i, 0]] - 1.0).abs() < 0.1, "sd {i}: {sd} vs {}", s[[i, 0]]);
     }
 }

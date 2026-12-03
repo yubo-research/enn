@@ -70,9 +70,9 @@ fn gaussian_params() -> ENNParams {
     ENNParams::new(7, 0.7, 0.05).unwrap().with_tau(0.3).unwrap()
 }
 
-fn check_closed_form_numerics(name: &str, censored: bool) {
+fn check_closed_form_numerics(name: &str) {
     let fx = fixture(name);
-    let b = gaussian_model(censored);
+    let b = gaussian_model(false);
     let params = gaussian_params();
     let post = b.model.posterior(&b.q.view(), &params, &PosteriorFlags::new()).unwrap();
     assert_close("mu", post.latent_mean().iter().copied(), &fx["mu"], 1e-12);
@@ -97,12 +97,39 @@ fn check_closed_form_numerics(name: &str, censored: bool) {
 
 #[test]
 fn gaussian_posterior_draws_and_fit_scores_match_the_pre_change_build() {
-    check_closed_form_numerics("gaussian", false);
+    check_closed_form_numerics("gaussian");
 }
 
+/// The Censored latent mode is now a local Tobit fit, which differs from the pre-change
+/// weighted average only where a neighbour sits on a bound. Everywhere else it must still match.
 #[test]
-fn censored_posterior_draws_and_fit_scores_match_the_pre_change_build() {
-    check_closed_form_numerics("censored", true);
+fn censored_posterior_matches_the_pre_change_build_where_no_neighbour_is_on_a_bound() {
+    let fx = fixture("censored");
+    let b = gaussian_model(true);
+    let params = gaussian_params();
+    let flags = PosteriorFlags::new();
+    let post = b.model.posterior(&b.q.view(), &params, &flags).unwrap();
+    let internals = crate::posterior::compute_posterior_internals(&b.model, &b.q.view(), &params, &flags).unwrap();
+    let m = b.model.num_metrics();
+    let mut keep = Vec::new();
+    for idx in &internals.idx {
+        let (_, y, _) = b.model.train_rows_at(idx).unwrap();
+        for (j, fam) in b.model.families().iter().enumerate() {
+            let (lo, hi) = fam.support();
+            keep.push(!y.column(j).iter().any(|&v| crate::likelihood::is_on_bound(v, lo, hi)));
+        }
+    }
+    let kept = keep.iter().filter(|&&k| k).count();
+    assert!(kept > m && kept < keep.len(), "the fixture must have both kinds of entries: {kept}");
+    let pick = |a: &ArrayD<f64>, key: &str| {
+        let got = a.iter().zip(&keep).filter(|(_, &k)| k).map(|(v, _)| *v);
+        let want: Vec<f64> = fx[key].iter().zip(&keep).filter(|(_, &k)| k).map(|(v, _)| *v).collect();
+        assert_close(key, got, &want, 1e-12);
+    };
+    pick(post.latent_mean(), "mu");
+    pick(&post.latent_se(Uncertainty::Total), "se");
+    pick(&post.latent_se(Uncertainty::Epistemic), "se_epi");
+    pick(&post.latent_se(Uncertainty::Aleatoric), "se_ale");
 }
 
 #[test]

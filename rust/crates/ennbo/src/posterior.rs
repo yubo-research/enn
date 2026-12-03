@@ -1,4 +1,5 @@
 mod batch;
+mod censored;
 mod computation;
 mod counts;
 mod draw_compute;
@@ -83,14 +84,19 @@ pub fn compute_weighted_posterior(
         None
     };
 
-    let mut stats = compute_weighted_stats_impl(
-        data.dist2s,
-        data.y_neighbors,
-        yvar_neighbors.as_ref().map(|v| v.view()),
-        data.params,
-        &y_scale.view(),
-    )?;
+    let yvar_view = yvar_neighbors.as_ref().map(|v| v.view());
+    let w = neighbor_weights(data.dist2s, yvar_view, data.params, &y_scale.view());
+    let mut stats =
+        stats_from_weights(&w, data.dist2s, data.y_neighbors, yvar_view, data.params, &y_scale.view());
     counts::apply_count_families(model, data.dist2s, data.y_neighbors, data.params, &mut stats);
+    censored::apply_censored_families(
+        model.families(),
+        &w.view(),
+        data.y_neighbors,
+        data.params.tau,
+        &y_scale.view(),
+        &mut stats,
+    );
 
     Ok(DrawInternals::new(
         data.idx.to_vec(),
@@ -182,44 +188,43 @@ pub fn compute_weighted_stats_impl(
     params: &ENNParams,
     y_scale: &ArrayView1<f64>,
 ) -> Result<WeightedStats, ENNError> {
-    let n_query = dist2s.nrows();
-    let k = dist2s.ncols();
-    let num_metrics = y_scale.len();
+    let w = neighbor_weights(dist2s, yvar_neighbors, params, y_scale);
+    Ok(stats_from_weights(&w, dist2s, y_neighbors, yvar_neighbors, params, y_scale))
+}
 
-    let epistemic_scale = params.epistemic_variance_scale;
-    let aleatoric_scale = params.aleatoric_variance_scale;
-    let y_scale_sq: Vec<f64> = y_scale.iter().map(|&v| v * v).collect();
-
-    let mut var_epi = Array2::zeros((n_query, k));
-    for (i, mut row) in var_epi.rows_mut().into_iter().enumerate() {
-        let dist_row = dist2s.row(i);
-        for (j, v) in row.iter_mut().enumerate() {
-            *v = epistemic_scale * dist_row[j];
-        }
-    }
-
+pub(crate) fn neighbor_weights(
+    dist2s: &ArrayView2<f64>,
+    yvar_neighbors: Option<ArrayView2<f64>>,
+    params: &ENNParams,
+    y_scale: &ArrayView1<f64>,
+) -> Array2<f64> {
+    let (n_query, k, num_metrics) = (dist2s.nrows(), dist2s.ncols(), y_scale.len());
     let mut w = Array2::zeros((n_query * k, num_metrics));
-    let yvar_ref = yvar_neighbors.as_ref();
-
     for i in 0..n_query {
-        let var_epi_row = var_epi.row(i);
         for j in 0..k {
-            let var_epi_ij = var_epi_row[j];
+            let var_epi_ij = params.epistemic_variance_scale * dist2s[[i, j]];
             let idx = i * k + j;
             for m in 0..num_metrics {
-                let var_y = if let Some(yv) = yvar_ref {
-                    yv[[idx, m]] / y_scale_sq[m]
-                } else {
-                    0.0
-                };
-                let var_total = EPS_VAR + var_epi_ij + aleatoric_scale + var_y;
-                w[[idx, m]] = 1.0 / var_total;
+                let var_y = yvar_neighbors.map_or(0.0, |yv| yv[[idx, m]] / (y_scale[m] * y_scale[m]));
+                w[[idx, m]] = 1.0 / (EPS_VAR + var_epi_ij + params.aleatoric_variance_scale + var_y);
             }
         }
     }
+    w
+}
 
+fn stats_from_weights(
+    w: &Array2<f64>,
+    dist2s: &ArrayView2<f64>,
+    y_neighbors: &ArrayView2<f64>,
+    yvar_neighbors: Option<ArrayView2<f64>>,
+    params: &ENNParams,
+    y_scale: &ArrayView1<f64>,
+) -> WeightedStats {
+    let (n_query, k, num_metrics) = (dist2s.nrows(), dist2s.ncols(), y_scale.len());
+    let y_scale_sq: Vec<f64> = y_scale.iter().map(|&v| v * v).collect();
     let (w_normalized, l2, mu, se, se_epi, se_ale) = stats_from_neighbor_weights(
-        &w,
+        w,
         y_neighbors,
         yvar_neighbors,
         n_query,
@@ -229,8 +234,7 @@ pub fn compute_weighted_stats_impl(
         y_scale,
         &y_scale_sq,
     );
-
-    Ok(WeightedStats::new(w_normalized, l2, mu, se, se_epi, se_ale))
+    WeightedStats::new(w_normalized, l2, mu, se, se_epi, se_ale)
 }
 
 pub fn compute_posterior_internals(
@@ -382,7 +386,7 @@ pub fn empty_posterior_internals(
             }
             (0.0, se_from_variance_components(1.0 / tau, 0.0, y_scale[m]).0)
         } else {
-            let tau = tau.max(crate::likelihood::MIN_COUNT_TAU);
+            let tau = tau.max(crate::likelihood::MIN_NEWTON_TAU);
             (model.count_prior_mean(m), 1.0 / tau.sqrt())
         };
         mu.column_mut(m).fill(f0);

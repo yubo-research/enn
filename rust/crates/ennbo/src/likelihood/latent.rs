@@ -6,7 +6,7 @@ pub const NEWTON_TOL: f64 = 1e-6;
 pub const MAX_NEWTON_ITERS: usize = 50;
 pub const MAX_NEWTON_STEP: f64 = 2.0;
 pub const NUM_GAUSS_HERMITE: usize = 15;
-pub const MIN_COUNT_TAU: f64 = 0.01;
+pub const MIN_NEWTON_TAU: f64 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatentMode {

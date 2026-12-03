@@ -240,3 +240,49 @@ def test_optimizer_runs_with_a_count_family():
     assert opt.ask(1).shape == (1, 1)
     with pytest.raises(ValueError, match="outside the support"):
         opt.tell(opt.ask(1), np.array([[0.5]]))
+
+
+def test_censored_mass_on_a_saturated_bound_is_not_capped_at_one_half():
+    rng = np.random.default_rng(0)
+    model = EpistemicNearestNeighbors(
+        rng.uniform(size=(20, 2)), np.ones((20, 1)), families=UNIT, work_dir=fresh_work_dir()
+    )
+    from enn.enn.enn_fitter import ENNStatefulFitter
+
+    params = ENNStatefulFitter(k=5, seed=0).ask(model, num_fit_candidates=10, num_fit_samples=20)
+    post = model.posterior(np.array([[0.5, 0.5]]), params=params)
+    # Before the fix this was exactly 0.5: the latent mean was an average of values <= hi.
+    assert float(np.exp(post.log_prob(np.ones((1, 1))))[0, 0]) > 0.9
+    assert post.mean()[0, 0] == 1.0
+
+
+@pytest.mark.parametrize("num_trials", [2.5, True, "3", None])
+def test_binomial_rejects_values_that_are_not_integers(num_trials):
+    with pytest.raises(TypeError, match="must be an integer"):
+        Binomial(num_trials)
+    with pytest.raises(TypeError, match="must be an integer"):
+        EpistemicNearestNeighbors(
+            np.zeros((1, 1)), np.zeros((1, 1)), families=("binomial", num_trials),
+            work_dir=fresh_work_dir(),
+        )
+
+
+def test_binomial_accepts_numpy_integers_and_bernoulli_has_one_trial():
+    assert Binomial(np.int64(4)) == Binomial(4)
+    assert Binomial(4).spec() == ("binomial", 4, None, None)
+    assert Bernoulli().num_trials == 1
+    with pytest.raises(TypeError):
+        Bernoulli(3)
+    with pytest.raises(ValueError, match="num_trials >= 1"):
+        EpistemicNearestNeighbors(
+            np.zeros((1, 1)), np.zeros((1, 1)), families=Binomial(0), work_dir=fresh_work_dir()
+        )
+
+
+@pytest.mark.parametrize("bounds", [(0.0, -np.inf), (np.inf, 1.0), (-np.inf, -np.inf)])
+def test_censored_rejects_a_wrong_signed_infinite_bound(bounds):
+    with pytest.raises(ValueError, match="Censored bounds"):
+        EpistemicNearestNeighbors(
+            np.zeros((1, 1)), np.full((1, 1), 0.5), families=Censored(*bounds),
+            work_dir=fresh_work_dir(),
+        )
