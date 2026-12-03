@@ -286,3 +286,29 @@ def test_censored_rejects_a_wrong_signed_infinite_bound(bounds):
             np.zeros((1, 1)), np.full((1, 1), 0.5), families=Censored(*bounds),
             work_dir=fresh_work_dir(),
         )
+
+
+@pytest.mark.parametrize("shift", [-30.0, 10.0, 1000.0])
+def test_censored_predictions_shift_with_the_data_and_bounds(shift):
+    # Adding c to y and to both bounds must shift every prediction by c, as it does for Gaussian.
+    # Before the fix the latent mean was pulled toward raw y = 0 wherever all neighbours sat on a bound.
+    rng = np.random.default_rng(0)
+    x = rng.uniform(size=(60, 2))
+    y = np.clip(3.0 * np.sin(4.0 * x[:, :1]) + x[:, 1:] - 1.0, 0.0, 1.0)
+    xq = rng.uniform(size=(40, 2))
+    yq = rng.uniform(size=(40, 1))
+    params = ENNParams(k_num_neighbors=4, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1)
+
+    def predict(c):
+        model = EpistemicNearestNeighbors(
+            x, y + c, families=Censored(c, c + 1.0), work_dir=fresh_work_dir()
+        )
+        post = model.posterior(xq, params=params)
+        return post.latent_mean() - c, post.se, post.log_prob(yq + c), post.idx
+
+    (mu0, se0, lp0, idx), (mu, se, lp, _) = predict(0.0), predict(shift)
+    all_lo = (y[idx.astype(int), 0] <= 0.0).all(axis=1)
+    assert all_lo.any(), "the test needs query points whose neighbours are all on the lower bound"
+    np.testing.assert_allclose(mu, mu0, atol=1e-5)
+    np.testing.assert_allclose(se, se0, rtol=1e-5)
+    np.testing.assert_allclose(lp, lp0, atol=1e-4)

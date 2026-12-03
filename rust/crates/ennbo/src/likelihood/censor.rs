@@ -45,23 +45,49 @@ pub fn censored_term(y: f64, w: f64, f: f64, lo: f64, hi: f64) -> CensoredTerm {
     }
 }
 
-fn objective(ys: &[f64], ws: &[f64], f: f64, lo: f64, hi: f64, tau: f64) -> (f64, f64, f64) {
-    ys.iter().zip(ws).fold((-0.5 * tau * f * f, -tau * f, tau), |(v, g, h), (&y, &w)| {
+#[derive(Debug, Clone, Copy)]
+struct Prior {
+    tau: f64,
+    reg: f64,
+    anchor: f64,
+}
+
+impl Prior {
+    fn new(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64) -> Self {
+        let all_on_bound = ys.iter().all(|&y| is_on_bound(y, lo, hi));
+        let reg = if all_on_bound { (MIN_NEWTON_TAU - tau).max(0.0) } else { 0.0 };
+        let w_sum: f64 = ws.iter().sum();
+        let anchor = if w_sum > 0.0 { ys.iter().zip(ws).map(|(y, w)| y * w).sum::<f64>() / w_sum } else { 0.0 };
+        Self { tau, reg, anchor }
+    }
+
+    fn term(&self, f: f64) -> (f64, f64, f64) {
+        let d = f - self.anchor;
+        (
+            -0.5 * (self.tau * f * f + self.reg * d * d),
+            -(self.tau * f + self.reg * d),
+            self.tau + self.reg,
+        )
+    }
+}
+
+fn objective(ys: &[f64], ws: &[f64], f: f64, (lo, hi): (f64, f64), prior: &Prior) -> (f64, f64, f64) {
+    ys.iter().zip(ws).fold(prior.term(f), |(v, g, h), (&y, &w)| {
         let t = censored_term(y, w, f, lo, hi);
         (v + t.log_lik, g + t.grad, h + t.curvature)
     })
 }
 
 pub fn solve_censored(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64, f_init: f64) -> LatentMode {
-    let all_on_bound = ys.iter().all(|&y| is_on_bound(y, lo, hi));
-    let tau = if all_on_bound { tau.max(MIN_NEWTON_TAU) } else { tau };
+    let prior = Prior::new(ys, ws, lo, hi, tau);
+    let bounds = (lo, hi);
     let mut f = f_init;
     let mut iters = MAX_NEWTON_ITERS;
     for it in 1..=MAX_NEWTON_ITERS {
-        let (v, g, h) = objective(ys, ws, f, lo, hi, tau);
+        let (v, g, h) = objective(ys, ws, f, bounds, &prior);
         let step = (g / h).clamp(-MAX_NEWTON_STEP, MAX_NEWTON_STEP);
         let mut t = 1.0;
-        while t > MIN_BACKTRACK && objective(ys, ws, f + t * step, lo, hi, tau).0 < v {
+        while t > MIN_BACKTRACK && objective(ys, ws, f + t * step, bounds, &prior).0 < v {
             t *= 0.5;
         }
         f += t * step;
@@ -70,7 +96,7 @@ pub fn solve_censored(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64, f_init
             break;
         }
     }
-    let h = objective(ys, ws, f, lo, hi, tau).2;
+    let h = objective(ys, ws, f, bounds, &prior).2;
     LatentMode { f, s: 1.0 / h.sqrt(), iters }
 }
 
@@ -131,7 +157,8 @@ mod tests {
     #[test]
     fn the_mode_maximizes_the_censored_objective() {
         let mode = solve_censored(&YS, &WS, 0.0, 1.0, 0.1, 0.5);
-        let obj = |f: f64| objective(&YS, &WS, f, 0.0, 1.0, 0.1).0;
+        let prior = Prior::new(&YS, &WS, 0.0, 1.0, 0.1);
+        let obj = |f: f64| objective(&YS, &WS, f, (0.0, 1.0), &prior).0;
         let best = (0..40_001).map(|i| -2.0 + 4.0 * f64::from(i) / 40_000.0).fold(0.5, |b, f| if obj(f) > obj(b) { f } else { b });
         assert!((mode.f - best).abs() < 2e-4, "{} vs {best}", mode.f);
         let mean = YS.iter().zip(&WS).map(|(y, w)| y * w).sum::<f64>() / (0.1 + WS.iter().sum::<f64>());
@@ -146,6 +173,21 @@ mod tests {
         assert!(mode.f > 1.0 && p_hi > 0.8, "{mode:?} gives P(hi) = {p_hi}");
         let lower = solve_censored(&[0.0; 3], &[2.0; 3], 0.0, f64::INFINITY, 0.0, 0.0);
         assert!(lower.f < -1.0 && lower.s.is_finite(), "{lower:?}");
+    }
+
+    #[test]
+    fn shifting_values_and_bounds_shifts_the_mode_by_the_same_amount() {
+        let ws = [2.0, 1.0, 0.5, 3.0];
+        for ys in [[0.0; 4], [1.0; 4], [0.0, 1.0, 1.0, 0.0], [0.0, 0.3, 1.0, 0.0]] {
+            let base = solve_censored(&ys, &ws, 0.0, 1.0, 0.0, 0.5);
+            for c in [-1000.0, -3.0, 10.0, 1000.0] {
+                let shifted: Vec<f64> = ys.iter().map(|y| y + c).collect();
+                let mode = solve_censored(&shifted, &ws, c, c + 1.0, 0.0, 0.5 + c);
+                assert!((mode.f - c - base.f).abs() < 1e-6, "ys={ys:?} c={c}: {} vs {}", mode.f - c, base.f);
+                assert!((mode.s / base.s - 1.0).abs() < 1e-6, "ys={ys:?} c={c}: se {} vs {}", mode.s, base.s);
+                assert!(mode.iters < MAX_NEWTON_ITERS, "ys={ys:?} c={c}: Newton did not converge");
+            }
+        }
     }
 
     #[test]
