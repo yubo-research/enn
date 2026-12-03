@@ -69,6 +69,14 @@ impl ENNParams {
         Ok(self)
     }
 
+    #[inline]
+    pub fn neighbor_weight(&self, d2: f64, var_y: f64) -> f64 {
+        1.0 / (crate::error::EPS_VAR
+            + self.epistemic_variance_scale * d2
+            + self.aleatoric_variance_scale
+            + var_y)
+    }
+
     pub fn prior_precision(&self) -> f64 {
         self.tau.max(MIN_PRIOR_PRECISION)
     }
@@ -99,6 +107,16 @@ impl PosteriorFlags {
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn neighbor_weight_is_the_inverse_of_epistemic_plus_aleatoric_plus_observation_variance() {
+        let p = ENNParams::new(5, 2.0, 1.0).unwrap();
+        assert!((p.neighbor_weight(0.0, 0.0) - 1.0).abs() < 1e-8);
+        assert!((p.neighbor_weight(1.5, 0.0) - 0.25).abs() < 1e-8);
+        assert!((p.neighbor_weight(1.5, 1.0) - 0.2).abs() < 1e-8);
+        let zero = ENNParams::new(5, 0.0, 0.0).unwrap();
+        assert!(zero.neighbor_weight(0.0, 0.0).is_finite());
+    }
 
     #[test]
     fn test_enn_params_valid() {

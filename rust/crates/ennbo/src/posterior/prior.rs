@@ -1,7 +1,7 @@
 use ndarray::{Array1, ArrayView1, ArrayView2};
 
 use crate::likelihood::{LatentPrior, Likelihood};
-use crate::model::{family_scale, scale_from_moments, EpistemicNearestNeighbors};
+use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,10 +13,9 @@ pub(crate) struct Prior {
 
 impl Prior {
     pub(crate) fn of_model(model: &EpistemicNearestNeighbors, params: &ENNParams) -> Self {
-        let (y_sum, _) = model.moments();
         Self {
             precision: params.prior_precision(),
-            y_mean: column_mean(model.num_obs(), y_sum),
+            y_mean: model.moments().mean(),
             y_scale: model.y_scale().clone(),
         }
     }
@@ -26,14 +25,12 @@ impl Prior {
         y_whatif: &ArrayView2<f64>,
         params: &ENNParams,
     ) -> Self {
-        let (mut y_sum, mut y_sumsq) = model.moments();
-        crate::model::accumulate_columns(&mut y_sum, &mut y_sumsq, *y_whatif);
-        let n = model.num_obs() + y_whatif.nrows();
-        let scale = scale_from_moments(n, y_sum.len(), &y_sum, &y_sumsq, 0.0);
+        let mut moments = model.moments().clone();
+        moments.accumulate(*y_whatif);
         Self {
             precision: params.prior_precision(),
-            y_mean: column_mean(n, y_sum),
-            y_scale: family_scale(model.families(), scale),
+            y_mean: moments.mean(),
+            y_scale: moments.scale(model.families()),
         }
     }
 
@@ -72,8 +69,4 @@ impl Prior {
             centre: self.latent_mean(fam, m) / self.y_scale[m],
         }
     }
-}
-
-fn column_mean(n: usize, y_sum: Array1<f64>) -> Option<Array1<f64>> {
-    (n > 0).then(|| y_sum / n as f64)
 }

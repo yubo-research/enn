@@ -12,6 +12,11 @@ use rand::{RngExt, SeedableRng};
 use crate::likelihood::{Likelihood, Uncertainty};
 use crate::{ENNParams, EnnLayout, EpistemicNearestNeighbors, PosteriorFlags};
 
+/// Count families now share the Gaussian neighbor weight `1 / (EPS_VAR + variance)`; the
+/// fixtures were written when they floored the variance at `EPS_VAR` instead. That moves count
+/// posteriors by about `EPS_VAR` (1e-9) relative, so they are compared at a matching tolerance.
+const COUNT_WEIGHT_TOL: f64 = 1e-8;
+
 fn fixture(name: &str) -> HashMap<String, Vec<f64>> {
     let text = match name {
         "gaussian" => include_str!("fixtures/gaussian.txt"),
@@ -272,15 +277,15 @@ fn count_case(name: &str, family: Likelihood, seed: u64) {
     assert_close("f0", [f0], &fx["f0"], 1e-12);
     let params = ENNParams::new(6, 3.0, 1.0).unwrap().with_tau(0.3).unwrap();
     let post = model.posterior(&q.view(), &params, &PosteriorFlags::new()).unwrap();
-    assert_close("f", post.latent_mean().iter().copied(), &fx["f"], 1e-12);
-    assert_close("s", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["s"], 1e-12);
+    assert_close("f", post.latent_mean().iter().copied(), &fx["f"], COUNT_WEIGHT_TOL);
+    assert_close("s", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["s"], COUNT_WEIGHT_TOL);
     assert!(post.latent_se(Uncertainty::Aleatoric).iter().all(|&v| v == 0.0));
-    assert_close("mean", post.mean().iter().copied(), &fx["mean"], 1e-12);
+    assert_close("mean", post.mean().iter().copied(), &fx["mean"], COUNT_WEIGHT_TOL);
     let (lo, hi) = post.confidence_bounds(0.9, Uncertainty::Epistemic).unwrap();
-    assert_close("lo90", lo.iter().copied(), &fx["lo90"], 1e-12);
-    assert_close("hi90", hi.iter().copied(), &fx["hi90"], 1e-12);
+    assert_close("lo90", lo.iter().copied(), &fx["lo90"], COUNT_WEIGHT_TOL);
+    assert_close("hi90", hi.iter().copied(), &fx["hi90"], COUNT_WEIGHT_TOL);
     let y2 = yq.insert_axis(Axis(1)).into_dyn();
-    assert_close("log_pmf", post.log_prob(&y2.view()).unwrap().iter().copied(), &fx["log_pmf"], 1e-12);
+    assert_close("log_pmf", post.log_prob(&y2.view()).unwrap().iter().copied(), &fx["log_pmf"], COUNT_WEIGHT_TOL);
 }
 
 #[test]

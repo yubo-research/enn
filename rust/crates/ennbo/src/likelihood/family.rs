@@ -111,15 +111,38 @@ impl Likelihood {
     }
 
     pub fn from_name(name: &str, num_trials: Option<u32>) -> Result<Self, ENNError> {
-        match (name.to_ascii_lowercase().as_str(), num_trials) {
-            ("gaussian", None) => Ok(Self::Gaussian),
-            ("bernoulli", None | Some(1)) => Ok(Self::bernoulli()),
-            ("binomial", Some(n)) => Self::binomial(n),
-            ("poisson", None) => Ok(Self::Poisson),
-            (other, n) => Err(ENNError::InvalidParameter(format!(
-                "unsupported likelihood family {other:?} with num_trials={n:?}; expected \
-                 'gaussian', 'bernoulli', 'binomial' (with num_trials) or 'poisson'"
-            ))),
+        Self::from_parts(name, num_trials, None, None)
+    }
+
+    pub fn from_parts(
+        name: &str,
+        num_trials: Option<u32>,
+        lo: Option<f64>,
+        hi: Option<f64>,
+    ) -> Result<Self, ENNError> {
+        let record = match (name.to_ascii_lowercase().as_str(), num_trials, lo, hi) {
+            ("gaussian", None, None, None) => FamilyRecord::Gaussian,
+            ("censored", None, lo, hi) => FamilyRecord::Censored { lo, hi },
+            ("bernoulli", None | Some(1), None, None) => FamilyRecord::Binomial { num_trials: 1 },
+            ("binomial", Some(num_trials), None, None) => FamilyRecord::Binomial { num_trials },
+            ("poisson", None, None, None) => FamilyRecord::Poisson,
+            (other, n, lo, hi) => {
+                return Err(ENNError::InvalidParameter(format!(
+                    "unsupported likelihood family {other:?} with num_trials={n:?}, lo={lo:?}, \
+                     hi={hi:?}; expected 'gaussian', 'censored' (with lo and/or hi), 'bernoulli', \
+                     'binomial' (with num_trials) or 'poisson'"
+                )))
+            }
+        };
+        Self::try_from(record)
+    }
+
+    pub fn parts(&self) -> (&'static str, Option<u32>, Option<f64>, Option<f64>) {
+        match *self {
+            Self::Gaussian => ("gaussian", None, None, None),
+            Self::Censored { lo, hi } => ("censored", None, Some(lo), Some(hi)),
+            Self::Binomial { num_trials } => ("binomial", Some(num_trials), None, None),
+            Self::Poisson => ("poisson", None, None, None),
         }
     }
 
@@ -153,6 +176,13 @@ impl Likelihood {
 
     pub fn standardizes_y(&self) -> bool {
         self.is_closed_form()
+    }
+
+    pub fn rescaled(self, scale: f64) -> Self {
+        match self {
+            Self::Censored { lo, hi } => Self::Censored { lo: lo / scale, hi: hi / scale },
+            other => other,
+        }
     }
 
     pub fn support(&self) -> (f64, f64) {

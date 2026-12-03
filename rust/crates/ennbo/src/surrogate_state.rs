@@ -54,6 +54,8 @@ pub struct SurrogateState {
     pub(crate) y_sum: ndarray::Array1<f64>,
     #[serde(with = "crate::exact")]
     pub(crate) y_sumsq: ndarray::Array1<f64>,
+    #[serde(default, with = "crate::exact")]
+    pub(crate) y_shift: Option<ndarray::Array1<f64>>,
     pub(crate) num_obs: usize,
 }
 
@@ -151,5 +153,14 @@ mod tests {
             AppendPlan::new(input(bulk - 1, FROZEN | PARAMS)),
             plan(false, false, false)
         );
+    }
+
+    #[test]
+    fn states_saved_before_the_y_shift_existed_still_load() {
+        let one = 1.0f64.to_bits();
+        let legacy = format!("num_obs = 1\ny_sum = [{one}]\ny_sumsq = [{one}]\n");
+        let state: SurrogateState = toml::from_str(&legacy).unwrap();
+        assert_eq!(state.y_shift, None);
+        assert_eq!(state.y_sum.to_vec(), vec![1.0]);
     }
 }

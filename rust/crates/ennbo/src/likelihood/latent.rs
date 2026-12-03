@@ -20,11 +20,6 @@ pub struct LatentMode {
     pub iters: usize,
 }
 
-#[inline]
-pub fn count_weight(c_epi: f64, c_ale: f64, d2: f64) -> f64 {
-    1.0 / (c_ale + c_epi * d2).max(crate::error::EPS_VAR)
-}
-
 pub fn solve_latent(family: &Likelihood, w_sum: f64, wy: f64, prior: LatentPrior) -> LatentMode {
     let LatentPrior {
         precision: tau,

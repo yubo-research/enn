@@ -146,10 +146,7 @@ impl ENNDistribution {
             .families
             .iter()
             .zip(scale)
-            .map(|(fam, &s)| match *fam {
-                Likelihood::Censored { lo, hi } => Likelihood::Censored { lo: lo / s, hi: hi / s },
-                other => other,
-            })
+            .map(|(fam, &s)| fam.rescaled(s))
             .collect();
         let div = |a: &ArrayD<f64>| {
             let mut out = a.clone();

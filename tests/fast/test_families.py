@@ -16,6 +16,7 @@ from enn import (
     Poisson,
 )
 from enn.enn.enn_params import ENNParams
+from enn.enn.likelihood import from_spec, to_spec
 from enn.turbo.config import ENNFitConfig, ENNSurrogateConfig, turbo_enn_config
 from enn.turbo.rust_optimizer import create_optimizer
 from evals.harness.work_dirs import fresh_work_dir
@@ -269,8 +270,9 @@ def test_binomial_rejects_values_that_are_not_integers(num_trials):
 
 def test_binomial_accepts_numpy_integers_and_bernoulli_has_one_trial():
     assert Binomial(np.int64(4)) == Binomial(4)
-    assert Binomial(4).spec() == ("binomial", 4, None, None)
-    assert Bernoulli().num_trials == 1
+    assert to_spec(Binomial(4)) == ("binomial", 4, None, None)
+    assert Bernoulli() == Binomial(1)
+    assert hash(Bernoulli()) == hash(Binomial(1))
     with pytest.raises(TypeError):
         Bernoulli(3)
     with pytest.raises(ValueError, match="num_trials >= 1"):
@@ -312,3 +314,17 @@ def test_censored_predictions_shift_with_the_data_and_bounds(shift):
     np.testing.assert_allclose(mu, mu0, atol=1e-5)
     np.testing.assert_allclose(se, se0, rtol=1e-5)
     np.testing.assert_allclose(lp, lp0, atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "family",
+    [Gaussian(), Censored(0.0), Censored(hi=2.0), Censored(0.0, 1.0), Bernoulli(),
+     Binomial(1), Binomial(10), Poisson()],
+)
+def test_every_family_round_trips_through_the_model_unchanged(family):
+    assert from_spec(to_spec(family)) == family
+    y = np.full((3, 1), 1.0)
+    model = EpistemicNearestNeighbors(
+        np.arange(3.0)[:, None], y, families=[family], work_dir=fresh_work_dir()
+    )
+    assert model.families == (family,)

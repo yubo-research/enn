@@ -11,11 +11,7 @@ pub(crate) fn err(e: impl std::fmt::Display) -> PyErr {
 
 pub(crate) fn family_from_spec(spec: &FamilySpec) -> PyResult<Likelihood> {
     let (name, num_trials, lo, hi) = spec;
-    if name.eq_ignore_ascii_case("censored") {
-        return Likelihood::censored(lo.unwrap_or(f64::NEG_INFINITY), hi.unwrap_or(f64::INFINITY))
-            .map_err(err);
-    }
-    Likelihood::from_name(name, *num_trials).map_err(err)
+    Likelihood::from_parts(name, *num_trials, *lo, *hi).map_err(err)
 }
 
 pub(crate) fn families_from_specs(specs: Option<Vec<FamilySpec>>) -> PyResult<Option<Vec<Likelihood>>> {
@@ -25,13 +21,8 @@ pub(crate) fn families_from_specs(specs: Option<Vec<FamilySpec>>) -> PyResult<Op
 }
 
 pub(crate) fn spec_of(family: &Likelihood) -> FamilySpec {
-    let finite = |v: f64| v.is_finite().then_some(v);
-    match *family {
-        Likelihood::Gaussian => ("gaussian".into(), None, None, None),
-        Likelihood::Censored { lo, hi } => ("censored".into(), None, finite(lo), finite(hi)),
-        Likelihood::Binomial { num_trials } => ("binomial".into(), Some(num_trials), None, None),
-        Likelihood::Poisson => ("poisson".into(), None, None, None),
-    }
+    let (name, num_trials, lo, hi) = family.parts();
+    (name.into(), num_trials, lo, hi)
 }
 
 fn kind_of(kind: &str) -> PyResult<Uncertainty> {
@@ -135,10 +126,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn specs_name_every_family_with_open_sides_as_none() {
+    fn specs_round_trip_every_family() {
         assert_eq!(spec_of(&Likelihood::Gaussian).0, "gaussian");
-        let c = spec_of(&Likelihood::censored(0.0, f64::INFINITY).unwrap());
-        assert_eq!((c.0.as_str(), c.2, c.3), ("censored", Some(0.0), None));
+        let censored = Likelihood::censored(0.0, f64::INFINITY).unwrap();
+        let c = spec_of(&censored);
+        assert_eq!((c.0.as_str(), c.2, c.3), ("censored", Some(0.0), Some(f64::INFINITY)));
         assert_eq!(spec_of(&Likelihood::Binomial { num_trials: 4 }).1, Some(4));
         assert_eq!(spec_of(&Likelihood::Poisson).0, "poisson");
         let _ = (family_from_spec, families_from_specs, PyENNDistribution::wrap);

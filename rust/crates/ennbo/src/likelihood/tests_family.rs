@@ -77,8 +77,37 @@ fn from_name_parses_supported_families_and_rejects_others() {
         ("bernoulli", Some(2)),
         ("gaussian", Some(1)),
         ("gamma", None),
+        ("censored", None),
     ] {
         assert!(Likelihood::from_name(name, n).is_err(), "{name} {n:?}");
+    }
+}
+
+#[test]
+fn parts_round_trip_every_family_and_from_parts_rejects_stray_fields() {
+    for fam in [
+        Likelihood::Gaussian,
+        Likelihood::censored(0.0, f64::INFINITY).unwrap(),
+        Likelihood::censored(f64::NEG_INFINITY, 2.0).unwrap(),
+        Likelihood::Binomial { num_trials: 1 },
+        Likelihood::Binomial { num_trials: 7 },
+        Likelihood::Poisson,
+    ] {
+        let (name, n, lo, hi) = fam.parts();
+        assert_eq!(Likelihood::from_parts(name, n, lo, hi).unwrap(), fam, "{name}");
+    }
+    assert_eq!(
+        Likelihood::from_parts("Censored", None, Some(0.0), None).unwrap(),
+        Likelihood::censored(0.0, f64::INFINITY).unwrap()
+    );
+    for (name, n, lo, hi) in [
+        ("gaussian", None, Some(0.0), None),
+        ("poisson", None, None, Some(1.0)),
+        ("binomial", Some(3), Some(0.0), None),
+        ("censored", Some(2), Some(0.0), None),
+        ("censored", None, Some(1.0), Some(0.0)),
+    ] {
+        assert!(Likelihood::from_parts(name, n, lo, hi).is_err(), "{name} {n:?} {lo:?} {hi:?}");
     }
 }
 

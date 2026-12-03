@@ -223,11 +223,10 @@ pub(crate) fn neighbor_weights(
     let mut w = Array2::zeros((n_query * k, num_metrics));
     for i in 0..n_query {
         for j in 0..k {
-            let var_epi_ij = params.epistemic_variance_scale * dist2s[[i, j]];
             let idx = i * k + j;
             for m in 0..num_metrics {
                 let var_y = yvar_neighbors.map_or(0.0, |yv| yv[[idx, m]] / (y_scale[m] * y_scale[m]));
-                w[[idx, m]] = 1.0 / (EPS_VAR + var_epi_ij + params.aleatoric_variance_scale + var_y);
+                w[[idx, m]] = params.neighbor_weight(dist2s[[i, j]], var_y);
             }
         }
     }

@@ -38,8 +38,7 @@ impl EpistemicNearestNeighbors {
             x_scale: Array1::ones(num_dim),
             y_scale: Array1::ones(num_metrics),
             families,
-            y_sum: Array1::zeros(num_metrics),
-            y_sumsq: Array1::zeros(num_metrics),
+            y_moments: super::YMoments::empty(num_metrics),
             auto_metric: None,
             tied_groups: Vec::new(),
         };

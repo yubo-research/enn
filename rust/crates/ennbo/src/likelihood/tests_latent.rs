@@ -94,11 +94,3 @@ fn predictive_pmf_is_normalized_and_tends_to_plugin_when_certain() {
     let plug = fam.log_pmf(3.0, 0.4);
     assert!((predictive_log_pmf(&fam, 3.0, 0.4, 1e-9) - plug).abs() < 1e-9);
 }
-
-#[test]
-fn count_weight_is_a_pseudo_count_with_temperature() {
-    assert!((count_weight(2.0, 1.0, 0.0) - 1.0).abs() < 1e-15);
-    assert!((count_weight(2.0, 1.0, 1.5) - 0.25).abs() < 1e-15);
-    assert!((count_weight(2.0, 0.5, 0.0) - 2.0).abs() < 1e-15);
-    assert!(count_weight(0.0, 0.0, 0.0).is_finite());
-}

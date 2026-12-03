@@ -142,18 +142,7 @@ pub fn subsample_loglik<R: RngExt>(
     } else {
         y.std_axis(Axis(0), 0.0)
     };
-    let y_std_safe: Vec<f64> = post
-        .families()
-        .iter()
-        .zip(y_std_computed.iter())
-        .map(|(fam, &v)| {
-            if fam.standardizes_y() && v.is_finite() && v > 0.0 {
-                v
-            } else {
-                1.0
-            }
-        })
-        .collect();
+    let y_std_safe = crate::model::y_scale(post.families(), &y_std_computed).to_vec();
     let mut y_scaled = y_sel.clone();
     for mut row in y_scaled.rows_mut() {
         for (v, s) in row.iter_mut().zip(&y_std_safe) {

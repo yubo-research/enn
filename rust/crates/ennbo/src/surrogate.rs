@@ -334,7 +334,7 @@ impl Surrogate for ENNSurrogate {
         let Some(model) = self.state.model() else {
             return Ok(None);
         };
-        let (y_sum, y_sumsq) = model.moments();
+        let (num_obs, y_shift, y_sum, y_sumsq) = model.moments().clone().into_parts();
         let fitter_params = match &self.state {
             FitState::Searched { fit, .. } => fit.fitter.params().cloned(),
             FitState::Frozen { .. } | FitState::Unfitted => None,
@@ -344,7 +344,8 @@ impl Surrogate for ENNSurrogate {
             fitter_params,
             y_sum,
             y_sumsq,
-            num_obs: model.len(),
+            y_shift: Some(y_shift),
+            num_obs,
         }))
     }
 
@@ -369,7 +370,13 @@ impl Surrogate for ENNSurrogate {
         }
         let (params, fitter_params) = match saved {
             Some(saved) => {
-                model.restore_moments(saved.y_sum, saved.y_sumsq, saved.num_obs)?;
+                let y_shift = saved.y_shift.unwrap_or_else(|| ndarray::Array1::zeros(saved.y_sum.len()));
+                model.restore_moments(crate::model::YMoments::from_parts((
+                    saved.num_obs,
+                    y_shift,
+                    saved.y_sum,
+                    saved.y_sumsq,
+                )))?;
                 (saved.params, saved.fitter_params)
             }
             None => (None, None),

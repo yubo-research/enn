@@ -1,7 +1,7 @@
 use ndarray::ArrayView2;
 
 use super::Prior;
-use crate::likelihood::{count_weight, solve_latent, LatentPrior, Likelihood};
+use crate::likelihood::{solve_latent, LatentPrior, Likelihood};
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
 use crate::stats::WeightedStats;
@@ -43,11 +43,7 @@ fn fit_metric(
     for i in 0..dist2s.nrows() {
         let (mut w_sum, mut wy) = (0.0, 0.0);
         for (j, wj) in w.iter_mut().enumerate() {
-            *wj = count_weight(
-                params.epistemic_variance_scale,
-                params.aleatoric_variance_scale,
-                dist2s[[i, j]],
-            );
+            *wj = params.neighbor_weight(dist2s[[i, j]], 0.0);
             w_sum += *wj;
             wy += *wj * y_neighbors[[i * k + j, m]];
         }

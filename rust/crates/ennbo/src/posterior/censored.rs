@@ -12,11 +12,11 @@ pub(super) fn apply_censored_families(
     stats: &mut WeightedStats,
 ) {
     for (m, fam) in families.iter().enumerate() {
-        if let Likelihood::Censored { lo, hi } = *fam {
-            let s = prior.y_scale()[m];
+        let s = prior.y_scale()[m];
+        if let Likelihood::Censored { lo, hi } = fam.rescaled(s) {
             fit_metric(
                 m,
-                (lo / s, hi / s),
+                (lo, hi),
                 s,
                 w,
                 y_neighbors,
