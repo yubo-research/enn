@@ -5,7 +5,7 @@ use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 
 use super::neighbor::usable_neighbor_count;
-use super::{empty_posterior_internals, index_search, se_from_variance_components};
+use super::{empty_posterior_internals, index_search, se_from_variance_components, Prior};
 
 pub(crate) type PosteriorLightOut = (
     Array2<f64>,
@@ -51,7 +51,7 @@ fn fill_neighbor_weights(
     params: &ENNParams,
     weights: &mut [f64],
 ) -> f64 {
-    let mut norm = params.tau;
+    let mut norm = params.prior_precision();
     for (weight, &distance) in weights.iter_mut().zip(distances.iter()) {
         *weight = 1.0
             / (EPS_VAR
@@ -71,7 +71,8 @@ pub(super) fn fuse_neighbors_to_mu_se(
     let n_query = dist2s.nrows();
     let k = dist2s.ncols();
     let num_metrics = model.num_metrics();
-    let y_scale = model.y_scale();
+    let prior = Prior::of_model(model, params);
+    let y_scale = prior.y_scale();
 
     let mut mu = Array2::zeros((n_query, num_metrics));
     let mut se = Array2::zeros((n_query, num_metrics));
@@ -101,7 +102,7 @@ pub(super) fn fuse_neighbors_to_mu_se(
                 let row = model.rows().row_y(idx_row[j] as usize).expect("row_y");
                 mean += normalized * row[m];
             }
-            mu[[i, m]] = mean;
+            mu[[i, m]] = mean + prior.precision() * inv_norm * prior.y_mean(m);
         }
         for m in 0..num_metrics {
             let (se_val, se_epi_val, se_ale_val) =
@@ -130,7 +131,8 @@ pub(crate) fn compute_posterior_light(
 
     let batch_size = x.nrows();
     if model.num_obs() == 0 {
-        let internals = empty_posterior_internals(model, batch_size, params.tau);
+        let internals =
+            empty_posterior_internals(model, batch_size, &Prior::of_model(model, params));
         return Ok((
             internals.mu,
             internals.se,
@@ -142,7 +144,8 @@ pub(crate) fn compute_posterior_light(
 
     let search_k = neighbor_search_k(model, params, flags.exclude_nearest)?;
     if search_k == 0 {
-        let internals = empty_posterior_internals(model, batch_size, params.tau);
+        let internals =
+            empty_posterior_internals(model, batch_size, &Prior::of_model(model, params));
         return Ok((
             internals.mu,
             internals.se,
@@ -156,7 +159,8 @@ pub(crate) fn compute_posterior_light(
 
     let k = usable_neighbor_count(&idx_full, params);
     if k == 0 {
-        let internals = empty_posterior_internals(model, batch_size, params.tau);
+        let internals =
+            empty_posterior_internals(model, batch_size, &Prior::of_model(model, params));
         return Ok((
             internals.mu,
             internals.se,

@@ -1,7 +1,8 @@
-"""QA for the zero-mean prior precision tau.
+"""QA for the prior every posterior has.
 
-mu = sum(w y) / (tau + sum w), se = y_scale / sqrt(tau + sum w).
-tau = 0 is the posterior without a prior. A shift of y is not absorbed.
+With t = max(tau, MIN_PRIOR_PRECISION) and c the column mean of the observed y,
+mu = (sum(w y) + t c) / (t + sum w), se = y_scale / sqrt(t + sum w).
+Far from all observations mu tends to c, and the posterior follows a shift of y.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from enn import ENNStatefulFitter, EpistemicNearestNeighbors
 from enn.enn.enn_fitter import subsample_loglik
 from enn.enn.enn_params import ENNParams, PosteriorFlags
 from evals.harness.work_dirs import fresh_work_dir
+
+MIN_PRIOR_PRECISION = 0.01
 
 
 def _data(n=30, d=3, seed=0, offset=0.0):
@@ -38,16 +41,29 @@ def _params(tau=0.0, k=5, ale=0.1):
 
 
 @pytest.mark.parametrize("tau", [0.01, 0.3, 1.0, 10.0, 300.0])
-def test_tau_matches_closed_form_toward_zero(tau):
+def test_tau_matches_closed_form_toward_the_column_mean(tau):
     x, y = _data(offset=2.0)
     q = np.random.default_rng(1).uniform(size=(7, 3))
     model = _model(x, y)
     p0 = model.posterior(q, params=_params(0.0))
     pt = model.posterior(q, params=_params(tau))
-    ys = float(np.std(y))
+    ys, c, t0 = float(np.std(y)), float(np.mean(y)), MIN_PRIOR_PRECISION
     precision = (ys / p0.se_epi) ** 2
-    np.testing.assert_allclose(pt.mu, p0.mu * precision / (precision + tau), rtol=1e-9)
-    np.testing.assert_allclose(1 / pt.se_epi**2, (precision + tau) / ys**2, rtol=1e-9)
+    w_sum = precision - t0
+    wy = p0.mu * precision - t0 * c
+    np.testing.assert_allclose(pt.mu, (wy + tau * c) / (w_sum + tau), rtol=1e-9)
+    np.testing.assert_allclose(1 / pt.se_epi**2, (w_sum + tau) / ys**2, rtol=1e-9)
+
+
+@pytest.mark.parametrize("tau", [0.0, 0.003])
+def test_tau_below_the_floor_is_the_floor(tau):
+    x, y = _data(offset=2.0)
+    q = np.random.default_rng(1).uniform(size=(4, 3))
+    model = _model(x, y)
+    low = model.posterior(q, params=_params(tau))
+    floor = model.posterior(q, params=_params(MIN_PRIOR_PRECISION))
+    np.testing.assert_array_equal(low.mu, floor.mu)
+    np.testing.assert_array_equal(low.se_epi, floor.se_epi)
 
 
 def test_tau_zero_is_default_and_bit_identical():
@@ -70,21 +86,26 @@ def test_tau_limits_and_monotonicity():
     x, y = _data(offset=3.0)
     q = np.array([[0.5, 0.5, 0.5]])
     model = _model(x, y)
-    mus = [abs(model.posterior(q, params=_params(t)).mu.item()) for t in (0, 0.1, 1, 10, 1e3)]
+    c = float(np.mean(y))
+    mus = [abs(model.posterior(q, params=_params(t)).mu.item() - c) for t in (0, 0.1, 1, 10, 1e3)]
     ses = [model.posterior(q, params=_params(t)).se_epi.item() for t in (0, 0.1, 1, 10, 1e3)]
     assert all(a > b for a, b in itertools.pairwise(mus))
     assert all(a > b for a, b in itertools.pairwise(ses))
     assert mus[-1] < 0.05 * mus[0]
 
 
-def test_tau_far_from_data_shrinks_to_zero():
+@pytest.mark.parametrize("tau", [0.0, 5.0])
+def test_tau_far_from_data_tends_to_the_column_mean(tau):
     x, y = _data(offset=4.0)
-    q = np.array([[1e3, 1e3, 1e3]])
     model = _model(x, y)
-    post = model.posterior(q, params=_params(5.0))
-    assert np.isfinite(post.mu).all() and np.isfinite(post.se_epi).all()
-    assert abs(post.mu.item()) < 1e-2
-    assert abs(post.mu.item()) < abs(post.mu.item() - float(np.mean(y)))
+    c = float(np.mean(y))
+    gaps = []
+    for d in (1.0, 10.0, 1e2, 1e3, 1e4):
+        post = model.posterior(np.full((1, 3), 1.0 + d), params=_params(tau))
+        assert np.isfinite(post.mu).all() and np.isfinite(post.se_epi).all()
+        gaps.append(abs(post.mu.item() - c))
+    assert all(b < a for a, b in itertools.pairwise(gaps)), gaps
+    assert gaps[-1] < 1e-6 * abs(c)
 
 
 def test_tau_observation_noise_and_decomposition():
@@ -163,25 +184,28 @@ def test_fitter_tau_with_affine_calibration_runs():
     assert p.calibrator is not None and p.tau > 0.0
 
 
-def test_tau_scales_with_y_and_does_not_follow_a_shift():
+@pytest.mark.parametrize("tau", [0.0, 5.0])
+def test_tau_scales_with_y_and_follows_a_shift(tau):
     x, y = _data()
     q = np.random.default_rng(2).uniform(size=(6, 3))
-    base = _model(x, y).posterior(q, params=_params(5.0))
-    scaled = _model(x, 4.0 * y).posterior(q, params=_params(5.0))
-    shifted = _model(x, y + 50.0).posterior(q, params=_params(5.0))
+    base = _model(x, y).posterior(q, params=_params(tau))
+    scaled = _model(x, 4.0 * y).posterior(q, params=_params(tau))
+    shifted = _model(x, y + 50.0).posterior(q, params=_params(tau))
     np.testing.assert_allclose(scaled.mu, 4.0 * base.mu, rtol=1e-8)
     np.testing.assert_allclose(scaled.se_epi, 4.0 * base.se_epi, rtol=1e-8)
-    assert np.max(np.abs(shifted.mu - (base.mu + 50.0))) > 1.0
+    np.testing.assert_allclose(shifted.mu, base.mu + 50.0, rtol=0, atol=1e-9)
+    # y_scale comes from running moments (sumsq/n - mean^2), which lose ~1e-12 relative under a shift of 50.
+    np.testing.assert_allclose(shifted.se_epi, base.se_epi, rtol=1e-9)
 
 
-def test_tau_on_empty_model_is_zero_mean_prior():
+def test_tau_on_empty_model_is_the_prior_at_zero():
     x = np.zeros((0, 2))
     y = np.zeros((0, 1))
     model = _model(x, y)
     q = np.array([[0.2, 0.3], [0.4, 0.5]])
     zero = model.posterior(q, params=_params(0.0, k=3, ale=0.0))
     np.testing.assert_array_equal(zero.mu, 0.0)
-    np.testing.assert_array_equal(zero.se_epi, 1.0)
+    np.testing.assert_allclose(zero.se_epi, 1.0 / np.sqrt(MIN_PRIOR_PRECISION))
     prior = model.posterior(q, params=_params(4.0, k=3, ale=0.0))
     np.testing.assert_array_equal(prior.mu, 0.0)
     np.testing.assert_allclose(prior.se_epi, 0.5)

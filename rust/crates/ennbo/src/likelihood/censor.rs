@@ -1,7 +1,7 @@
 use ndarray::Array3;
 
 use super::family::Likelihood;
-use super::latent::{LatentMode, MAX_NEWTON_ITERS, MAX_NEWTON_STEP, MIN_NEWTON_TAU, NEWTON_TOL};
+use super::latent::{LatentMode, LatentPrior, MAX_NEWTON_ITERS, MAX_NEWTON_STEP, NEWTON_TOL};
 use crate::normal_cdf::log_ndtr;
 
 const MIN_BACKTRACK: f64 = 1.0 / 1024.0;
@@ -45,49 +45,45 @@ pub fn censored_term(y: f64, w: f64, f: f64, lo: f64, hi: f64) -> CensoredTerm {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Prior {
-    tau: f64,
-    reg: f64,
-    anchor: f64,
+fn prior_term(prior: &LatentPrior, f: f64) -> (f64, f64, f64) {
+    let d = f - prior.centre;
+    (
+        -0.5 * prior.precision * d * d,
+        -prior.precision * d,
+        prior.precision,
+    )
 }
 
-impl Prior {
-    fn new(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64) -> Self {
-        let all_on_bound = ys.iter().all(|&y| is_on_bound(y, lo, hi));
-        let reg = if all_on_bound { (MIN_NEWTON_TAU - tau).max(0.0) } else { 0.0 };
-        let w_sum: f64 = ws.iter().sum();
-        let anchor = if w_sum > 0.0 { ys.iter().zip(ws).map(|(y, w)| y * w).sum::<f64>() / w_sum } else { 0.0 };
-        Self { tau, reg, anchor }
-    }
-
-    fn term(&self, f: f64) -> (f64, f64, f64) {
-        let d = f - self.anchor;
-        (
-            -0.5 * (self.tau * f * f + self.reg * d * d),
-            -(self.tau * f + self.reg * d),
-            self.tau + self.reg,
-        )
-    }
+fn objective(
+    ys: &[f64],
+    ws: &[f64],
+    f: f64,
+    (lo, hi): (f64, f64),
+    prior: &LatentPrior,
+) -> (f64, f64, f64) {
+    ys.iter()
+        .zip(ws)
+        .fold(prior_term(prior, f), |(v, g, h), (&y, &w)| {
+            let t = censored_term(y, w, f, lo, hi);
+            (v + t.log_lik, g + t.grad, h + t.curvature)
+        })
 }
 
-fn objective(ys: &[f64], ws: &[f64], f: f64, (lo, hi): (f64, f64), prior: &Prior) -> (f64, f64, f64) {
-    ys.iter().zip(ws).fold(prior.term(f), |(v, g, h), (&y, &w)| {
-        let t = censored_term(y, w, f, lo, hi);
-        (v + t.log_lik, g + t.grad, h + t.curvature)
-    })
-}
-
-pub fn solve_censored(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64, f_init: f64) -> LatentMode {
-    let prior = Prior::new(ys, ws, lo, hi, tau);
-    let bounds = (lo, hi);
+pub fn solve_censored(
+    ys: &[f64],
+    ws: &[f64],
+    bounds: (f64, f64),
+    prior: LatentPrior,
+    f_init: f64,
+) -> LatentMode {
+    let prior = &prior;
     let mut f = f_init;
     let mut iters = MAX_NEWTON_ITERS;
     for it in 1..=MAX_NEWTON_ITERS {
-        let (v, g, h) = objective(ys, ws, f, bounds, &prior);
+        let (v, g, h) = objective(ys, ws, f, bounds, prior);
         let step = (g / h).clamp(-MAX_NEWTON_STEP, MAX_NEWTON_STEP);
         let mut t = 1.0;
-        while t > MIN_BACKTRACK && objective(ys, ws, f + t * step, bounds, &prior).0 < v {
+        while t > MIN_BACKTRACK && objective(ys, ws, f + t * step, bounds, prior).0 < v {
             t *= 0.5;
         }
         f += t * step;
@@ -96,8 +92,12 @@ pub fn solve_censored(ys: &[f64], ws: &[f64], lo: f64, hi: f64, tau: f64, f_init
             break;
         }
     }
-    let h = objective(ys, ws, f, bounds, &prior).2;
-    LatentMode { f, s: 1.0 / h.sqrt(), iters }
+    let h = objective(ys, ws, f, bounds, prior).2;
+    LatentMode {
+        f,
+        s: 1.0 / h.sqrt(),
+        iters,
+    }
 }
 
 pub fn latent_draws_to_natural(draws: &mut Array3<f64>, families: &[Likelihood]) {
@@ -149,15 +149,27 @@ mod tests {
         let (ys, ws, tau) = ([0.2, 0.5, 0.9], [3.0, 0.5, 2.0], 0.3);
         let w_sum: f64 = ws.iter().sum();
         let want = ys.iter().zip(&ws).map(|(y, w)| y * w).sum::<f64>() / (tau + w_sum);
-        let mode = solve_censored(&ys, &ws, 0.0, 1.0, tau, 0.0);
+        let mode = solve_censored(
+            &ys,
+            &ws,
+            (0.0, 1.0),
+            LatentPrior {
+                precision: tau,
+                centre: 0.0,
+            },
+            0.0,
+        );
         assert!((mode.f - want).abs() < 1e-12);
         assert!((mode.s - 1.0 / (tau + w_sum).sqrt()).abs() < 1e-12);
     }
 
     #[test]
     fn the_mode_maximizes_the_censored_objective() {
-        let mode = solve_censored(&YS, &WS, 0.0, 1.0, 0.1, 0.5);
-        let prior = Prior::new(&YS, &WS, 0.0, 1.0, 0.1);
+        let prior = LatentPrior {
+            precision: 0.1,
+            centre: 0.0,
+        };
+        let mode = solve_censored(&YS, &WS, (0.0, 1.0), prior, 0.5);
         let obj = |f: f64| objective(&YS, &WS, f, (0.0, 1.0), &prior).0;
         let best = (0..40_001).map(|i| -2.0 + 4.0 * f64::from(i) / 40_000.0).fold(0.5, |b, f| if obj(f) > obj(b) { f } else { b });
         assert!((mode.f - best).abs() < 2e-4, "{} vs {best}", mode.f);
@@ -167,25 +179,55 @@ mod tests {
 
     #[test]
     fn all_values_on_the_upper_bound_give_a_finite_mode_beyond_it() {
-        let mode = solve_censored(&[1.0; 20], &[2.0; 20], 0.0, 1.0, 0.0, 1.0);
+        let prior = LatentPrior {
+            precision: crate::params::MIN_PRIOR_PRECISION,
+            centre: 0.5,
+        };
+        let mode = solve_censored(&[1.0; 20], &[2.0; 20], (0.0, 1.0), prior, 1.0);
         assert!(mode.f.is_finite() && mode.s.is_finite() && mode.s > 0.0);
         let p_hi = censored_normal_logpdf(1.0, mode.f, (mode.s * mode.s + 0.5).sqrt(), 0.0, 1.0).exp();
         assert!(mode.f > 1.0 && p_hi > 0.8, "{mode:?} gives P(hi) = {p_hi}");
-        let lower = solve_censored(&[0.0; 3], &[2.0; 3], 0.0, f64::INFINITY, 0.0, 0.0);
+        let lower = solve_censored(&[0.0; 3], &[2.0; 3], (0.0, f64::INFINITY), prior, 0.0);
         assert!(lower.f < -1.0 && lower.s.is_finite(), "{lower:?}");
     }
 
     #[test]
     fn shifting_values_and_bounds_shifts_the_mode_by_the_same_amount() {
         let ws = [2.0, 1.0, 0.5, 3.0];
-        for ys in [[0.0; 4], [1.0; 4], [0.0, 1.0, 1.0, 0.0], [0.0, 0.3, 1.0, 0.0]] {
-            let base = solve_censored(&ys, &ws, 0.0, 1.0, 0.0, 0.5);
+        for ys in [
+            [0.0; 4],
+            [1.0; 4],
+            [0.0, 1.0, 1.0, 0.0],
+            [0.0, 0.3, 1.0, 0.0],
+        ] {
+            let prior = LatentPrior {
+                precision: crate::params::MIN_PRIOR_PRECISION,
+                centre: 0.5,
+            };
+            let base = solve_censored(&ys, &ws, (0.0, 1.0), prior, 0.5);
             for c in [-1000.0, -3.0, 10.0, 1000.0] {
                 let shifted: Vec<f64> = ys.iter().map(|y| y + c).collect();
-                let mode = solve_censored(&shifted, &ws, c, c + 1.0, 0.0, 0.5 + c);
-                assert!((mode.f - c - base.f).abs() < 1e-6, "ys={ys:?} c={c}: {} vs {}", mode.f - c, base.f);
-                assert!((mode.s / base.s - 1.0).abs() < 1e-6, "ys={ys:?} c={c}: se {} vs {}", mode.s, base.s);
-                assert!(mode.iters < MAX_NEWTON_ITERS, "ys={ys:?} c={c}: Newton did not converge");
+                let moved = LatentPrior {
+                    centre: prior.centre + c,
+                    ..prior
+                };
+                let mode = solve_censored(&shifted, &ws, (c, c + 1.0), moved, 0.5 + c);
+                assert!(
+                    (mode.f - c - base.f).abs() < 1e-6,
+                    "ys={ys:?} c={c}: {} vs {}",
+                    mode.f - c,
+                    base.f
+                );
+                assert!(
+                    (mode.s / base.s - 1.0).abs() < 1e-6,
+                    "ys={ys:?} c={c}: se {} vs {}",
+                    mode.s,
+                    base.s
+                );
+                assert!(
+                    mode.iters < MAX_NEWTON_ITERS,
+                    "ys={ys:?} c={c}: Newton did not converge"
+                );
             }
         }
     }

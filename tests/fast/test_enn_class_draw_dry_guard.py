@@ -94,7 +94,7 @@ def test_function_draw_golden_values_fixed_seed_arrays():
     )
 
     expected = np.array(
-        [[[-0.71338448, -0.40793862]]],
+        [[[-0.71126153, -0.40607758]]],
         dtype=np.float64,
     )
     np.testing.assert_allclose(draws, expected, rtol=1e-7, atol=1e-7)

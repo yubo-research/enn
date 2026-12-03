@@ -272,7 +272,7 @@ fn empty_count_model_returns_the_prior() {
     let post = model.posterior(&array![[0.3]].view(), &params, &PosteriorFlags::new()).unwrap();
     assert_eq!(post.latent_mean()[[0, 0]], 0.0);
     let s = post.latent_se(Uncertainty::Epistemic)[[0, 0]];
-    assert!((s - 1.0 / crate::likelihood::MIN_NEWTON_TAU.sqrt()).abs() < 1e-12);
+    assert!((s - 1.0 / crate::params::MIN_PRIOR_PRECISION.sqrt()).abs() < 1e-12);
     assert!((post.mean()[[0, 0]] - 0.5).abs() < 1e-12);
 }
 

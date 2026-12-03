@@ -3,6 +3,8 @@ use thiserror::Error;
 
 use crate::calibration::AffineCalibrator;
 
+pub const MIN_PRIOR_PRECISION: f64 = 0.01;
+
 #[derive(Error, Debug, Clone, PartialEq)]
 pub enum ParamsError {
     #[error("k_num_neighbors must be > 0, got {0}")]
@@ -65,6 +67,10 @@ impl ENNParams {
         }
         self.tau = tau;
         Ok(self)
+    }
+
+    pub fn prior_precision(&self) -> f64 {
+        self.tau.max(MIN_PRIOR_PRECISION)
     }
 
     pub fn with_calibrator(mut self, calibrator: Option<Arc<AffineCalibrator>>) -> Self {

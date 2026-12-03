@@ -3,13 +3,13 @@ use ndarray::{Array2, Array3, ArrayView2, Axis};
 use super::light::idx_nested_to_array2;
 use super::neighbor::get_neighbor_data;
 use super::{
-    compute_posterior_internals, compute_weighted_posterior, empty_posterior_internals,
+    compute_posterior_internals, compute_weighted_posterior, empty_posterior_internals, Prior,
     WeightedPosteriorData,
 };
+use crate::distribution::ENNDistribution;
 use crate::draw::DrawInternals;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
-use crate::distribution::ENNDistribution;
 use crate::params::{ENNParams, PosteriorFlags};
 
 pub(super) fn batch_posterior_latent(
@@ -89,15 +89,20 @@ pub(super) fn compute_batch_with_shared_neighbors(
 
         for (i, params) in paramss.iter().enumerate() {
             let data_with_params = WeightedPosteriorData { params, ..wp_data };
-            let internals = compute_weighted_posterior(model, data_with_params, None)?;
+            let internals = compute_weighted_posterior(
+                model,
+                data_with_params,
+                &Prior::of_model(model, params),
+            )?;
             assign_posterior_results(&internals, mu_all, se_epi_all, se_ale_all, i);
         }
         Ok(Some(idx))
     } else {
         let batch_size = x.nrows();
-        let idx = idx_nested_to_array2(&empty_posterior_internals(model, batch_size, 0.0).idx);
+        let idx = idx_nested_to_array2(&vec![vec![]; batch_size]);
         for (i, params) in paramss.iter().enumerate() {
-            let internals = empty_posterior_internals(model, batch_size, params.tau);
+            let internals =
+                empty_posterior_internals(model, batch_size, &Prior::of_model(model, params));
             assign_posterior_results(&internals, mu_all, se_epi_all, se_ale_all, i);
         }
         Ok(Some(idx))

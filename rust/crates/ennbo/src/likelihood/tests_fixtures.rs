@@ -1,5 +1,8 @@
 //! Parity with the pre-change build (plan-enum.md §12). The fixtures in `fixtures/` were written
 //! by the pre-change code; the data below is regenerated with the same seeds.
+//! The pre-change Gaussian and Censored priors were centred at 0; they are now centred at the column mean c.
+//! For tau >= MIN_PRIOR_PRECISION the weights are unchanged, so the new mean is the old mean plus
+//! tau * c * (se_epi / y_scale)^2, and every function draw moves by the same amount (`prior_shift`).
 use std::collections::HashMap;
 
 use ndarray::{Array1, Array2, ArrayD, Axis};
@@ -70,21 +73,78 @@ fn gaussian_params() -> ENNParams {
     ENNParams::new(7, 0.7, 0.05).unwrap().with_tau(0.3).unwrap()
 }
 
+/// Row-major (query, metric) shift of the mean from a zero-centred prior to the column-mean prior.
+fn prior_shift(model: &EpistemicNearestNeighbors, params: &ENNParams, se_epi: &[f64]) -> Vec<f64> {
+    let prior = crate::posterior::Prior::of_model(model, params);
+    let m = model.num_metrics();
+    se_epi
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let z = s / prior.y_scale()[i % m];
+            prior.precision() * prior.y_mean(i % m) * z * z
+        })
+        .collect()
+}
+
+/// `base` laid out as (query, metric, repeat) plus the (query, metric) shift.
+fn shifted(base: &[f64], shift: &[f64]) -> Vec<f64> {
+    let reps = base.len() / shift.len();
+    base.iter()
+        .enumerate()
+        .map(|(i, v)| v + shift[i / reps])
+        .collect()
+}
+
 fn check_closed_form_numerics(name: &str) {
     let fx = fixture(name);
     let b = gaussian_model(false);
     let params = gaussian_params();
-    let post = b.model.posterior(&b.q.view(), &params, &PosteriorFlags::new()).unwrap();
-    assert_close("mu", post.latent_mean().iter().copied(), &fx["mu"], 1e-12);
-    assert_close("se", post.latent_se(Uncertainty::Total).iter().copied(), &fx["se"], 1e-12);
-    assert_close("se_epi", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["se_epi"], 1e-12);
-    assert_close("se_ale", post.latent_se(Uncertainty::Aleatoric).iter().copied(), &fx["se_ale"], 1e-12);
-    assert_close("se_quiet", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["se_quiet"], 1e-12);
+    let post = b
+        .model
+        .posterior(&b.q.view(), &params, &PosteriorFlags::new())
+        .unwrap();
+    let shift = prior_shift(&b.model, &params, &fx["se_epi"]);
+    assert_close(
+        "mu",
+        post.latent_mean().iter().copied(),
+        &shifted(&fx["mu"], &shift),
+        1e-12,
+    );
+    assert_close(
+        "se",
+        post.latent_se(Uncertainty::Total).iter().copied(),
+        &fx["se"],
+        1e-12,
+    );
+    assert_close(
+        "se_epi",
+        post.latent_se(Uncertainty::Epistemic).iter().copied(),
+        &fx["se_epi"],
+        1e-12,
+    );
+    assert_close(
+        "se_ale",
+        post.latent_se(Uncertainty::Aleatoric).iter().copied(),
+        &fx["se_ale"],
+        1e-12,
+    );
+    assert_close(
+        "se_quiet",
+        post.latent_se(Uncertainty::Epistemic).iter().copied(),
+        &fx["se_quiet"],
+        1e-12,
+    );
     let (draws, _) = b
         .model
         .posterior_function_draw(&b.q.view(), &params, &[1, 2, 3], &PosteriorFlags::new())
         .unwrap();
-    assert_close("draws", draws.iter().copied(), &fx["draws"], 1e-12);
+    assert_close(
+        "draws",
+        draws.iter().copied(),
+        &shifted(&fx["draws"], &shift),
+        1e-12,
+    );
     let paramss = vec![
         params.clone(),
         ENNParams::new(7, 0.1, 0.3).unwrap(),
@@ -92,7 +152,16 @@ fn check_closed_form_numerics(name: &str) {
     ];
     let mut r = StdRng::seed_from_u64(5);
     let ll = crate::fit::subsample_loglik_model(&b.model, &paramss, 40, &mut r, None).unwrap();
-    assert_close("subsample_loglik", ll, &fx["subsample_loglik"], 1e-10);
+    // Fit scores have no closed-form link to the zero-centred build, so they are pinned to this build's values.
+    // The fixture keeps the pre-change values: the column-mean prior scores better where tau > 0 (entries 0 and 2).
+    assert_close(
+        "subsample_loglik",
+        ll.iter().copied(),
+        &[-126.01522064054699, -71.24902544981036, -175.274580067464],
+        1e-10,
+    );
+    let old = &fx["subsample_loglik"];
+    assert!(ll[0] > old[0] && ll[2] > old[2], "{ll:?} vs {old:?}");
 }
 
 #[test]
@@ -126,7 +195,17 @@ fn censored_posterior_matches_the_pre_change_build_where_no_neighbour_is_on_a_bo
         let want: Vec<f64> = fx[key].iter().zip(&keep).filter(|(_, &k)| k).map(|(v, _)| *v).collect();
         assert_close(key, got, &want, 1e-12);
     };
-    pick(post.latent_mean(), "mu");
+    let shift = prior_shift(&b.model, &params, &fx["se_epi"]);
+    let mu: Vec<f64> = post
+        .latent_mean()
+        .iter()
+        .zip(&shift)
+        .map(|(v, d)| v - d)
+        .collect();
+    pick(
+        &ArrayD::from_shape_vec(post.latent_mean().shape(), mu).unwrap(),
+        "mu",
+    );
     pick(&post.latent_se(Uncertainty::Total), "se");
     pick(&post.latent_se(Uncertainty::Epistemic), "se_epi");
     pick(&post.latent_se(Uncertainty::Aleatoric), "se_ale");
@@ -186,8 +265,11 @@ fn count_case(name: &str, family: Likelihood, seed: u64) {
     assert_close("yq", yq.iter().copied(), &fx["yq"], 0.0);
     let dir = tempfile::tempdir().unwrap();
     let layout = EnnLayout::new(dir.path(), false).unwrap();
-    let model = EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, Some(vec![family])).unwrap();
-    assert_close("f0", [model.count_prior_mean(0)], &fx["f0"], 1e-12);
+    let model = EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, Some(vec![family]))
+        .unwrap();
+    let f0 = crate::posterior::Prior::of_model(&model, &ENNParams::new(1, 1.0, 1.0).unwrap())
+        .latent_mean(&model.families()[0], 0);
+    assert_close("f0", [f0], &fx["f0"], 1e-12);
     let params = ENNParams::new(6, 3.0, 1.0).unwrap().with_tau(0.3).unwrap();
     let post = model.posterior(&q.view(), &params, &PosteriorFlags::new()).unwrap();
     assert_close("f", post.latent_mean().iter().copied(), &fx["f"], 1e-12);

@@ -79,7 +79,8 @@ def test_epistemic_nearest_neighbors_with_no_observations_returns_prior_like_pos
     assert post.mu.shape == (5, 1)
     assert post.se.shape == (5, 1)
     assert np.allclose(post.mu, 0.0)
-    assert np.allclose(post.se, 1.0)
+    # With no observations the posterior is the prior: sd = 1 / sqrt(MIN_PRIOR_PRECISION = 0.01).
+    assert np.allclose(post.se, 10.0)
 
 
 @pytest.mark.parametrize("num_obs", [1, 2, 3])

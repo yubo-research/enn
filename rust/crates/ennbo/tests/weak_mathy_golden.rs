@@ -5,8 +5,8 @@ use ennbo::{
     ParetoAcquisition, PosteriorFlags,
 };
 use ndarray::array;
-use rand::SeedableRng;
 use rand::rngs::ChaCha8Rng;
+use rand::SeedableRng;
 
 fn unit_square_model() -> EpistemicNearestNeighbors {
     let train_x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
@@ -67,5 +67,5 @@ fn weak_posterior_function_draw_seed_7_golden() {
     let (draws, _) = model
         .posterior_function_draw(&query.view(), &params, &seeds, &flags)
         .unwrap();
-    assert!((draws[[0, 0, 0]] - 0.223_806_179_572_216_43).abs() < 1e-12);
+    assert!((draws[[0, 0, 0]] - 0.225_715_053_935_792_33).abs() < 1e-12);
 }

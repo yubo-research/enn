@@ -4,17 +4,17 @@ use std::path::PathBuf;
 use crate::backend::EnnBackend;
 use crate::error::ENNError;
 use crate::layout::EnnLayout;
+use crate::likelihood::{check_rows, resolve_families, Likelihood};
 use crate::metric_auto::AutoMetric;
 use crate::store_identity::{claim_store_dir, StoreIdentity};
-use crate::likelihood::{check_rows, resolve_families, Likelihood};
 
 const STATS_CHUNK_ROWS: usize = 1 << 16;
 
 mod access;
 mod auto_api;
+mod families_api;
 mod metric;
 mod outputs_api;
-mod families_api;
 mod row_validation;
 pub use access::{EnnIndexAccess, EnnRowAccess};
 
@@ -289,13 +289,6 @@ impl EpistemicNearestNeighbors {
 
     pub fn y_scale_row(&self) -> Array2<f64> {
         self.y_scale.clone().insert_axis(ndarray::Axis(0))
-    }
-
-    pub(crate) fn y_column_mean(&self, metric: usize) -> f64 {
-        if self.num_obs == 0 {
-            return 0.0;
-        }
-        self.y_sum[metric] / self.num_obs as f64
     }
 
     pub(crate) fn num_obs(&self) -> usize {

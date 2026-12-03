@@ -1,6 +1,7 @@
 use ndarray::ArrayView2;
 
-use crate::likelihood::{count_weight, solve_latent, Likelihood, MIN_NEWTON_TAU};
+use super::Prior;
+use crate::likelihood::{count_weight, solve_latent, LatentPrior, Likelihood};
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
 use crate::stats::WeightedStats;
@@ -10,12 +11,20 @@ pub(super) fn apply_count_families(
     dist2s: &ArrayView2<f64>,
     y_neighbors: &ArrayView2<f64>,
     params: &ENNParams,
+    prior: &Prior,
     stats: &mut WeightedStats,
 ) {
     for (m, fam) in model.families().iter().enumerate() {
         if !fam.is_closed_form() {
-            let f0 = model.count_prior_mean(m);
-            fit_metric(fam, m, f0, dist2s, y_neighbors, params, stats);
+            fit_metric(
+                fam,
+                m,
+                prior.scaled(fam, m),
+                dist2s,
+                y_neighbors,
+                params,
+                stats,
+            );
         }
     }
 }
@@ -23,13 +32,12 @@ pub(super) fn apply_count_families(
 fn fit_metric(
     fam: &Likelihood,
     m: usize,
-    f0: f64,
+    prior: LatentPrior,
     dist2s: &ArrayView2<f64>,
     y_neighbors: &ArrayView2<f64>,
     params: &ENNParams,
     stats: &mut WeightedStats,
 ) {
-    let tau = params.tau.max(MIN_NEWTON_TAU);
     let k = dist2s.ncols();
     let mut w = vec![0.0; k];
     for i in 0..dist2s.nrows() {
@@ -43,7 +51,7 @@ fn fit_metric(
             w_sum += *wj;
             wy += *wj * y_neighbors[[i * k + j, m]];
         }
-        let mode = solve_latent(fam, w_sum, wy, tau, f0);
+        let mode = solve_latent(fam, w_sum, wy, prior);
         let var = fam.variance(mode.f);
         let inv_norm = mode.s * mode.s;
         let mut l2_sq = 0.0;

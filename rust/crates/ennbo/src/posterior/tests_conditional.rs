@@ -184,21 +184,25 @@ fn test_conditional_scale_single_row() {
 }
 
 #[test]
-fn test_compute_scale_for_conditional_branches() {
-    use ndarray::Array2;
-
-    let train = array![[1.0f64]];
-    let whatif_empty: Array2<f64> = Array2::zeros((0, 1));
-    let s0 = compute_scale_for_conditional(&train.view(), &whatif_empty.view());
-    assert_eq!(s0.len(), 1);
-    assert!((s0[0] - 1.0).abs() < 1e-12);
-
-    let train_c = array![[1.0, 2.0], [1.0, 3.0]];
-    let whatif_c = array![[1.0, 0.0]];
-    let s1 = compute_scale_for_conditional(&train_c.view(), &whatif_c.view());
-    assert_eq!(s1.len(), 2);
-    assert!((s1[0] - 1.0).abs() < 1e-9, "constant column uses scale=1");
-    assert!(s1[1] > 0.0);
+fn whatif_prior_equals_the_prior_of_the_augmented_model() {
+    let params = ENNParams::new(2, 1.0, 0.1).unwrap().with_tau(0.3).unwrap();
+    let x = array![[0.0], [1.0]];
+    let train = array![[1.0, 2.0], [1.0, 3.0]];
+    let whatif = array![[1.0, 0.0]];
+    let model = crate::test_helpers::test_model(x.clone(), train.clone(), None, false);
+    let both = ndarray::concatenate![ndarray::Axis(0), train, whatif];
+    let augmented = crate::test_helpers::test_model(array![[0.0], [1.0], [0.5]], both, None, false);
+    let cond = Prior::with_whatif(&model, &whatif.view(), &params);
+    assert_eq!(cond, Prior::of_model(&augmented, &params));
+    assert_eq!(cond.y_scale()[0], 1.0, "a constant column uses scale 1");
+    assert!((cond.y_mean(1) - 5.0 / 3.0).abs() < 1e-15);
+    let single = crate::test_helpers::test_model(array![[0.0]], array![[1.0, 4.0]], None, false);
+    let one_row = Prior::with_whatif(&single, &ndarray::Array2::zeros((0, 2)).view(), &params);
+    assert_eq!(
+        one_row.y_scale().to_vec(),
+        vec![1.0, 1.0],
+        "fewer than 2 rows use scale 1"
+    );
 }
 
 #[test]
@@ -356,7 +360,7 @@ fn test_compute_weighted_posterior_empty_idx() {
         yvar_neighbors_override: None,
     };
 
-    let result = compute_weighted_posterior(&model, data, None);
+    let result = compute_weighted_posterior(&model, data, &Prior::of_model(&model, &params));
     assert!(
         result.is_ok(),
         "compute_weighted_posterior with empty idx should not panic"

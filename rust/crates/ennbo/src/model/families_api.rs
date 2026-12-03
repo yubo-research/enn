@@ -57,13 +57,6 @@ impl EpistemicNearestNeighbors {
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
         self.rows().train_rows_at(indices)
     }
-
-    pub(crate) fn count_prior_mean(&self, metric: usize) -> f64 {
-        if self.num_obs == 0 {
-            return 0.0;
-        }
-        self.families[metric].link(self.y_column_mean(metric))
-    }
 }
 
 #[cfg(test)]
@@ -85,12 +78,27 @@ mod tests {
         .unwrap();
         assert_eq!(model.families(), fams.as_slice());
         assert_eq!(model.len(), 0);
-        assert_eq!(model.count_prior_mean(1), 0.0);
-        assert!(model.add(&array![[0.5]].view(), &array![[0.5, 2.5]].view(), None).is_err());
-        model.add(&array![[0.5], [0.7]].view(), &array![[0.5, 2.0], [1.0, 6.0]].view(), None).unwrap();
-        assert_eq!(model.y_scale()[1], 1.0, "count metrics are not standardized");
+        let prior = |m: &EpistemicNearestNeighbors| {
+            crate::posterior::Prior::of_model(m, &crate::ENNParams::new(1, 1.0, 1.0).unwrap())
+        };
+        assert_eq!(prior(&model).latent_mean(&fams[1], 1), 0.0);
+        assert!(model
+            .add(&array![[0.5]].view(), &array![[0.5, 2.5]].view(), None)
+            .is_err());
+        model
+            .add(
+                &array![[0.5], [0.7]].view(),
+                &array![[0.5, 2.0], [1.0, 6.0]].view(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            model.y_scale()[1],
+            1.0,
+            "count metrics are not standardized"
+        );
         assert!((model.y_scale()[0] - 0.25).abs() < 1e-12);
-        assert!((model.count_prior_mean(1) - 4f64.ln()).abs() < 1e-12);
+        assert!((prior(&model).latent_mean(&fams[1], 1) - 4f64.ln()).abs() < 1e-12);
     }
 
     #[test]

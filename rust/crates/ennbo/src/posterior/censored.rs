@@ -1,20 +1,28 @@
-use ndarray::{ArrayView1, ArrayView2};
+use ndarray::ArrayView2;
 
-use crate::likelihood::{censored_term, is_on_bound, solve_censored, Likelihood};
+use super::Prior;
+use crate::likelihood::{censored_term, is_on_bound, solve_censored, LatentPrior, Likelihood};
 use crate::stats::WeightedStats;
 
 pub(super) fn apply_censored_families(
     families: &[Likelihood],
     w: &ArrayView2<f64>,
     y_neighbors: &ArrayView2<f64>,
-    tau: f64,
-    y_scale: &ArrayView1<f64>,
+    prior: &Prior,
     stats: &mut WeightedStats,
 ) {
     for (m, fam) in families.iter().enumerate() {
         if let Likelihood::Censored { lo, hi } = *fam {
-            let s = y_scale[m];
-            fit_metric(m, (lo / s, hi / s), s, w, y_neighbors, tau, stats);
+            let s = prior.y_scale()[m];
+            fit_metric(
+                m,
+                (lo / s, hi / s),
+                s,
+                w,
+                y_neighbors,
+                prior.scaled(fam, m),
+                stats,
+            );
         }
     }
 }
@@ -25,7 +33,7 @@ fn fit_metric(
     s: f64,
     w: &ArrayView2<f64>,
     y_neighbors: &ArrayView2<f64>,
-    tau: f64,
+    prior: LatentPrior,
     stats: &mut WeightedStats,
 ) {
     let k = stats.n_neighbors();
@@ -38,7 +46,7 @@ fn fit_metric(
         if !ys.iter().any(|&y| is_on_bound(y, lo, hi)) {
             continue;
         }
-        let mode = solve_censored(&ys, &ws, lo, hi, tau, stats.mu[[i, m]] / s);
+        let mode = solve_censored(&ys, &ws, (lo, hi), prior, stats.mu[[i, m]] / s);
         let inv_h = mode.s * mode.s;
         let mut l2_sq = 0.0;
         for j in 0..k {

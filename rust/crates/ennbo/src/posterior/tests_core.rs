@@ -95,7 +95,11 @@ fn test_posterior_function_draw() {
 #[test]
 fn test_empty_posterior_internals() {
     let model = create_test_model();
-    let internals = empty_posterior_internals(&model, 5, 0.0);
+    let internals = empty_posterior_internals(
+        &model,
+        5,
+        &Prior::of_model(&model, &ENNParams::new(2, 1.0, 0.1).unwrap()),
+    );
 
     assert_eq!(internals.idx.len(), 5);
     assert!(internals.idx.iter().all(|v| v.is_empty()));
@@ -177,7 +181,7 @@ fn test_compute_weighted_stats_impl() {
         &y_neighbors.view(),
         None,
         &params,
-        &model.y_scale().view(),
+        &Prior::of_model(&model, &params),
     );
     assert!(result.is_ok());
 
@@ -189,7 +193,11 @@ fn test_compute_weighted_stats_impl() {
 #[test]
 fn test_draw_from_internals_k0() {
     let model = create_test_model();
-    let internals = empty_posterior_internals(&model, 3, 0.0);
+    let internals = empty_posterior_internals(
+        &model,
+        3,
+        &Prior::of_model(&model, &ENNParams::new(2, 1.0, 0.1).unwrap()),
+    );
     let seeds = vec![1i64, 2];
 
     let result = draw_from_internals(&model, &internals, &seeds);
@@ -215,7 +223,17 @@ fn test_draw_from_internals_with_neighbors() {
     let draws = result.unwrap();
     assert_eq!(draws.shape(), &[2, 1, 1]);
     let one = draw_from_internals(&model, &internals, &[7i64]).unwrap();
-    assert!((one[[0, 0, 0]] - 0.223_806_179_572_216_43).abs() < 1e-12);
+    assert!((one[[0, 0, 0]] - 0.225_715_053_935_792_33).abs() < 1e-12);
+    let noise = |p: &ENNParams| {
+        let int = compute_posterior_internals(&model, &query.view(), p, &flags).unwrap();
+        let d = draw_from_internals(&model, &int, &[7i64]).unwrap()[[0, 0, 0]];
+        (d - int.mu[[0, 0]]) / int.se_epi[[0, 0]]
+    };
+    let strong = params.clone().with_tau(3.0).unwrap();
+    assert!(
+        (noise(&params) - noise(&strong)).abs() < 1e-12,
+        "the prior moves the draw only through mu and se_epi"
+    );
 }
 
 #[test]
@@ -236,7 +254,7 @@ fn test_compute_weighted_posterior() {
         yvar_neighbors_override: None,
     };
 
-    let result = compute_weighted_posterior(&model, data, None);
+    let result = compute_weighted_posterior(&model, data, &Prior::of_model(&model, &params));
     assert!(result.is_ok());
 }
 
@@ -349,7 +367,7 @@ fn test_compute_weighted_stats_with_noise_decomposition() {
         &y_neighbors.view(),
         None,
         &params,
-        &model.y_scale().view(),
+        &Prior::of_model(&model, &params),
     )
     .unwrap();
 

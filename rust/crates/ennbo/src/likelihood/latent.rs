@@ -6,7 +6,12 @@ pub const NEWTON_TOL: f64 = 1e-6;
 pub const MAX_NEWTON_ITERS: usize = 50;
 pub const MAX_NEWTON_STEP: f64 = 2.0;
 pub const NUM_GAUSS_HERMITE: usize = 15;
-pub const MIN_NEWTON_TAU: f64 = 0.01;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatentPrior {
+    pub precision: f64,
+    pub centre: f64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatentMode {
@@ -20,7 +25,11 @@ pub fn count_weight(c_epi: f64, c_ale: f64, d2: f64) -> f64 {
     1.0 / (c_ale + c_epi * d2).max(crate::error::EPS_VAR)
 }
 
-pub fn solve_latent(family: &Likelihood, w_sum: f64, wy: f64, tau: f64, f0: f64) -> LatentMode {
+pub fn solve_latent(family: &Likelihood, w_sum: f64, wy: f64, prior: LatentPrior) -> LatentMode {
+    let LatentPrior {
+        precision: tau,
+        centre: f0,
+    } = prior;
     let m0 = family.mean(f0);
     let mut f = family.link((wy + tau * m0) / (w_sum + tau));
     let mut iters = MAX_NEWTON_ITERS;

@@ -25,7 +25,15 @@ fn newton_mode_zeroes_the_gradient_in_a_few_iterations() {
     ];
     for (fam, w_sum, wy) in cases {
         let (tau, f0) = (0.3, fam.link(1.0));
-        let mode = solve_latent(&fam, w_sum, wy, tau, f0);
+        let mode = solve_latent(
+            &fam,
+            w_sum,
+            wy,
+            LatentPrior {
+                precision: tau,
+                centre: f0,
+            },
+        );
         let grad = -tau * (mode.f - f0) + wy - w_sum * fam.mean(mode.f);
         assert!(grad.abs() < 1e-6, "{fam:?} wy={wy}: grad {grad}");
         assert!(mode.iters <= 10, "{fam:?} wy={wy}: {} iterations", mode.iters);
@@ -37,7 +45,15 @@ fn newton_mode_zeroes_the_gradient_in_a_few_iterations() {
 #[test]
 fn gaussian_member_reproduces_the_closed_form_enn_posterior() {
     let (w_sum, wy, tau) = (3.5, 2.1, 0.4);
-    let mode = solve_latent(&Likelihood::Gaussian, w_sum, wy, tau, 0.0);
+    let mode = solve_latent(
+        &Likelihood::Gaussian,
+        w_sum,
+        wy,
+        LatentPrior {
+            precision: tau,
+            centre: 0.0,
+        },
+    );
     assert!((mode.f - wy / (tau + w_sum)).abs() < 1e-12);
     assert!((mode.s - (1.0 / (tau + w_sum)).sqrt()).abs() < 1e-12);
     assert!(mode.iters <= 2);
@@ -46,11 +62,27 @@ fn gaussian_member_reproduces_the_closed_form_enn_posterior() {
 #[test]
 fn no_neighbors_returns_the_prior_and_strong_prior_pins_the_mode() {
     for fam in [Likelihood::bernoulli(), Likelihood::Poisson] {
-        let mode = solve_latent(&fam, 0.0, 0.0, 0.3, -1.2);
+        let mode = solve_latent(
+            &fam,
+            0.0,
+            0.0,
+            LatentPrior {
+                precision: 0.3,
+                centre: -1.2,
+            },
+        );
         assert!((mode.f + 1.2).abs() < 1e-9);
         assert!((mode.s - 1.0 / 0.3f64.sqrt()).abs() < 1e-12);
     }
-    let pinned = solve_latent(&Likelihood::Poisson, 10.0, 200.0, 1e8, 0.7);
+    let pinned = solve_latent(
+        &Likelihood::Poisson,
+        10.0,
+        200.0,
+        LatentPrior {
+            precision: 1e8,
+            centre: 0.7,
+        },
+    );
     assert!((pinned.f - 0.7).abs() < 1e-5);
 }
 

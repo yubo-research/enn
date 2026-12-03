@@ -7,12 +7,14 @@ mod dual_api;
 mod light;
 mod neighbor;
 pub mod neighbor_dist;
+mod prior;
 pub(crate) use neighbor::get_neighbor_data;
 pub(crate) use neighbor::index_search;
 
-use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2};
+use ndarray::{Array2, Array3, ArrayView1, ArrayView2};
 
 use self::neighbor::get_conditional_neighbor_data;
+pub(crate) use self::prior::Prior;
 use crate::draw::DrawInternals;
 use crate::error::{ENNError, EPS_VAR};
 use crate::model::EpistemicNearestNeighbors;
@@ -44,14 +46,12 @@ pub struct WeightedPosteriorData<'a> {
     pub yvar_neighbors_override: Option<&'a Array2<f64>>,
 }
 
-pub fn compute_weighted_posterior(
+pub(crate) fn compute_weighted_posterior(
     model: &EpistemicNearestNeighbors,
     data: WeightedPosteriorData<'_>,
-    y_scale_override: Option<&ArrayView1<'_, f64>>,
+    prior: &Prior,
 ) -> Result<DrawInternals, ENNError> {
-    let y_scale: Array1<f64> = y_scale_override
-        .map(|v| v.to_owned())
-        .unwrap_or_else(|| model.y_scale().clone());
+    let y_scale = prior.y_scale();
 
     let yvar_neighbors: Option<Array2<f64>> = if let Some(ov) = data.yvar_neighbors_override {
         Some(ov.clone())
@@ -85,16 +85,28 @@ pub fn compute_weighted_posterior(
     };
 
     let yvar_view = yvar_neighbors.as_ref().map(|v| v.view());
-    let w = neighbor_weights(data.dist2s, yvar_view, data.params, &y_scale.view());
-    let mut stats =
-        stats_from_weights(&w, data.dist2s, data.y_neighbors, yvar_view, data.params, &y_scale.view());
-    counts::apply_count_families(model, data.dist2s, data.y_neighbors, data.params, &mut stats);
+    let w = neighbor_weights(data.dist2s, yvar_view, data.params, &y_scale);
+    let mut stats = stats_from_weights(
+        &w,
+        data.dist2s,
+        data.y_neighbors,
+        yvar_view,
+        data.params,
+        prior,
+    );
+    counts::apply_count_families(
+        model,
+        data.dist2s,
+        data.y_neighbors,
+        data.params,
+        prior,
+        &mut stats,
+    );
     censored::apply_censored_families(
         model.families(),
         &w.view(),
         data.y_neighbors,
-        data.params.tau,
-        &y_scale.view(),
+        prior,
         &mut stats,
     );
 
@@ -118,8 +130,7 @@ fn stats_from_neighbor_weights(
     k: usize,
     num_metrics: usize,
     params: &ENNParams,
-    y_scale: &ArrayView1<f64>,
-    y_scale_sq: &[f64],
+    prior: &Prior,
 ) -> (
     Array3<f64>,
     Array2<f64>,
@@ -129,7 +140,9 @@ fn stats_from_neighbor_weights(
     Array2<f64>,
 ) {
     let aleatoric_scale = params.aleatoric_variance_scale;
-    let tau = params.tau;
+    let tau = prior.precision();
+    let y_scale = prior.y_scale();
+    let y_scale_sq: Vec<f64> = y_scale.iter().map(|&v| v * v).collect();
     let yvar_ref = yvar_neighbors.as_ref();
     let mut w_normalized = Array3::zeros((n_query, k, num_metrics));
     let mut l2 = Array2::zeros((n_query, num_metrics));
@@ -141,7 +154,7 @@ fn stats_from_neighbor_weights(
     for i in 0..n_query {
         for m in 0..num_metrics {
             let base_idx = i * k;
-            let norm = tau + (0..k).map(|j| w[[base_idx + j, m]]).sum::<f64>();
+            let norm = (0..k).fold(tau, |acc, j| acc + w[[base_idx + j, m]]);
             let inv_norm = 1.0 / norm;
 
             let mut l2_sq = 0.0;
@@ -155,7 +168,7 @@ fn stats_from_neighbor_weights(
             }
 
             l2[[i, m]] = l2_sq.sqrt();
-            mu[[i, m]] = mu_val;
+            mu[[i, m]] = mu_val + tau * inv_norm * prior.y_mean(m);
 
             let epistemic_var = inv_norm;
 
@@ -181,15 +194,23 @@ fn stats_from_neighbor_weights(
     (w_normalized, l2, mu, se, se_epi, se_ale)
 }
 
-pub fn compute_weighted_stats_impl(
+#[cfg(test)]
+pub(crate) fn compute_weighted_stats_impl(
     dist2s: &ArrayView2<f64>,
     y_neighbors: &ArrayView2<f64>,
     yvar_neighbors: Option<ArrayView2<f64>>,
     params: &ENNParams,
-    y_scale: &ArrayView1<f64>,
+    prior: &Prior,
 ) -> Result<WeightedStats, ENNError> {
-    let w = neighbor_weights(dist2s, yvar_neighbors, params, y_scale);
-    Ok(stats_from_weights(&w, dist2s, y_neighbors, yvar_neighbors, params, y_scale))
+    let w = neighbor_weights(dist2s, yvar_neighbors, params, &prior.y_scale());
+    Ok(stats_from_weights(
+        &w,
+        dist2s,
+        y_neighbors,
+        yvar_neighbors,
+        params,
+        prior,
+    ))
 }
 
 pub(crate) fn neighbor_weights(
@@ -219,10 +240,9 @@ fn stats_from_weights(
     y_neighbors: &ArrayView2<f64>,
     yvar_neighbors: Option<ArrayView2<f64>>,
     params: &ENNParams,
-    y_scale: &ArrayView1<f64>,
+    prior: &Prior,
 ) -> WeightedStats {
-    let (n_query, k, num_metrics) = (dist2s.nrows(), dist2s.ncols(), y_scale.len());
-    let y_scale_sq: Vec<f64> = y_scale.iter().map(|&v| v * v).collect();
+    let (n_query, k, num_metrics) = (dist2s.nrows(), dist2s.ncols(), prior.y_scale().len());
     let (w_normalized, l2, mu, se, se_epi, se_ale) = stats_from_neighbor_weights(
         w,
         y_neighbors,
@@ -231,8 +251,7 @@ fn stats_from_weights(
         k,
         num_metrics,
         params,
-        y_scale,
-        &y_scale_sq,
+        prior,
     );
     WeightedStats::new(w_normalized, l2, mu, se, se_epi, se_ale)
 }
@@ -252,8 +271,9 @@ pub fn compute_posterior_internals(
 
     crate::util::check_finite_query(x)?;
 
+    let prior = Prior::of_model(model, params);
     if model.num_obs() == 0 {
-        return Ok(empty_posterior_internals(model, x.nrows(), params.tau));
+        return Ok(empty_posterior_internals(model, x.nrows(), &prior));
     }
 
     let neighbor_data = get_neighbor_data(model, x, params, flags.exclude_nearest)?;
@@ -266,38 +286,10 @@ pub fn compute_posterior_internals(
             params,
             yvar_neighbors_override: None,
         };
-        compute_weighted_posterior(model, wp_data, None)
+        compute_weighted_posterior(model, wp_data, &prior)
     } else {
-        Ok(empty_posterior_internals(model, x.nrows(), params.tau))
+        Ok(empty_posterior_internals(model, x.nrows(), &prior))
     }
-}
-
-fn compute_scale_for_conditional(
-    train_y: &ArrayView2<f64>,
-    y_whatif: &ArrayView2<f64>,
-) -> Array1<f64> {
-    let n1 = train_y.nrows();
-    let n2 = y_whatif.nrows();
-    let m = train_y.ncols();
-    let mut stacked = Array2::zeros((n1 + n2, m));
-    stacked.slice_mut(ndarray::s![..n1, ..]).assign(train_y);
-    stacked.slice_mut(ndarray::s![n1.., ..]).assign(y_whatif);
-
-    if stacked.nrows() < 2 {
-        return Array1::ones(stacked.ncols());
-    }
-    let mut scale = Array1::zeros(stacked.ncols());
-    for j in 0..stacked.ncols() {
-        let col = stacked.column(j);
-        let var = col.var(0.0);
-        let std = var.sqrt();
-        scale[j] = if std.is_finite() && std > 0.0 {
-            std
-        } else {
-            1.0
-        };
-    }
-    scale
 }
 
 pub fn compute_conditional_posterior_internals(
@@ -348,13 +340,8 @@ pub fn compute_conditional_posterior_internals(
     let batch_size = x.nrows();
     let neighbor_data = get_conditional_neighbor_data(model, x, x_whatif, y_whatif, params, flags)?;
 
+    let prior = Prior::with_whatif(model, y_whatif, params);
     if let Some(data) = neighbor_data {
-        let all_y_indices: Vec<usize> = (0..model.num_obs()).collect();
-        let (_, train_y_all, _) = model.rows().train_rows_at(&all_y_indices)?;
-        let y_scale_cond = crate::model::family_scale(
-            model.families(),
-            compute_scale_for_conditional(&train_y_all.view(), y_whatif),
-        );
         let wp_data = WeightedPosteriorData {
             dist2s: &data.dist2s.view(),
             idx: &data.idx,
@@ -362,36 +349,25 @@ pub fn compute_conditional_posterior_internals(
             params,
             yvar_neighbors_override: None,
         };
-        compute_weighted_posterior(model, wp_data, Some(&y_scale_cond.view()))
+        compute_weighted_posterior(model, wp_data, &prior)
     } else {
-        Ok(empty_posterior_internals(model, batch_size, params.tau))
+        Ok(empty_posterior_internals(model, batch_size, &prior))
     }
 }
 
-pub fn empty_posterior_internals(
+pub(crate) fn empty_posterior_internals(
     model: &EpistemicNearestNeighbors,
     batch_size: usize,
-    tau: f64,
+    prior: &Prior,
 ) -> DrawInternals {
     let metrics = model.num_metrics();
-    let y_scale = model.y_scale();
     let mut mu = Array2::zeros((batch_size, metrics));
-    let mut se = Array2::ones((batch_size, metrics));
-    let mut l2 = Array2::zeros((batch_size, metrics));
+    let mut se = Array2::zeros((batch_size, metrics));
     for (m, fam) in model.families().iter().enumerate() {
-        let (f0, s) = if fam.is_closed_form() {
-            if tau == 0.0 {
-                l2.column_mut(m).fill(1.0);
-                continue;
-            }
-            (0.0, se_from_variance_components(1.0 / tau, 0.0, y_scale[m]).0)
-        } else {
-            let tau = tau.max(crate::likelihood::MIN_NEWTON_TAU);
-            (model.count_prior_mean(m), 1.0 / tau.sqrt())
-        };
-        mu.column_mut(m).fill(f0);
-        se.column_mut(m).fill(s);
+        mu.column_mut(m).fill(prior.latent_mean(fam, m));
+        se.column_mut(m).fill(prior.latent_se(m));
     }
+    let l2 = Array2::zeros((batch_size, metrics));
     DrawInternals::new(
         vec![vec![]; batch_size],
         Array3::zeros((batch_size, 0, metrics)),
@@ -418,3 +394,7 @@ mod tests_families;
 #[cfg(test)]
 #[path = "posterior/tests_tau.rs"]
 mod tests_tau;
+
+#[cfg(test)]
+#[path = "posterior/tests_prior.rs"]
+mod tests_prior;
