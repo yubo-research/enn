@@ -101,7 +101,7 @@ impl ENNFitter {
                 &best,
                 num_fit_samples,
                 rng,
-                crate::likelihood::Uncertainty::Epistemic,
+                crate::likelihood::Uncertainty::Total,
             )?))
         } else {
             None
@@ -244,6 +244,32 @@ mod tests {
             )
             .unwrap();
         assert_eq!(p.aleatoric_variance_scale, 0.0);
+    }
+
+    #[test]
+    fn affine_scale_matches_loo_residuals_against_total_se() {
+        // Aleatoric-dominated params: c must make the calibrated *total* se match the
+        // leave-one-out residuals, because c rescales both epistemic and aleatoric se.
+        let train_x = array![[0.0], [0.1], [0.2], [0.3], [0.4], [0.5], [0.6], [0.7]];
+        let train_y = array![[0.3], [-0.2], [0.5], [0.1], [0.9], [0.2], [1.1], [0.6]];
+        let model = crate::test_helpers::test_model(train_x.clone(), train_y.clone(), None, false);
+        let n = model.len();
+        let best = ENNParams::new(2, 0.01, 3.0).unwrap();
+        let p = ENNFitter::new(2)
+            .commit_ask(&model, best, n, &mut StdRng::seed_from_u64(0), true)
+            .unwrap();
+        let flags = crate::params::PosteriorFlags::new().with_exclude_nearest(true);
+        let post = model.posterior(&train_x.view(), &p, &flags).unwrap();
+        let rms = |v: Vec<f64>| (v.iter().map(|e| e * e).sum::<f64>() / v.len() as f64).sqrt();
+        let resid: Vec<f64> = post
+            .latent_mean()
+            .iter()
+            .zip(train_y.iter())
+            .map(|(m, y)| y - m)
+            .collect();
+        let se_total = post.latent_se(crate::likelihood::Uncertainty::Total);
+        let (r, s) = (rms(resid), rms(se_total.iter().copied().collect()));
+        assert!((r - s).abs() < 1e-9 * r.max(1.0), "rms resid {r} != rms total se {s}");
     }
 
     #[test]

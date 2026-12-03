@@ -82,7 +82,7 @@ def fit_affine_calibrator(
     params: Any,
     num_samples: int,
     seed: int,
-    kind: str = "epistemic",
+    kind: str = "total",
 ) -> AffineCalibrator:
     from enn._rust import fit_model_affine
 

@@ -62,7 +62,7 @@ impl PyENNStatefulFitter {
 }
 
 #[pyfunction]
-#[pyo3(signature = (model, k, epistemic, aleatoric, num_fit_samples, seed, kind="epistemic", tau=0.0))]
+#[pyo3(signature = (model, k, epistemic, aleatoric, num_fit_samples, seed, kind="total", tau=0.0))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fit_model_affine<'py>(
     py: Python<'py>,
