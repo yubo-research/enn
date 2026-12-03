@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.optimize import least_squares, nnls
 
 TERMS: tuple[str, ...] = ("lnN", "N", "N2")
 N_UNIT = 1000.0
@@ -32,7 +33,58 @@ def _column(term: str, n: np.ndarray) -> np.ndarray:
         return n / N_UNIT
     if term == "N2":
         return (n / N_UNIT) ** 2
-    raise ValueError(f"unknown term {term!r}; expected one of {TERMS}")
+    if term == "NlnN":
+        return n * np.log(n) / N_UNIT
+    raise ValueError(f"unknown term {term!r}; expected one of {(*TERMS, 'NlnN')}")
+
+
+@dataclass(frozen=True)
+class ShapeFit:
+    terms: tuple[str, ...]
+    coefs: tuple[float, ...]
+    ns: tuple[float, ...]
+    log_resid: tuple[float, ...]
+    rms_log: float
+
+
+def _log_fit(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    floor = 1e-12 * float(y.min())
+    beta0, _ = nnls(x / y[:, None], np.ones_like(y))
+    if float((x @ beta0).min()) <= floor:
+        beta0[0] += 1e-3 * float(y.min())
+
+    def resid(beta: np.ndarray) -> np.ndarray:
+        return np.log(np.maximum(x @ beta, floor)) - np.log(y)
+
+    return least_squares(
+        resid,
+        beta0,
+        bounds=(0.0, np.inf),
+        x_scale="jac",
+        ftol=1e-14,
+        xtol=1e-14,
+        gtol=1e-14,
+    ).x
+
+
+def shape_fit(ns: list[float], ys: list[float], terms: tuple[str, ...]) -> ShapeFit:
+    keep = [(n, y) for n, y in zip(ns, ys) if math.isfinite(y) and y > 0 and n > 0]
+    n = np.array([p[0] for p in keep], dtype=float)
+    y = np.array([p[1] for p in keep], dtype=float)
+    x = np.column_stack([np.ones_like(n), *(_column(t, n) for t in terms)])
+    if len(y) <= x.shape[1]:
+        nan = (math.nan,) * x.shape[1]
+        ns_kept = tuple(float(v) for v in n)
+        return ShapeFit(terms, nan, ns_kept, (math.nan,) * len(y), math.nan)
+    beta = _log_fit(x, y)
+    log_resid = np.log(y) - np.log(np.maximum(x @ beta, 1e-300))
+    return ShapeFit(
+        terms,
+        tuple(float(b) for b in beta),
+        tuple(float(v) for v in n),
+        tuple(float(r) for r in log_resid),
+        float(np.sqrt(np.mean(log_resid**2))),
+    )
 
 
 def _beta_cf(a: float, b: float, x: float) -> float:

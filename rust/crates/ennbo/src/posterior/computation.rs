@@ -70,9 +70,8 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         let internals =
             compute_conditional_posterior_internals(self, x, x_whatif, &y_z.view(), params, flags)?;
         let draws = draw_from_internals(self, &internals, function_seeds)?;
-        let draws = self.calibrate_published_draws(draws, params, |bare| {
-            self.conditional_posterior(x_whatif, y_whatif, x, bare, flags)
-        })?;
+        let draws = self
+            .calibrate_published_draws(draws, params, |_| self.normal_from_internals(&internals))?;
         Ok((draws, internals.idx))
     }
 }

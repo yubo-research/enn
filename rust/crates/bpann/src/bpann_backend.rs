@@ -9,10 +9,13 @@ use crate::error::BpannError;
 use crate::index::tree::Tree;
 use crate::index::IncrementalIndex;
 use crate::large_n_search::{search_store_and_pending, SearchPendingArgs};
+use crate::lsm::query::trim_trailing_invalid_neighbor_cols;
+use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
-use crate::observation::{self as obs, TrainRowsAt, INDEX_BACKEND, MAX_NUM_DIM, MAX_RECORD_STRIDE};
+use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
 mod flush_thresholds;
+mod open;
 
 pub fn search_indexed_and_pending(
     backend: &BpannBackend,
@@ -38,6 +41,7 @@ pub struct BpannBackend {
     pub(crate) scale_x: bool,
     pub(crate) x_scale: Array1<f64>,
     pub(crate) index: IncrementalIndex,
+    pub(crate) lsm: Option<LsmKdIndex>,
     pending_flush_threshold: usize,
     pending_hard_flush_threshold: usize,
     defer_append_indexing: bool,
@@ -50,112 +54,6 @@ pub struct BpannBackend {
 }
 
 impl BpannBackend {
-    pub fn new(
-        work_dir: PathBuf,
-        train_x: Array2<f64>,
-        train_y: Array2<f64>,
-        train_yvar: Option<Array2<f64>>,
-        scale_x: bool,
-        x_scale: Array1<f64>,
-    ) -> Result<Self, BpannError> {
-        obs::bpann_validate_dim_limits(train_x.ncols())?;
-        fs::create_dir_all(&work_dir).map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
-        let store_lock = crate::store_file::bpann_lock_store(&work_dir)?;
-        obs::bpann_validate_index_backend(&work_dir, INDEX_BACKEND)?;
-        let num_obs_counter = obs::NumObsCounter::open(&work_dir)?;
-
-        let num_dim = train_x.ncols();
-        let num_metrics = train_y.ncols();
-        let known_nrows = obs::bpann_load_num_obs(&work_dir);
-        let mut train_x_store = MmapColumnStore::mmap_open_or_create(
-            work_dir.join("train_x.bin"),
-            num_dim,
-            known_nrows,
-        )?;
-        let mut train_y_store = MmapColumnStore::mmap_open_or_create(
-            work_dir.join("train_y.bin"),
-            num_metrics,
-            known_nrows,
-        )?;
-        if train_x_store.nrows > 0 && train_x.nrows() > 0 {
-            return Err(BpannError::InvalidParameter(format!(
-                "work_dir already has {} persisted rows; refusing to ignore nonempty train_x/train_y (nrows={}). Reopen with empty arrays to resume, or use a fresh work_dir",
-                train_x_store.nrows,
-                train_x.nrows()
-            )));
-        }
-        if train_x_store.nrows == 0 && train_x.nrows() > 0 {
-            train_x_store.mmap_append(&train_x.view())?;
-            train_y_store.mmap_append(&train_y.view())?;
-        }
-        if train_x_store.nrows == 0 {
-            train_x_store.ensure_capacity(crate::mmap_store::MMAP_GROW_ROWS)?;
-            train_y_store.ensure_capacity(crate::mmap_store::MMAP_GROW_ROWS)?;
-            train_x_store.pretouch();
-            train_y_store.pretouch();
-        }
-        let train_yvar_store =
-            obs::bpann_open_or_append_yvar(&work_dir, num_metrics, train_yvar.as_ref())?;
-
-        let n = train_x_store.nrows;
-        let index_dir = work_dir.join("index");
-        let indexed_rows = obs::bpann_load_indexed_rows(&work_dir).unwrap_or(0).min(n);
-        let mut index = IncrementalIndex::new(index_dir.clone());
-        if index_dir.join("header.json").exists() && indexed_rows > 0 {
-            let adopted = index.adopt_persisted()?;
-            if !adopted || index.indexed_rows > indexed_rows {
-                index.reset();
-            }
-        }
-        let mut backend = Self {
-            work_dir,
-            train_x: train_x_store,
-            train_y: train_y_store,
-            train_yvar: train_yvar_store,
-            num_dim,
-            num_metrics,
-            scale_x,
-            x_scale,
-            index,
-            pending_flush_threshold: DEFAULT_PENDING_FLUSH_THRESHOLD,
-            pending_hard_flush_threshold: DEFAULT_PENDING_HARD_FLUSH_THRESHOLD,
-            defer_append_indexing: true,
-            pending_unindexed: AtomicUsize::new(n.saturating_sub(indexed_rows)),
-            rows_since_release: 0,
-            indexed_rows_written: indexed_rows,
-            index_dirty: Mutex::new(indexed_rows < n),
-            num_obs_counter,
-            store_lock,
-        };
-        backend.insert_unindexed_rows()?;
-        let indexed_rows = backend.index.indexed_rows;
-        obs::bpann_write_metadata(
-            &backend.work_dir,
-            n,
-            num_dim,
-            num_metrics,
-            scale_x,
-            indexed_rows,
-        )?;
-        backend.num_obs_counter.set(n);
-        Ok(backend)
-    }
-
-    pub fn new_empty(
-        work_dir: PathBuf,
-        num_dim: usize,
-        num_metrics: usize,
-    ) -> Result<Self, BpannError> {
-        Self::new(
-            work_dir,
-            Array2::zeros((0, num_dim)),
-            Array2::zeros((0, num_metrics)),
-            None,
-            false,
-            Array1::ones(num_dim),
-        )
-    }
-
     pub fn with_defer_append_indexing(mut self, defer: bool) -> Self {
         self.defer_append_indexing = defer;
         self
@@ -192,21 +90,33 @@ impl BpannBackend {
         x_scale: &Array1<f64>,
     ) -> Result<(), BpannError> {
         if self.scale_x != scale_x || self.x_scale != *x_scale {
-            self.scale_x = scale_x;
-            self.x_scale = x_scale.to_owned();
-            self.reset_index();
+            (self.scale_x, self.x_scale) = (scale_x, x_scale.to_owned());
+            if self.lsm.is_none() {
+                self.reset_index();
+            }
         }
         self.ensure_index_sync()
     }
 
+    pub fn is_lsm(&self) -> bool {
+        self.lsm.is_some()
+    }
+
     fn reset_index(&mut self) {
-        self.index.reset();
+        if let Some(lsm) = self.lsm.as_mut() {
+            lsm.reset();
+        } else {
+            self.index.reset();
+        }
         self.pending_unindexed.store(self.len(), Ordering::Relaxed);
         *self.index_dirty.lock().expect("index_dirty") = true;
     }
 
     pub fn indexed_rows(&self) -> usize {
-        self.index.indexed_rows
+        match &self.lsm {
+            Some(lsm) => lsm.indexed_rows(),
+            None => self.index.indexed_rows,
+        }
     }
 
     pub fn append_row(
@@ -255,14 +165,25 @@ impl BpannBackend {
     }
 
     fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
-        let x_rows_inserted = self.len().saturating_sub(self.index.indexed_rows);
-        self.index.ensure_sync_for_backend(
-            &self.train_x,
-            self.num_dim,
-            self.scale_x,
-            self.x_scale.as_slice().unwrap(),
-            self.len(),
-        )?;
+        let end = self.len();
+        let x_rows_inserted = end.saturating_sub(self.indexed_rows());
+        if let Some(lsm) = self.lsm.as_mut() {
+            lsm.sync_from_stores(
+                &self.train_x,
+                &self.train_y,
+                self.scale_x,
+                self.x_scale.as_slice().unwrap(),
+                end,
+            )?;
+        } else {
+            self.index.ensure_sync_for_backend(
+                &self.train_x,
+                self.num_dim,
+                self.scale_x,
+                self.x_scale.as_slice().unwrap(),
+                end,
+            )?;
+        }
         self.pending_unindexed.store(0, Ordering::Relaxed);
         self.rows_since_release += x_rows_inserted;
         if self.rows_since_release >= self.pending_hard_flush_threshold {
@@ -272,15 +193,14 @@ impl BpannBackend {
     }
 
     pub fn ensure_index_sync(&mut self) -> Result<(), BpannError> {
-        if self.index.indexed_rows < self.len() {
+        if self.indexed_rows() < self.len() {
             self.insert_unindexed_rows()?;
         }
         self.pending_unindexed.store(0, Ordering::Relaxed);
-        if self.index.indexed_rows.abs_diff(self.indexed_rows_written)
-            >= self.pending_hard_flush_threshold
-        {
-            obs::write_indexed_rows(&self.work_dir, self.index.indexed_rows)?;
-            self.indexed_rows_written = self.index.indexed_rows;
+        let idx_rows = self.indexed_rows();
+        if idx_rows.abs_diff(self.indexed_rows_written) >= self.pending_hard_flush_threshold {
+            obs::write_indexed_rows(&self.work_dir, idx_rows)?;
+            self.indexed_rows_written = idx_rows;
         }
         Ok(())
     }
@@ -300,6 +220,28 @@ impl BpannBackend {
             return Ok(());
         }
         let index_dirty = *self.index_dirty.lock().expect("index_dirty");
+        if self.lsm.is_some() {
+            if !index_dirty && self.indexed_rows() == self.train_x.nrows {
+                self.pending_unindexed.store(0, Ordering::Relaxed);
+                return Ok(());
+            }
+            self.insert_unindexed_rows()?;
+            if let Some(lsm) = self.lsm.as_mut() {
+                lsm.persist(self.scale_x, self.x_scale.as_slice().unwrap())?;
+            }
+            obs::bpann_write_metadata(
+                &self.work_dir,
+                self.train_x.nrows,
+                self.num_dim,
+                self.num_metrics,
+                self.scale_x,
+                self.indexed_rows(),
+            )?;
+            self.indexed_rows_written = self.indexed_rows();
+            self.pending_unindexed.store(0, Ordering::Relaxed);
+            *self.index_dirty.lock().expect("index_dirty") = false;
+            return Ok(());
+        }
         if !self
             .index
             .needs_disk_rewrite(index_dirty, self.train_x.nrows)
@@ -332,12 +274,37 @@ impl BpannBackend {
         )
     }
 
+    pub fn search_with_y(
+        &self,
+        queries: &ArrayView2<f64>,
+        search_k: usize,
+        exclude_nearest: bool,
+    ) -> Result<crate::lsm::query::SearchWithYResult, BpannError> {
+        if let Some(lsm) = self.lsm.as_ref() {
+            return lsm.search_trimmed(
+                &self.train_x,
+                &self.train_y,
+                queries,
+                search_k,
+                exclude_nearest,
+                self.scale_x,
+                self.x_scale.as_slice().unwrap(),
+            );
+        }
+        let (d, i) = self.search(queries, search_k, exclude_nearest)?;
+        Ok((d, i, None))
+    }
+
     pub fn search(
         &self,
         queries: &ArrayView2<f64>,
         search_k: usize,
         exclude_nearest: bool,
     ) -> Result<(Array2<f64>, Array2<i64>), BpannError> {
+        if self.lsm.is_some() {
+            let (d, i, _) = self.search_with_y(queries, search_k, exclude_nearest)?;
+            return Ok((d, i));
+        }
         let total = self.len();
         let n_query = queries.nrows();
         if total == 0 {
@@ -406,55 +373,18 @@ impl BpannBackend {
     }
 
     pub fn index_memory_bytes(&self) -> usize {
-        self.index.index_memory_bytes()
+        match &self.lsm {
+            Some(lsm) => lsm.memory_bytes(),
+            None => self.index.index_memory_bytes(),
+        }
     }
 
-    pub fn reopen(work_dir: PathBuf) -> Result<Self, BpannError> {
-        let meta_path = work_dir.join("metadata.json");
-        let text = fs::read_to_string(&meta_path)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
-        let num_dim = crate::observation::parse_json_usize_field(&text, "num_dim")
-            .ok_or_else(|| BpannError::InvalidParameter("missing num_dim".to_string()))?;
-        let num_metrics = crate::observation::parse_json_usize_field(&text, "num_metrics")
-            .ok_or_else(|| BpannError::InvalidParameter("missing num_metrics".to_string()))?;
-        let scale_x = text.contains("\"scale_x\":true");
-        Self::new(
-            work_dir,
-            Array2::zeros((0, num_dim)),
-            Array2::zeros((0, num_metrics)),
-            None,
-            scale_x,
-            Array1::ones(num_dim),
-        )
-    }
-}
-
-fn trim_trailing_invalid_neighbor_cols(
-    dist2s: Array2<f64>,
-    indices: Array2<i64>,
-) -> (Array2<f64>, Array2<i64>) {
-    let n_query = indices.nrows();
-    let mut width = indices.ncols();
-    while width > 0 && (0..n_query).all(|r| indices[[r, width - 1]] < 0) {
-        width -= 1;
-    }
-    if width == indices.ncols() {
-        (dist2s, indices)
-    } else if width == 0 {
-        (Array2::zeros((n_query, 0)), Array2::zeros((n_query, 0)))
-    } else {
-        (
-            dist2s
-                .slice_axis(ndarray::Axis(1), ndarray::Slice::from(..width))
-                .to_owned(),
-            indices
-                .slice_axis(ndarray::Axis(1), ndarray::Slice::from(..width))
-                .to_owned(),
-        )
-    }
 }
 
 pub fn soft_sync_build(backend: &BpannBackend) -> Result<Option<IncrementalIndex>, BpannError> {
+    if backend.is_lsm() {
+        return Ok(None);
+    }
     let end = backend.len();
     if backend.index.indexed_rows >= end {
         return Ok(None);

@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import time
+from dataclasses import asdict, dataclass
+from typing import TextIO
+
+import numpy as np
+
+from enn.enn.enn_class import EpistemicNearestNeighbors
+from enn.enn.enn_fitter import ENNStatefulFitter
+from enn.enn.enn_store import ENNStore
+from evals.harness.metric_12d import NUM_FIT_CANDIDATES, NUM_FIT_SAMPLES, K, build_model
+from evals.harness.metrics import format_directed, format_plain, gaussian_loglik, rmse
+from evals.harness.o1_measure import fs_type, io_counters, io_delta, work_parent
+from evals.harness.o1_workloads import Workload, queries, rows
+from evals.harness.scaling_fit import ShapeFit, shape_fit
+from evals.harness.work_dirs import scoped_work_dir
+from ops.cgroup import cgroup_limits, cgroup_mib
+from ops.stress import DRAW_FLAGS, STRESS_QUERY_N
+
+MODEL = "bpann_disk_auto"
+STORES = tuple(s.value for s in ENNStore)
+O1_KINDS = ("", "graph", "lsm", "hlsm")
+O1_KIND_ENV = "ENN_O1_KIND"
+PATTERN_KINDS = {"uniform": "uniform", "optimizer": "trajectory"}
+N_GRID: tuple[int, ...] = tuple(
+    m * 10**e for e in range(8) for m in (1, 3) if m * 10**e <= 10**7
+)
+DEFAULT_NUM_DIM = 10
+DEFAULT_NUM_DRAWS = 10
+WORK_DIR_PREFIX = "enn_lnn_scaling_"
+LNN_SHAPES: dict[str, tuple[str, ...]] = {
+    "add_cum_s": ("N", "NlnN"),
+    "post_s": ("lnN",),
+    "draw_s": ("lnN",),
+}
+LINEAR_SHAPES: dict[str, tuple[str, ...]] = {
+    "add_cum_s": ("N", "N2"),
+    "post_s": ("N",),
+    "draw_s": ("N",),
+}
+LARGER_METRICS = frozenset({"loglik"})
+DECADE_METRICS = (
+    "add_row_s",
+    "post_s",
+    "draw_s",
+    "add_per_row_read_bytes",
+    "add_per_row_write_bytes",
+    "query_per_point_read_bytes",
+)
+TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
+
+
+@dataclass(frozen=True)
+class LnNConfig:
+    pattern: str = "uniform"
+    max_n: int = N_GRID[-1]
+    num_dim: int = DEFAULT_NUM_DIM
+    num_test: int = STRESS_QUERY_N
+    num_draws: int = DEFAULT_NUM_DRAWS
+    k: int = K
+    num_fit_candidates: int = NUM_FIT_CANDIDATES
+    num_fit_samples: int = NUM_FIT_SAMPLES
+    seed: int = 0
+    store: str = ENNStore.OLOGN.value
+    o1_kind: str = ""
+    weighting: bool = True
+
+    def __post_init__(self) -> None:
+        if self.pattern not in PATTERN_KINDS:
+            raise ValueError(f"pattern must be one of {sorted(PATTERN_KINDS)}")
+        if self.store not in STORES or self.o1_kind not in O1_KINDS:
+            raise ValueError(f"store must be in {STORES}, o1_kind in {O1_KINDS}")
+        if self.o1_kind and self.store != ENNStore.O1F.value:
+            raise ValueError("o1_kind applies only to the O1F store")
+        if not self.weighting and self.store != ENNStore.OLOGN.value:
+            raise ValueError("weighting=False applies only to the OLOGN store")
+        if self.max_n < 1 or min(self.num_test, self.num_draws, self.k) < 1:
+            raise ValueError("max_n, num_test, num_draws and k must be >= 1")
+
+    @property
+    def n_grid(self) -> tuple[int, ...]:
+        return tuple(n for n in N_GRID if n <= self.max_n)
+
+    @property
+    def model_name(self) -> str:
+        if self.store == ENNStore.OLOGN.value:
+            return MODEL if self.weighting else "bpann_disk"
+        return self.store + (f"_{self.o1_kind}" if self.o1_kind else "")
+
+    @property
+    def workload(self) -> Workload:
+        kind = PATTERN_KINDS[self.pattern]
+        return Workload(kind=kind, num_dim=self.num_dim, seed=self.seed)
+
+
+def _set_o1_kind_env(value: str | None) -> None:
+    if value:
+        os.environ[O1_KIND_ENV] = value
+    else:
+        os.environ.pop(O1_KIND_ENV, None)
+
+
+@contextlib.contextmanager
+def _scoped_o1_kind(o1_kind: str):
+    prev = os.environ.get(O1_KIND_ENV)
+    _set_o1_kind_env(o1_kind or None)
+    try:
+        yield
+    finally:
+        _set_o1_kind_env(prev)
+
+
+class LnNRun:
+    def __init__(self, config: LnNConfig, work_dir: str) -> None:
+        self.config = config
+        self.work_dir = work_dir
+        self.model = None
+        self.add_cum_s = 0.0
+        seed = int(np.random.default_rng(config.seed + 1).integers(2**63 - 1))
+        self.fitter = ENNStatefulFitter(k=config.k, seed=seed)
+
+    def build(self, x: np.ndarray, y: np.ndarray):
+        if self.config.store == ENNStore.OLOGN.value:
+            return build_model(self.config.model_name, x, y, self.work_dir)
+        model_dir = os.path.join(self.work_dir, self.config.model_name)
+        os.makedirs(model_dir, exist_ok=True)
+        return EpistemicNearestNeighbors(
+            x, y, work_dir=model_dir, store=self.config.store
+        )
+
+    def num_rows(self) -> int:
+        return 0 if self.model is None else len(self.model)
+
+    def add_to(self, n: int) -> float:
+        elapsed = 0.0
+        for _, x, y in rows(self.config.workload, self.num_rows(), n):
+            t0 = time.perf_counter()
+            if self.model is None:
+                self.model = self.build(x, y)
+            else:
+                self.model.add(x, y)
+            elapsed += time.perf_counter() - t0
+        t0 = time.perf_counter()
+        self.model.ensure_index_sync()
+        elapsed += time.perf_counter() - t0
+        self.add_cum_s += elapsed
+        return elapsed
+
+    def fit(self):
+        t0 = time.perf_counter()
+        params = self.fitter.ask(
+            self.model,
+            num_fit_candidates=self.config.num_fit_candidates,
+            num_fit_samples=self.config.num_fit_samples,
+            affine_calibrate=True,
+        )
+        return params, time.perf_counter() - t0
+
+    def query(self, params) -> dict[str, float]:
+        cfg = self.config
+        x, y = queries(cfg.workload, self.num_rows(), cfg.num_test, "data", cfg.seed)
+        io0 = io_counters()
+        t0 = time.perf_counter()
+        post = self.model.posterior(x, params=params, flags=DRAW_FLAGS)
+        t1 = time.perf_counter()
+        io1 = io_counters()
+        self.model.posterior_function_draw(
+            x,
+            params=params,
+            function_seeds=list(range(cfg.num_draws)),
+            flags=DRAW_FLAGS,
+        )
+        t2 = time.perf_counter()
+        io2 = io_counters()
+        return {
+            "post_s": t1 - t0,
+            "draw_s": t2 - t1,
+            **io_delta(io0, io1, cfg.num_test, "post_per_point"),
+            **io_delta(io1, io2, cfg.num_test, "draw_per_point"),
+            **io_delta(io0, io2, cfg.num_test, "query_per_point"),
+            "nrmse": rmse(y, post.mu) / float(np.std(y)),
+            "loglik": gaussian_loglik(y, post.mu, post.se),
+        }
+
+    def checkpoint(self, n: int) -> dict[str, float]:
+        n_before, io0 = self.num_rows(), io_counters()
+        add_s = self.add_to(n)
+        add_io = io_delta(io0, io_counters(), n - n_before, "add_per_row")
+        add_io["add_row_s"] = add_s / max(n - n_before, 1)
+        params, fit_s = self.fit()
+        return {
+            "n": float(n),
+            "add_cum_s": self.add_cum_s,
+            "add_s": add_s,
+            "fit_s": fit_s,
+            **add_io,
+            **self.query(params),
+            "mem_mib": cgroup_mib("memory.current"),
+            "mem_peak_mib": cgroup_mib("memory.peak"),
+        }
+
+
+def shape_fits(
+    rows_so_far: list[dict[str, float]], shapes: dict[str, tuple[str, ...]]
+) -> dict[str, ShapeFit]:
+    ns = [r["n"] for r in rows_so_far]
+    return {m: shape_fit(ns, [r[m] for r in rows_so_far], t) for m, t in shapes.items()}
+
+
+def shape_errors(rows_so_far: list[dict[str, float]]) -> dict[str, float]:
+    out = {
+        f"{m}_lnN_err": f.rms_log
+        for m, f in shape_fits(rows_so_far, LNN_SHAPES).items()
+    }
+    lin = shape_fits(rows_so_far, LINEAR_SHAPES)
+    out.update({f"{m}_lin_err": f.rms_log for m, f in lin.items()})
+    return out
+
+
+def shape_label(terms: tuple[str, ...]) -> str:
+    return " + ".join(
+        ["b0", *(f"b{i + 1}*{TERM_LABELS[t]}" for i, t in enumerate(terms))]
+    )
+
+
+def format_row(pattern: str, row: dict[str, float]) -> str:
+    vals = " ".join(
+        format_directed("LARGER" if k in LARGER_METRICS else "SMALLER", k, f"{v:.6g}")
+        for k, v in row.items()
+        if k != "n"
+    )
+    return f"EVAL: {format_plain('pattern', pattern)} {format_plain('n', int(row['n']))} {vals}"
+
+
+def format_shape(metric: str, fit: ShapeFit, alt: ShapeFit) -> str:
+    coefs = ",".join(f"{c:.4g}" for c in fit.coefs)
+    return "SHAPE: " + " ".join(
+        [
+            format_plain("metric", metric),
+            format_plain("lnN_shape", f"'{shape_label(fit.terms)}'"),
+            format_plain("coefs", coefs),
+            format_directed("SMALLER", "lnN_rms_log_err", f"{fit.rms_log:.4g}"),
+            format_plain("linear_shape", f"'{shape_label(alt.terms)}'"),
+            format_plain("linear_rms_log_err", f"{alt.rms_log:.4g}"),
+        ]
+    )
+
+
+def format_residuals(fits: dict[str, ShapeFit]) -> list[str]:
+    first = next(iter(fits.values()))
+    lines = []
+    for i, n in enumerate(first.ns):
+        vals = " ".join(
+            format_plain(f"{m}_lnN_log_resid", f"{f.log_resid[i]:+.4f}")
+            for m, f in fits.items()
+            if len(f.log_resid) > i
+        )
+        lines.append(f"RESID: {format_plain('n', int(n))} {vals}")
+    return lines
+
+
+def header(config: LnNConfig, work_dir: str) -> str:
+    limits = " ".join(format_plain(k, v) for k, v in cgroup_limits().items())
+    grid = ",".join(map(str, config.n_grid))
+    cfg = " ".join(format_plain(k, v) for k, v in asdict(config).items())
+    return (
+        f"lnn_scaling: model = {config.model_name} kind = {config.workload.kind} {cfg} "
+        f"n_grid = {grid} work_fs = {fs_type(work_dir)} {limits}"
+    )
+
+
+def decade_ratios(rows_done: list[dict[str, float]]) -> list[dict[str, float]]:
+    by_n = {int(r["n"]): r for r in rows_done}
+    out = []
+    for n, row in by_n.items():
+        prev = by_n.get(n // 10) if n % 10 == 0 else None
+        if prev is None or n < 100:
+            continue
+        ratios = {"n": float(n), "lnN_ratio": float(np.log(n) / np.log(n // 10))}
+        for m in DECADE_METRICS:
+            a, b = row.get(m, float("nan")), prev.get(m, float("nan"))
+            ratios[m] = a / b if b > 0 else float("nan")
+        out.append(ratios)
+    return out
+
+
+def _decade_field(key: str, value: float) -> str:
+    if key == "n":
+        return format_plain("n", int(value))
+    label = key if key == "lnN_ratio" else f"{key}_ratio"
+    return format_plain(label, f"{value:.3g}")
+
+
+def format_decades(rows_done: list[dict[str, float]]) -> list[str]:
+    return [
+        "DECADE: " + " ".join(_decade_field(k, v) for k, v in r.items())
+        for r in decade_ratios(rows_done)
+    ]
+
+
+def summarize(rows_done: list[dict[str, float]]) -> list[str]:
+    fits = shape_fits(rows_done, LNN_SHAPES)
+    alts = shape_fits(rows_done, LINEAR_SHAPES)
+    lines = [format_shape(m, fits[m], alts[m]) for m in fits]
+    return lines + format_residuals(fits) + format_decades(rows_done)
+
+
+def _write_row(out: TextIO | None, pattern: str, row: dict[str, float]) -> None:
+    if out is not None:
+        out.write(json.dumps({"pattern": pattern, **row}) + "\n")
+        out.flush()
+
+
+def _run_checkpoints(
+    config: LnNConfig, out: TextIO | None, parent: str | None
+) -> list[dict[str, float]]:
+    done: list[dict[str, float]] = []
+    with (
+        _scoped_o1_kind(config.o1_kind),
+        scoped_work_dir(WORK_DIR_PREFIX, work_parent(parent)) as work_dir,
+    ):
+        print(header(config, work_dir), flush=True)
+        run = LnNRun(config, work_dir)
+        for n in config.n_grid:
+            row = run.checkpoint(n)
+            done.append(row)
+            row.update(shape_errors(done))
+            print(format_row(config.pattern, row), flush=True)
+            _write_row(out, config.pattern, row)
+    return done
+
+
+def run_lnn_scaling(
+    config: LnNConfig, out_path: str | None = None, parent: str | None = None
+) -> list[dict[str, float]]:
+    with contextlib.ExitStack() as stack:
+        out = (
+            stack.enter_context(open(out_path, "w", encoding="utf-8"))
+            if out_path
+            else None
+        )
+        done = _run_checkpoints(config, out, parent)
+    for line in summarize(done):
+        print(line, flush=True)
+    return done

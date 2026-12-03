@@ -14,8 +14,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 EVALS_DIR = REPO_ROOT / "evals"
 EVAL_PREFIX = "eval_"
 EVAL_BUCKETS = ("long", "short")
-EVAL_CPUS = 1
-EVAL_MEMORY_BYTES = 200_000_000
 
 
 def ensure_repo_on_sys_path() -> None:
@@ -121,17 +119,10 @@ def eval_command(eval_id: str) -> list[str]:
 
 
 def run_local_eval(eval_id: str) -> None:
-    command = [
-        "systemd-run",
-        "--user",
-        "--scope",
-        "--quiet",
-        f"--property=CPUQuota={EVAL_CPUS * 100}%",
-        f"--property=MemoryMax={EVAL_MEMORY_BYTES}",
-        "--property=MemorySwapMax=0",
-        "--",
-        *eval_command(eval_id),
-    ]
+    ensure_repo_on_sys_path()
+    from ops.cgroup import scope_command
+
+    command = scope_command(eval_command(eval_id))
     try:
         subprocess.run(command, check=True)
     except OSError as exc:

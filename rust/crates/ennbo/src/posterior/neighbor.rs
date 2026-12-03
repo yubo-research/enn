@@ -79,43 +79,84 @@ pub(crate) fn sort_neighbors_by_dist2(dist2s: &mut Array2<f64>, idx: &mut Array2
     }
 }
 
-pub(crate) fn index_search(
+pub(crate) fn index_search_with_y(
     model: &EpistemicNearestNeighbors,
     x: &ArrayView2<f64>,
     search_k: i32,
     exclude_nearest: bool,
-) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
+) -> Result<ennbo_bpann::lsm::query::SearchWithYResult, ENNError> {
     let n_query = x.nrows();
     let k_out = search_k.max(0) as usize;
     let n_obs = model.num_obs();
     if k_out == 0 {
-        return Ok((Array2::zeros((n_query, 0)), Array2::zeros((n_query, 0))));
+        return Ok((
+            Array2::zeros((n_query, 0)),
+            Array2::zeros((n_query, 0)),
+            None,
+        ));
     }
     if n_obs == 0 {
         return Ok((
             Array2::from_elem((n_query, k_out), f64::INFINITY),
             Array2::from_elem((n_query, k_out), -1i64),
+            None,
         ));
     }
     let fetch_k = search_k.min(n_obs as i32);
-    let (_, mut idx) = model.backend_search(x, fetch_k, exclude_nearest)?;
-    let mut dist2s = dist2s_for_neighbor_indices(model, x, &idx);
-    sort_neighbors_by_dist2(&mut dist2s, &mut idx);
-    if dist2s.ncols() > k_out {
+    let (mut dist2s, mut idx, mut y_inline) =
+        model.backend_search_with_y(x, fetch_k, exclude_nearest)?;
+    if y_inline.is_none() {
+        dist2s = dist2s_for_neighbor_indices(model, x, &idx);
+        sort_neighbors_by_dist2(&mut dist2s, &mut idx);
+    }
+    let cols = dist2s.ncols();
+    if cols > k_out {
         dist2s = dist2s
             .slice_axis(Axis(1), ndarray::Slice::from(..k_out))
             .to_owned();
         idx = idx
             .slice_axis(Axis(1), ndarray::Slice::from(..k_out))
             .to_owned();
-    } else if dist2s.ncols() < k_out {
-        let pad_w = k_out - dist2s.ncols();
+        y_inline = y_inline.map(|y_arr| {
+            let m = y_arr.ncols();
+            let mut out = Array2::zeros((n_query * k_out, m));
+            for q in 0..n_query {
+                for j in 0..k_out {
+                    out.row_mut(q * k_out + j)
+                        .assign(&y_arr.row(q * cols + j));
+                }
+            }
+            out
+        });
+    } else if cols < k_out {
+        let pad_w = k_out - cols;
         let pad_dist = Array2::from_elem((n_query, pad_w), f64::INFINITY);
         let pad_idx = Array2::from_elem((n_query, pad_w), -1i64);
         dist2s = ndarray::concatenate![Axis(1), dist2s.view(), pad_dist.view()];
         idx = ndarray::concatenate![Axis(1), idx.view(), pad_idx.view()];
+        y_inline = y_inline.map(|y_arr| {
+            let m = y_arr.ncols();
+            let mut out = Array2::zeros((n_query * k_out, m));
+            for q in 0..n_query {
+                for j in 0..cols {
+                    out.row_mut(q * k_out + j)
+                        .assign(&y_arr.row(q * cols + j));
+                }
+            }
+            out
+        });
     }
-    Ok((dist2s, idx))
+    Ok((dist2s, idx, y_inline))
+}
+
+pub(crate) fn index_search(
+    model: &EpistemicNearestNeighbors,
+    x: &ArrayView2<f64>,
+    search_k: i32,
+    exclude_nearest: bool,
+) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
+    let (d, i, _) = index_search_with_y(model, x, search_k, exclude_nearest)?;
+    Ok((d, i))
 }
 
 #[cfg(test)]
@@ -266,7 +307,8 @@ pub(crate) fn get_neighbor_data(
         return Ok(None);
     }
 
-    let (dist2s_full, idx_full) = index_search(model, x, search_k as i32, exclude_nearest)?;
+    let (dist2s_full, idx_full, y_inline) =
+        index_search_with_y(model, x, search_k as i32, exclude_nearest)?;
 
     let k = usable_neighbor_count(&idx_full, params);
 
@@ -274,6 +316,7 @@ pub(crate) fn get_neighbor_data(
         return Ok(None);
     }
 
+    let full_k = idx_full.ncols();
     let dist2s = dist2s_full
         .slice_axis(Axis(1), ndarray::Slice::from(..k))
         .to_owned();
@@ -293,18 +336,33 @@ pub(crate) fn get_neighbor_data(
 
     let n_query = x.nrows();
     let num_metrics = model.num_metrics();
-    let mut y_neighbors = Array2::zeros((n_query * k, num_metrics));
-
-    for (i, idx_row) in idx.iter().enumerate().take(n_query) {
-        let base_idx = i * k;
-        for (j, &neighbor_idx) in idx_row.iter().enumerate() {
-            let source_row = model
-                .rows()
-                .row_y(neighbor_idx)
-                .map_err(|e| ENNError::InvalidParameter(format!("row_y: {e}")))?;
-            y_neighbors.row_mut(base_idx + j).assign(&source_row.view());
+    let y_neighbors = if let Some(y_arr) = y_inline {
+        if full_k == k {
+            y_arr
+        } else {
+            let mut out = Array2::zeros((n_query * k, num_metrics));
+            for i in 0..n_query {
+                for j in 0..k {
+                    out.row_mut(i * k + j)
+                        .assign(&y_arr.row(i * full_k + j));
+                }
+            }
+            out
         }
-    }
+    } else {
+        let mut y_neighbors = Array2::zeros((n_query * k, num_metrics));
+        for (i, idx_row) in idx.iter().enumerate().take(n_query) {
+            let base_idx = i * k;
+            for (j, &neighbor_idx) in idx_row.iter().enumerate() {
+                let source_row = model
+                    .rows()
+                    .row_y(neighbor_idx)
+                    .map_err(|e| ENNError::InvalidParameter(format!("row_y: {e}")))?;
+                y_neighbors.row_mut(base_idx + j).assign(&source_row.view());
+            }
+        }
+        y_neighbors
+    };
     Ok(Some(NeighborData::new(dist2s, idx, y_neighbors, k)))
 }
 

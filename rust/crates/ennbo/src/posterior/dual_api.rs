@@ -100,6 +100,21 @@ impl EpistemicNearestNeighbors {
         Ok(())
     }
 
+    pub(super) fn normal_from_internals(
+        &self,
+        internals: &crate::draw::DrawInternals,
+    ) -> Result<ENNNormal, ENNError> {
+        let mut out = ENNNormal::new(
+            internals.mu.clone().into_dyn(),
+            internals.se.clone().into_dyn(),
+            internals.se_epi.clone().into_dyn(),
+            internals.se_ale.clone().into_dyn(),
+            Some(idx_nested_to_array2(&internals.idx)),
+        );
+        self.naturalize_enn_normal(&mut out)?;
+        Ok(out)
+    }
+
     pub(super) fn calibrate_published_draws(
         &self,
         mut draws: Array3<f64>,
@@ -138,10 +153,11 @@ impl EpistemicNearestNeighbors {
         function_seeds: &[i64],
         flags: &PosteriorFlags,
     ) -> Result<(Array3<f64>, Vec<Vec<usize>>), ENNError> {
-        let (draws, idx) = self.posterior_function_draw_warped(x, params, function_seeds, flags)?;
-        let draws =
-            self.calibrate_published_draws(draws, params, |bare| self.posterior(x, bare, flags))?;
-        Ok((draws, idx))
+        let internals = compute_posterior_internals(self, x, params, flags)?;
+        let draws = draw_from_internals(self, &internals, function_seeds)?;
+        let draws = self
+            .calibrate_published_draws(draws, params, |_| self.normal_from_internals(&internals))?;
+        Ok((draws, internals.idx))
     }
 
     pub(crate) fn conditional_posterior_warped(

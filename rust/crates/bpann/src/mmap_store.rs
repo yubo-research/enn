@@ -156,6 +156,10 @@ impl MmapColumnStore {
     }
 
     pub fn release_resident_pages(&mut self) -> Result<(), BpannError> {
+        if self.mmap.len() > (8 << 20) {
+            crate::lsm::run::advise_writeback(&self.file);
+            crate::lsm::run::fadvise_dontneed(&self.file, 0, self.mmap.len() as u64);
+        }
         self.mmap = map_random(&self.file)?;
         self.residency.forget();
         Ok(())

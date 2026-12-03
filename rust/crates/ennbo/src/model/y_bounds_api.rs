@@ -55,6 +55,14 @@ impl EpistemicNearestNeighbors {
                 num_dim,
                 num_metrics,
                 pending_flush_threshold,
+                ennbo_bpann::lsm::LsmProfile::Standard,
+            )?,
+            crate::layout::StoreType::Lnn => EnnBackend::new_empty_disk(
+                work_dir.to_path_buf(),
+                num_dim,
+                num_metrics,
+                pending_flush_threshold,
+                ennbo_bpann::lsm::LsmProfile::Lnn,
             )?,
             crate::layout::StoreType::O1 | crate::layout::StoreType::O1Forest => {
                 EnnBackend::new_empty_o1(crate::o1::O1Store::open_for(

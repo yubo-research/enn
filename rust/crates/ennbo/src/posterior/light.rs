@@ -4,8 +4,8 @@ use crate::error::{ENNError, EPS_VAR};
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 
-use super::neighbor::usable_neighbor_count;
-use super::{empty_posterior_internals, index_search};
+use super::neighbor::{index_search_with_y, usable_neighbor_count};
+use super::empty_posterior_internals;
 
 pub(crate) type PosteriorLightOut = (
     Array2<f64>,
@@ -66,6 +66,7 @@ pub(super) fn fuse_neighbors_to_mu_se(
     model: &EpistemicNearestNeighbors,
     dist2s: &ArrayView2<f64>,
     idx: &ArrayView2<i64>,
+    y_inline: Option<(&Array2<f64>, usize)>,
     params: &ENNParams,
 ) -> PosteriorLightOut {
     let n_query = dist2s.nrows();
@@ -95,8 +96,12 @@ pub(super) fn fuse_neighbors_to_mu_se(
             let mut mean = 0.0;
             for j in 0..k {
                 let normalized = w[j] * inv_norm;
-                let row = model.rows().row_y(idx_row[j] as usize).expect("row_y");
-                mean += normalized * row[m];
+                let yv = if let Some((y_arr, full_k)) = y_inline {
+                    y_arr[[i * full_k + j, m]]
+                } else {
+                    model.rows().row_y(idx_row[j] as usize).expect("row_y")[m]
+                };
+                mean += normalized * yv;
             }
             mu[[i, m]] = mean;
         }
@@ -149,7 +154,8 @@ pub(crate) fn compute_posterior_light(
         ));
     }
 
-    let (dist2s_full, idx_full) = index_search(model, x, search_k as i32, flags.exclude_nearest)?;
+    let (dist2s_full, idx_full, y_inline) =
+        index_search_with_y(model, x, search_k as i32, flags.exclude_nearest)?;
 
     let k = usable_neighbor_count(&idx_full, params);
     if k == 0 {
@@ -163,9 +169,16 @@ pub(crate) fn compute_posterior_light(
         ));
     }
 
+    let full_k = idx_full.ncols();
     let dist2s = dist2s_full.slice_axis(Axis(1), ndarray::Slice::from(..k));
     let idx = idx_full.slice_axis(Axis(1), ndarray::Slice::from(..k));
-    Ok(fuse_neighbors_to_mu_se(model, &dist2s, &idx, params))
+    Ok(fuse_neighbors_to_mu_se(
+        model,
+        &dist2s,
+        &idx,
+        y_inline.as_ref().map(|y| (y, full_k)),
+        params,
+    ))
 }
 
 #[cfg(test)]
@@ -283,7 +296,7 @@ mod tests {
         let dist2s = array![[0.0, 1.0], [1.0, 0.0], [2.0, 1.0], [1.0, 2.0]];
         let idx = array![[0, 1], [1, 0], [2, 3], [3, 2]];
         let (mu, se, _se_epi, _se_ale, idx_out) =
-            fuse_neighbors_to_mu_se(&model, &dist2s.view(), &idx.view(), &params);
+            fuse_neighbors_to_mu_se(&model, &dist2s.view(), &idx.view(), None, &params);
         assert_eq!(mu.nrows(), 4);
         assert_eq!(se.nrows(), 4);
         assert_eq!(idx_out.shape(), &[4, 2]);

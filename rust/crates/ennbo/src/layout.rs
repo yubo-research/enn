@@ -12,6 +12,8 @@ pub enum StoreType {
     O1,
     #[serde(rename = "O1F")]
     O1Forest,
+    #[serde(rename = "LNN")]
+    Lnn,
 }
 
 impl StoreType {
@@ -20,6 +22,7 @@ impl StoreType {
             "OLOGN" | "ologn" | "OLogN" => Some(Self::OLogN),
             "O1" | "o1" => Some(Self::O1),
             "O1F" | "o1f" => Some(Self::O1Forest),
+            "LNN" | "lnn" => Some(Self::Lnn),
             _ => None,
         }
     }
@@ -29,6 +32,7 @@ impl StoreType {
             Self::OLogN => "OLOGN",
             Self::O1 => "O1",
             Self::O1Forest => "O1F",
+            Self::Lnn => "LNN",
         }
     }
 }
@@ -70,7 +74,11 @@ impl EnnLayout {
     }
 
     pub fn weighting(&self) -> bool {
-        self.weighting || matches!(self.store, StoreType::O1 | StoreType::O1Forest)
+        self.weighting
+            || matches!(
+                self.store,
+                StoreType::O1 | StoreType::O1Forest | StoreType::Lnn
+            )
     }
 
     pub fn work_dir(&self) -> &Path {
@@ -115,7 +123,12 @@ mod tests {
         assert_eq!(layout.store(), StoreType::O1);
         assert!(layout.weighting());
         assert_eq!(layout.metric_learning(), MetricLearning::Auto);
-        for t in [StoreType::OLogN, StoreType::O1, StoreType::O1Forest] {
+        for t in [
+            StoreType::OLogN,
+            StoreType::O1,
+            StoreType::O1Forest,
+            StoreType::Lnn,
+        ] {
             assert_eq!(StoreType::parse(t.name()), Some(t));
         }
         assert_eq!(StoreType::parse("nope"), None);

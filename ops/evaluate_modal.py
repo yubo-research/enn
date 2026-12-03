@@ -6,7 +6,8 @@ import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 
-from ops.evaluate import EVAL_CPUS, REPO_ROOT, eval_command
+from ops.cgroup import EVAL_CPUS
+from ops.evaluate import REPO_ROOT, eval_command
 
 REMOTE_ROOT = "/root"
 MODAL_MEMORY_MIB = 95

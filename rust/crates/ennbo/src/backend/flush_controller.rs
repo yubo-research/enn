@@ -123,6 +123,8 @@ impl DiskBackendHandle {
             if g.pending_unindexed_count() >= g.pending_hard_flush_threshold() {
                 if let Some(built) = g.soft_sync_build_detached()? {
                     g.soft_sync_publish_detached(built)?;
+                } else {
+                    g.sync_pending_in_place()?;
                 }
             }
             return Ok(());
@@ -158,6 +160,11 @@ impl DiskBackendHandle {
                 })?;
                 g.soft_sync_publish_detached(built)
                     .map_err(|e| e.to_string())?;
+            } else {
+                let mut g = data.write().map_err(|_| {
+                    "disk backend lock poisoned during soft sync publish".to_string()
+                })?;
+                g.sync_pending_in_place().map_err(|e| e.to_string())?;
             }
             Ok(())
         });

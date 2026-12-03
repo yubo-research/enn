@@ -153,6 +153,15 @@ impl EpistemicNearestNeighbors {
                 train_y,
                 train_yvar,
                 x_scale.clone(),
+                ennbo_bpann::lsm::LsmProfile::Standard,
+            )?,
+            crate::layout::StoreType::Lnn => EnnBackend::new_disk(
+                work_dir.to_path_buf(),
+                train_x,
+                train_y,
+                train_yvar,
+                x_scale.clone(),
+                ennbo_bpann::lsm::LsmProfile::Lnn,
             )?,
             crate::layout::StoreType::O1 | crate::layout::StoreType::O1Forest => {
                 EnnBackend::new_o1(
@@ -199,6 +208,10 @@ impl EpistemicNearestNeighbors {
             model.enable_auto_metric(tied_dims, &x.view(), &y.view())?;
             if reopen {
                 model.restore_auto_metric()?;
+            } else if model.layout.store() == crate::layout::StoreType::Lnn {
+                if let Some(auto) = model.auto_metric.as_mut() {
+                    auto.configure(Some(10.0), None, None, Some(3_000))?;
+                }
             }
         }
         if !reopen {
@@ -341,13 +354,26 @@ impl EpistemicNearestNeighbors {
         self.num_obs > 0 && self.rows().row_yvar(0).ok().flatten().is_some()
     }
 
-    pub(crate) fn backend_search(
+    pub(crate) fn backend_search_with_y(
         &self,
         x: &ArrayView2<f64>,
         search_k: i32,
         exclude_nearest: bool,
-    ) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
-        self.backend.search(x, search_k, exclude_nearest)
+    ) -> Result<ennbo_bpann::lsm::query::SearchWithYResult, ENNError> {
+        if let Some(handle) = self.backend.ologn_handle() {
+            let guard = handle
+                .data()
+                .read()
+                .map_err(|_| ENNError::InvalidParameter("disk backend lock poisoned".to_string()))?;
+            return crate::disk_bpann::enn_backend::disk_search_with_y(
+                &guard,
+                x,
+                search_k,
+                exclude_nearest,
+            );
+        }
+        let (d, i) = self.backend.search(x, search_k, exclude_nearest)?;
+        Ok((d, i, None))
     }
 }
 

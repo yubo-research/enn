@@ -68,9 +68,16 @@ impl EnnBackend {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
         x_scale: Array1<f64>,
+        profile: ennbo_bpann::lsm::LsmProfile,
     ) -> Result<Self, ENNError> {
-        let inner =
-            DiskBpannEnnBackend::new(work_dir, train_x, train_y, train_yvar, false, x_scale)?;
+        let inner = DiskBpannEnnBackend::new_with_profile(
+            work_dir,
+            train_x,
+            train_y,
+            train_yvar,
+            (false, x_scale),
+            profile,
+        )?;
         Ok(Self {
             kind: BackendKind::OLogN(DiskBackendHandle::new(inner)),
         })
@@ -92,16 +99,15 @@ impl EnnBackend {
         num_dim: usize,
         num_metrics: usize,
         pending_flush_threshold: Option<usize>,
+        profile: ennbo_bpann::lsm::LsmProfile,
     ) -> Result<Self, ENNError> {
-        let inner = match pending_flush_threshold {
-            Some(threshold) => DiskBpannEnnBackend::new_empty_with_flush_threshold(
-                work_dir,
-                num_dim,
-                num_metrics,
-                threshold,
-            )?,
-            None => DiskBpannEnnBackend::new_empty(work_dir, num_dim, num_metrics)?,
-        };
+        let inner = DiskBpannEnnBackend::new_empty_with_profile(
+            work_dir,
+            num_dim,
+            num_metrics,
+            pending_flush_threshold,
+            profile,
+        )?;
         Ok(Self {
             kind: BackendKind::OLogN(DiskBackendHandle::new(inner)),
         })
@@ -308,6 +314,7 @@ mod backend_tests {
             array![[0.0], [1.0]],
             None,
             Array1::ones(2),
+            ennbo_bpann::lsm::LsmProfile::Standard,
         )
         .unwrap()
     }

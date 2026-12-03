@@ -48,10 +48,12 @@ impl BpannBackend {
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
         self.validate_metric_scale(x_scale)?;
-        let ratio: Vec<f64> = (0..self.num_dim)
-            .map(|j| self.current_scale(j) / x_scale[j])
-            .collect();
-        self.index.rescale_coords(&ratio);
+        if self.lsm.is_none() {
+            let ratio: Vec<f64> = (0..self.num_dim)
+                .map(|j| self.current_scale(j) / x_scale[j])
+                .collect();
+            self.index.rescale_coords(&ratio);
+        }
         self.scale_x = true;
         self.x_scale = x_scale.to_owned();
         self.write_metric_marker()
@@ -59,11 +61,21 @@ impl BpannBackend {
 
     pub fn rebuild_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
         self.rescale_metric(x_scale)?;
-        self.index.start_morph();
+        if self.lsm.is_none() {
+            self.index.start_morph();
+        }
         Ok(())
     }
 
     pub fn restore_metric_on_reopen(&mut self) -> Result<bool, BpannError> {
+        let restored = self.load_metric_marker()?;
+        if restored {
+            self.mark_index_stale();
+        }
+        Ok(restored)
+    }
+
+    pub(crate) fn load_metric_marker(&mut self) -> Result<bool, BpannError> {
         let marker = self.work_dir.join(METRIC_MARKER_FILE);
         let Some(x_scale) = bpann_read_json::<Vec<f64>>(&marker)? else {
             return Ok(false);
@@ -72,7 +84,6 @@ impl BpannBackend {
         self.validate_metric_scale(&x_scale)?;
         self.scale_x = true;
         self.x_scale = x_scale;
-        self.mark_index_stale();
         Ok(true)
     }
 

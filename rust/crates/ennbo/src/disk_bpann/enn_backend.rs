@@ -1,13 +1,11 @@
-use std::path::PathBuf;
 
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::backend::mmap_column_store::TrainRowsAtResult;
 use crate::error::ENNError;
-use crate::file_config::install_bpann_tuning_from_config;
 
-fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
+pub(super) fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
     match e {
         ennbo_bpann::BpannError::InvalidShape { expected, got } => {
             ENNError::InvalidShape { expected, got }
@@ -16,7 +14,7 @@ fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
     }
 }
 
-fn apply_config_flush_threshold(inner: BpannBackend) -> BpannBackend {
+pub(super) fn apply_config_flush_threshold(inner: BpannBackend) -> BpannBackend {
     let t = ennbo_bpann::current_tuning();
     inner
         .with_pending_flush_threshold(t.pending_flush_threshold)
@@ -24,48 +22,11 @@ fn apply_config_flush_threshold(inner: BpannBackend) -> BpannBackend {
 }
 
 pub struct DiskBpannEnnBackend {
-    inner: BpannBackend,
-    num_metrics: usize,
+    pub(super) inner: BpannBackend,
+    pub(super) num_metrics: usize,
 }
 
 impl DiskBpannEnnBackend {
-    pub fn new(
-        work_dir: PathBuf,
-        train_x: Array2<f64>,
-        train_y: Array2<f64>,
-        train_yvar: Option<Array2<f64>>,
-        scale_x: bool,
-        x_scale: Array1<f64>,
-    ) -> Result<Self, ENNError> {
-        install_bpann_tuning_from_config();
-        let inner = if train_x.nrows() == 0
-            && train_y.nrows() == 0
-            && work_dir.join("metadata.json").exists()
-        {
-            let mut reopened = BpannBackend::reopen(work_dir.clone()).map_err(bpann_err)?;
-            reopened.restore_metric_on_reopen().map_err(bpann_err)?;
-            reopened
-        } else {
-            BpannBackend::new(work_dir, train_x, train_y, train_yvar, scale_x, x_scale)
-                .map_err(bpann_err)?
-        };
-        let inner = apply_config_flush_threshold(inner);
-        let num_metrics = inner.num_metrics();
-        Ok(Self { inner, num_metrics })
-    }
-
-    pub fn new_empty(
-        work_dir: PathBuf,
-        num_dim: usize,
-        num_metrics: usize,
-    ) -> Result<Self, ENNError> {
-        install_bpann_tuning_from_config();
-        let inner = apply_config_flush_threshold(
-            BpannBackend::new_empty(work_dir, num_dim, num_metrics).map_err(bpann_err)?,
-        );
-        Ok(Self { inner, num_metrics })
-    }
-
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.inner.len()
@@ -174,53 +135,6 @@ impl DiskBpannEnnBackend {
 }
 
 impl DiskBpannEnnBackend {
-    pub fn new_empty_with_flush_threshold(
-        work_dir: PathBuf,
-        num_dim: usize,
-        num_metrics: usize,
-        pending_flush_threshold: usize,
-    ) -> Result<Self, ENNError> {
-        let hard = ennbo_bpann::current_tuning().pending_hard_flush_threshold;
-        Self::new_empty_with_flush_thresholds(
-            work_dir,
-            num_dim,
-            num_metrics,
-            pending_flush_threshold,
-            hard.max(pending_flush_threshold),
-        )
-    }
-
-    pub fn new_empty_with_flush_thresholds(
-        work_dir: PathBuf,
-        num_dim: usize,
-        num_metrics: usize,
-        pending_flush_threshold: usize,
-        pending_hard_flush_threshold: usize,
-    ) -> Result<Self, ENNError> {
-        install_bpann_tuning_from_config();
-        if pending_flush_threshold == 0 {
-            return Err(ENNError::InvalidParameter(
-                "pending_flush_threshold must be >= 1".to_string(),
-            ));
-        }
-        if pending_hard_flush_threshold == 0 {
-            return Err(ENNError::InvalidParameter(
-                "pending_hard_flush_threshold must be >= 1".to_string(),
-            ));
-        }
-        if pending_hard_flush_threshold < pending_flush_threshold {
-            return Err(ENNError::InvalidParameter(
-                "pending_hard_flush_threshold must be >= pending_flush_threshold".to_string(),
-            ));
-        }
-        let inner = BpannBackend::new_empty(work_dir, num_dim, num_metrics)
-            .map_err(bpann_err)?
-            .with_pending_flush_threshold(pending_flush_threshold)
-            .with_pending_hard_flush_threshold(pending_hard_flush_threshold)
-            .with_defer_append_indexing(true);
-        Ok(Self { inner, num_metrics })
-    }
-
     pub fn pending_unindexed_count(&self) -> usize {
         self.inner.pending_rows()
     }
@@ -258,6 +172,22 @@ impl DiskBpannEnnBackend {
         ennbo_bpann::soft_sync_publish(&mut self.inner, built);
         Ok(())
     }
+
+    pub(crate) fn sync_pending_in_place(&mut self) -> Result<(), ENNError> {
+        self.inner.ensure_index_sync().map_err(bpann_err)
+    }
+}
+
+pub(crate) fn disk_search_with_y(
+    backend: &DiskBpannEnnBackend,
+    x: &ArrayView2<f64>,
+    search_k: i32,
+    exclude_nearest: bool,
+) -> Result<ennbo_bpann::lsm::query::SearchWithYResult, ENNError> {
+    backend
+        .inner
+        .search_with_y(x, search_k as usize, exclude_nearest)
+        .map_err(bpann_err)
 }
 
 #[cfg(test)]
@@ -376,6 +306,8 @@ mod tests {
         assert!(backend.pending_unindexed_count() > 0);
         if let Some(built) = backend.soft_sync_build_detached().expect("build") {
             backend.soft_sync_publish_detached(built).expect("publish");
+        } else {
+            backend.sync_pending_in_place().expect("sync");
         }
         assert_eq!(backend.pending_unindexed_count(), 0);
         assert!(!dir.path().join("index/pages.bin").exists());
