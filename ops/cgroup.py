@@ -66,6 +66,17 @@ def cgroup_mib(name: str, cgroup_dir: Path | None = None) -> float:
         return math.nan
 
 
+def cgroup_stat_mib(field: str, cgroup_dir: Path | None = None) -> float:
+    for line in read_cgroup_file("memory.stat", cgroup_dir).splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == field:
+            try:
+                return int(parts[1]) / MIB
+            except ValueError:
+                return math.nan
+    return math.nan
+
+
 def cgroup_limits(cgroup_dir: Path | None = None) -> dict[str, str]:
     """Report the limits actually in force, so output shows the envelope it ran in."""
     return {

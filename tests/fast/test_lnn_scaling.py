@@ -56,7 +56,7 @@ def test_shape_fit_needs_more_points_than_coefficients() -> None:
 
 
 def test_config_grid_and_validation() -> None:
-    assert mod.N_GRID[0] == 1 and mod.N_GRID[-1] == 10_000_000
+    assert mod.N_GRID[0] == 1 and mod.N_GRID[-1] == 100_000_000
     assert mod.LnNConfig(max_n=100).n_grid == (1, 3, 10, 30, 100)
     assert mod.LnNConfig(pattern="optimizer").workload.kind == "trajectory"
     with pytest.raises(ValueError, match="pattern"):
@@ -119,8 +119,12 @@ def test_cgroup_files_are_parsed(tmp_path) -> None:
     assert cgroup.own_cgroup_dir("1:cpu:/x\n") is None
     (tmp_path / "memory.peak").write_text("2097152\n")
     (tmp_path / "memory.max").write_text("max\n")
+    (tmp_path / "memory.stat").write_text("anon 1048576\nfile 3145728\n")
     assert cgroup.cgroup_mib("memory.peak", tmp_path) == 2.0
     assert math.isnan(cgroup.cgroup_mib("memory.max", tmp_path))
+    assert cgroup.cgroup_stat_mib("anon", tmp_path) == 1.0
+    assert cgroup.cgroup_stat_mib("file", tmp_path) == 3.0
+    assert math.isnan(cgroup.cgroup_stat_mib("missing", tmp_path))
     limits = cgroup.cgroup_limits(tmp_path)
     assert limits["memory.max"] == "max" and limits["cpu.max"] == "unknown"
 

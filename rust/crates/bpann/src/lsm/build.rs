@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::error::BpannError;
 use crate::lsm::bucket_io::{
     create_bucket_files, flush_buckets, read_raw_batch, read_raw_row, sample_raw_file,
-    sample_sources, write_raw_row, OutputWriter, IO_BUF_BYTES,
+    sample_sources, write_raw_row, OutputWriter, IO_BUF_BYTES, SAMPLE_CAP,
 };
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::run::{io_err, run_paths, KdNode, LsmRun, LEAF_BIT};
@@ -59,13 +59,13 @@ pub(crate) fn build_in_mem_rec(
     let (left_slice, right_slice) = indices.split_at_mut(mid);
     let left = build_in_mem_rec(batch, left_slice, inv_scale, out)?;
     let right = build_in_mem_rec(batch, right_slice, inv_scale, out)?;
-    Ok(out.push_node(KdNode {
+    out.push_node(KdNode {
         split_val,
         left,
         right,
         dim: dim as u16,
         _pad: 0,
-    }))
+    })
 }
 
 pub(crate) struct SampleTree {
@@ -130,13 +130,18 @@ impl SampleTree {
         (cur & !LEAF_BIT) as usize
     }
 
-    pub(crate) fn stitch(&self, cur: u32, bucket_roots: &[u32], out: &mut OutputWriter) -> u32 {
+    pub(crate) fn stitch(
+        &self,
+        cur: u32,
+        bucket_roots: &[u32],
+        out: &mut OutputWriter,
+    ) -> Result<u32, BpannError> {
         if cur & LEAF_BIT != 0 {
-            return bucket_roots[(cur & !LEAF_BIT) as usize];
+            return Ok(bucket_roots[(cur & !LEAF_BIT) as usize]);
         }
         let (dim, split_val, left, right) = self.nodes[cur as usize];
-        let l = self.stitch(left, bucket_roots, out);
-        let r = self.stitch(right, bucket_roots, out);
+        let l = self.stitch(left, bucket_roots, out)?;
+        let r = self.stitch(right, bucket_roots, out)?;
         out.push_node(KdNode {
             split_val,
             left: l,
@@ -182,7 +187,7 @@ fn build_from_temp_chunks(
                     right: pair[1],
                     dim: 0,
                     _pad: 0,
-                }));
+                })?);
             } else {
                 next.push(pair[0]);
             }
@@ -207,7 +212,7 @@ fn build_from_temp_file(
         let mut idx: Vec<usize> = (0..batch.len()).collect();
         return build_in_mem_rec(&batch, &mut idx, inv_scale, out);
     }
-    let sample = sample_raw_file(path, d, m, count)?;
+    let sample = sample_raw_file(path, d, m, count, SAMPLE_CAP)?;
     let stree = SampleTree::build(&sample, inv_scale, EXT_DEPTH);
     let mut buckets = create_bucket_files(dir, EXT_BUCKETS)?;
     let mut counts = vec![0usize; EXT_BUCKETS];
@@ -244,7 +249,7 @@ fn build_from_temp_file(
                 build_from_temp_file(dir, &bucket_paths[b], counts[b], inv_scale, out)?;
         }
     }
-    Ok(stree.stitch(stree.root, &bucket_roots, out))
+    stree.stitch(stree.root, &bucket_roots, out)
 }
 
 fn build_external(
@@ -256,7 +261,7 @@ fn build_external(
     out: &mut OutputWriter,
 ) -> Result<u32, BpannError> {
     let layout = out.layout;
-    let sample = sample_sources(l0, runs, total_rows)?;
+    let sample = sample_sources(l0, runs, total_rows, SAMPLE_CAP)?;
     let stree = SampleTree::build(&sample, inv_scale, EXT_DEPTH);
     let mut buckets = create_bucket_files(dir, EXT_BUCKETS)?;
     let mut counts = vec![0usize; EXT_BUCKETS];
@@ -294,7 +299,7 @@ fn build_external(
                 build_from_temp_file(dir, &bucket_paths[b], counts[b], inv_scale, out)?;
         }
     }
-    Ok(stree.stitch(stree.root, &bucket_roots, out))
+    stree.stitch(stree.root, &bucket_roots, out)
 }
 
 pub fn build_run(
@@ -308,7 +313,7 @@ pub fn build_run(
     fs::create_dir_all(dir).map_err(io_err)?;
     let total_rows = l0.len() + runs.iter().map(|r| r.num_rows).sum::<usize>();
     let (path_nodes, path_leaves) = run_paths(dir, gen_id);
-    let mut out = OutputWriter::new(&path_leaves, layout)?;
+    let mut out = OutputWriter::new(&path_nodes, &path_leaves, layout)?;
     let root = if total_rows <= IN_MEM_BUILD_MAX {
         let mut batch = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, total_rows);
         for i in 0..l0.len() {
@@ -327,7 +332,7 @@ pub fn build_run(
     } else {
         build_external(dir, l0, runs, total_rows, inv_scale, &mut out)?
     };
-    let (num_nodes, num_leaves, bbox_min, bbox_max) = out.finish(&path_nodes)?;
+    let (num_nodes, num_leaves, bbox_min, bbox_max) = out.finish()?;
     LsmRun::open(
         path_nodes,
         path_leaves,

@@ -192,6 +192,12 @@ impl LsmRun {
         );
     }
 
+    pub fn prefetch_nodes(&self) {
+        if let Some(mm) = self.nodes_mmap.as_ref() {
+            let _ = mm.advise(memmap2::Advice::WillNeed);
+        }
+    }
+
     pub fn read_leaf(&self, leaf_id: u32, buf: &mut [u8]) -> Result<(), BpannError> {
         let off = self.leaf_offset(leaf_id);
         self.leaves_file

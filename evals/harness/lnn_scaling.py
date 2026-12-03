@@ -18,7 +18,7 @@ from evals.harness.o1_measure import fs_type, io_counters, io_delta, work_parent
 from evals.harness.o1_workloads import Workload, queries, rows
 from evals.harness.scaling_fit import ShapeFit, shape_fit
 from evals.harness.work_dirs import scoped_work_dir
-from ops.cgroup import cgroup_limits, cgroup_mib
+from ops.cgroup import cgroup_limits, cgroup_mib, cgroup_stat_mib
 from ops.stress import DRAW_FLAGS, STRESS_QUERY_N
 
 MODEL = "bpann_disk_auto"
@@ -27,7 +27,7 @@ O1_KINDS = ("", "graph", "lsm", "hlsm")
 O1_KIND_ENV = "ENN_O1_KIND"
 PATTERN_KINDS = {"uniform": "uniform", "optimizer": "trajectory"}
 N_GRID: tuple[int, ...] = tuple(
-    m * 10**e for e in range(8) for m in (1, 3) if m * 10**e <= 10**7
+    m * 10**e for e in range(9) for m in (1, 3) if m * 10**e <= 10**8
 )
 DEFAULT_NUM_DIM = 10
 DEFAULT_NUM_DRAWS = 10
@@ -200,6 +200,8 @@ class LnNRun:
             **add_io,
             **self.query(params),
             "mem_mib": cgroup_mib("memory.current"),
+            "mem_anon_mib": cgroup_stat_mib("anon"),
+            "mem_file_mib": cgroup_stat_mib("file"),
             "mem_peak_mib": cgroup_mib("memory.peak"),
         }
 

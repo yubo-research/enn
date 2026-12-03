@@ -168,13 +168,23 @@ pub fn scale_standard_errors(
 
 pub fn sample_prefix<R: Rng>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
     let p = p.min(n);
-    let mut order: Vec<usize> = (0..n).collect();
+    if p == 0 {
+        return Vec::new();
+    }
+    let mut swaps: std::collections::HashMap<usize, usize> =
+        std::collections::HashMap::with_capacity(p.saturating_mul(2));
+    let mut out = Vec::with_capacity(p);
     for i in 0..p {
         let j = i + rng.gen_range(0..(n - i));
-        order.swap(i, j);
+        let val_i = swaps.remove(&i).unwrap_or(i);
+        let val_j = if j == i {
+            val_i
+        } else {
+            swaps.insert(j, val_i).unwrap_or(j)
+        };
+        out.push(val_j);
     }
-    order.truncate(p);
-    order
+    out
 }
 
 fn col_sums(mu: &ArrayView2<f64>, y: &ArrayView2<f64>, j: usize) -> (f64, f64, f64, f64) {
@@ -355,5 +365,36 @@ fn project_scalar(col: f64, lo: f64, hi: f64, se: Option<f64>) -> f64 {
         col.min(hi - margin(se, f64::INFINITY))
     } else {
         col
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample_prefix;
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+    use std::collections::HashSet;
+
+    #[test]
+    fn sample_prefix_matches_dense_fisher_yates_and_scales_to_1e8() {
+        for &(n, p) in &[(0, 5), (5, 0), (10, 4), (10, 10), (10, 15)] {
+            let mut rng_sparse = StdRng::seed_from_u64(42);
+            let mut rng_dense = StdRng::seed_from_u64(42);
+            let sparse = sample_prefix(n, p, &mut rng_sparse);
+            let p_eff = p.min(n);
+            let mut dense: Vec<usize> = (0..n).collect();
+            for i in 0..p_eff {
+                let j = i + rng_dense.gen_range(0..(n - i));
+                dense.swap(i, j);
+            }
+            dense.truncate(p_eff);
+            assert_eq!(sparse, dense);
+        }
+        let mut rng_big = StdRng::seed_from_u64(7);
+        let big = sample_prefix(100_000_000, 100, &mut rng_big);
+        assert_eq!(big.len(), 100);
+        let uniq: HashSet<usize> = big.iter().copied().collect();
+        assert_eq!(uniq.len(), 100);
+        assert!(big.iter().all(|&i| i < 100_000_000));
     }
 }

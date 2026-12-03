@@ -7,7 +7,7 @@ use crate::lsm::bucket_io::{self, OutputWriter};
 use crate::lsm::build::{build_in_mem_rec, SampleTree};
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::profile::LsmProfile;
-use crate::lsm::run::{io_err, run_paths, LsmRun};
+use crate::lsm::run::{fadvise_dontneed, io_err, run_paths, LsmRun};
 
 pub(crate) const STEP_ROWS: usize = 2_048;
 
@@ -24,6 +24,7 @@ struct SubSplit {
     buckets: Vec<(PathBuf, BufWriter<File>)>,
     counts: Vec<usize>,
     depth: usize,
+    split_depth: usize,
 }
 
 struct BuildFrame {
@@ -42,6 +43,7 @@ enum JobPhase {
         stree: SampleTree,
         buckets: Vec<(PathBuf, BufWriter<File>)>,
         counts: Vec<usize>,
+        part_depth: usize,
         run_idx: usize,
         leaf_idx: usize,
         reader: Option<BufReader<File>>,
@@ -80,23 +82,31 @@ impl CompactionJob {
         fs::create_dir_all(&dir).map_err(io_err)?;
         let total_rows: usize = in_runs.iter().map(|r| r.num_rows).sum();
         let (path_nodes, path_leaves) = run_paths(&dir, gen_id);
-        let out = OutputWriter::new(&path_leaves, layout)?;
+        let out = OutputWriter::new(&path_nodes, &path_leaves, layout)?;
         let phase = if total_rows <= profile.sub_build_max() {
             JobPhase::Small
         } else {
+            let part_depth = profile.adaptive_compact_depth(total_rows);
+            let n_buckets = 1usize << part_depth;
             let empty = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, 0);
             let refs: Vec<&LsmRun> = in_runs.iter().collect();
-            let sample = bucket_io::sample_sources(&empty, &refs, total_rows)?;
-            let stree = SampleTree::build(&sample, &inv_scale, profile.compact_depth());
+            let sample = bucket_io::sample_sources(
+                &empty,
+                &refs,
+                total_rows,
+                profile.sample_cap_for(n_buckets),
+            )?;
+            let stree = SampleTree::build(&sample, &inv_scale, part_depth);
             let buckets = bucket_io::create_bucket_files_buf(
                 &dir,
-                profile.compact_buckets(),
-                profile.compact_io_buf(),
+                n_buckets,
+                profile.compact_io_buf_for(n_buckets),
             )?;
             JobPhase::Partition {
                 stree,
                 buckets,
-                counts: vec![0; profile.compact_buckets()],
+                counts: vec![0; n_buckets],
+                part_depth,
                 run_idx: 0,
                 leaf_idx: 0,
                 reader: None,
@@ -129,7 +139,7 @@ impl CompactionJob {
 
     fn finish_run(&mut self, root: u32, work: usize) -> Result<(StepOutcome, usize), BpannError> {
         let out = self.out.take().expect("output writer");
-        let (num_nodes, num_leaves, bbox_min, bbox_max) = out.finish(&self.path_nodes)?;
+        let (num_nodes, num_leaves, bbox_min, bbox_max) = out.finish()?;
         self.phase = JobPhase::Finished;
         let run = LsmRun::open(
             self.path_nodes.clone(),
@@ -175,6 +185,7 @@ impl CompactionJob {
             run_idx,
             leaf_idx,
             reader,
+            ..
         } = &mut self.phase
         else {
             return Ok((StepOutcome::Progressed, 0));
@@ -209,6 +220,10 @@ impl CompactionJob {
             *leaf_idx += 1;
             if (*leaf_idx).is_multiple_of(2048) {
                 bucket_io::flush_bucket_writeback(buckets)?;
+                if let Some(r) = reader.as_ref() {
+                    let done_bytes = (*leaf_idx as u64) * (run.layout.page_bytes as u64);
+                    fadvise_dontneed(r.get_ref(), 0, done_bytes);
+                }
             }
         }
         if *run_idx >= self.in_runs.len() {
@@ -217,17 +232,19 @@ impl CompactionJob {
                 stree,
                 buckets,
                 counts,
+                part_depth,
                 ..
             } = prev
             {
+                let n_buckets = counts.len();
                 let paths = bucket_io::flush_buckets(buckets)?;
                 let frame = BuildFrame {
                     stree,
                     paths,
                     counts,
-                    roots: vec![0; self.profile.compact_buckets()],
+                    roots: vec![0; n_buckets],
                     next_b: 0,
-                    depth: self.profile.compact_depth(),
+                    depth: part_depth,
                     split: None,
                 };
                 self.phase = JobPhase::Build { stack: vec![frame] };
@@ -318,9 +335,9 @@ fn finish_sub_split(
     d: usize,
     m: usize,
     inv_scale: &[f64],
-    profile: LsmProfile,
     out: &mut OutputWriter,
 ) -> Result<Result<BuildFrame, u32>, BpannError> {
+    let n_buckets = sub.counts.len();
     let paths = bucket_io::flush_buckets(sub.buckets)?;
     let total: usize = sub.counts.iter().sum();
     let max_c = sub.counts.iter().copied().max().unwrap_or(0);
@@ -339,9 +356,9 @@ fn finish_sub_split(
         stree: sub.stree,
         paths,
         counts: sub.counts,
-        roots: vec![0; profile.compact_buckets()],
+        roots: vec![0; n_buckets],
         next_b: 0,
-        depth: sub.depth + profile.compact_depth(),
+        depth: sub.depth + sub.split_depth,
         split: None,
     }))
 }
@@ -362,7 +379,7 @@ fn advance_build_stack(
         let (done, work) = step_sub_split(sub, d, m)?;
         if done {
             let sub = frame.split.take().unwrap();
-            match finish_sub_split(sub, d, m, inv_scale, profile, out)? {
+            match finish_sub_split(sub, d, m, inv_scale, out)? {
                 Ok(child) => stack.push(child),
                 Err(root) => {
                     let b = frame.next_b;
@@ -373,17 +390,17 @@ fn advance_build_stack(
         }
         return Ok((None, work));
     }
-    let compact_buckets = profile.compact_buckets();
-    while frame.next_b < compact_buckets && frame.counts[frame.next_b] == 0 {
+    let frame_buckets = frame.counts.len();
+    while frame.next_b < frame_buckets && frame.counts[frame.next_b] == 0 {
         let b = frame.next_b;
         let _ = fs::remove_file(&frame.paths[b]);
         let empty = RowBatch::with_capacity(d, m, 0);
         frame.roots[b] = out.emit_leaf(&empty, &[])?;
         frame.next_b += 1;
     }
-    if frame.next_b >= compact_buckets {
+    if frame.next_b >= frame_buckets {
         let done = stack.pop().unwrap();
-        let root = done.stree.stitch(done.stree.root, &done.roots, out);
+        let root = done.stree.stitch(done.stree.root, &done.roots, out)?;
         if let Some(parent) = stack.last_mut() {
             let pb = parent.next_b;
             parent.roots[pb] = root;
@@ -403,10 +420,13 @@ fn advance_build_stack(
         return Ok((None, count.max(512)));
     }
     let path = frame.paths[b].clone();
-    let sample = bucket_io::sample_raw_file(&path, d, m, count)?;
-    let stree = SampleTree::build(&sample, inv_scale, profile.compact_depth());
-    let io_buf = profile.compact_io_buf();
-    let buckets = bucket_io::create_bucket_files_buf(dir, compact_buckets, io_buf)?;
+    let split_depth = profile.adaptive_compact_depth(count);
+    let n_buckets = 1usize << split_depth;
+    let sample =
+        bucket_io::sample_raw_file(&path, d, m, count, profile.sample_cap_for(n_buckets))?;
+    let stree = SampleTree::build(&sample, inv_scale, split_depth);
+    let io_buf = profile.compact_io_buf_for(n_buckets);
+    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, io_buf)?;
     let f = File::open(&path).map_err(io_err)?;
     frame.split = Some(SubSplit {
         src_path: path,
@@ -414,8 +434,9 @@ fn advance_build_stack(
         remaining: count,
         stree,
         buckets,
-        counts: vec![0; compact_buckets],
+        counts: vec![0; n_buckets],
         depth: frame.depth,
+        split_depth,
     });
     Ok((None, 1024))
 }

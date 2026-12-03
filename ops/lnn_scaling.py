@@ -3,7 +3,7 @@
 
 By default the measurement re-launches itself inside a transient systemd scope
 limited to 1 CPU and 200 MB (RAM plus page cache, no swap), grows one disk-backed
-model through N = 1, 3, 10, ..., 10^7, and prints one row per checkpoint followed by
+model through N = 1, 3, 10, ..., 10^8, and prints one row per checkpoint followed by
 the lnN shape fits (``SHAPE:``) and their per-checkpoint residuals (``RESID:``).
 
 Shapes. Posterior and draw times (1,000 test points each) are fitted to

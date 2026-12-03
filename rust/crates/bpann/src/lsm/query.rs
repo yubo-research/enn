@@ -361,6 +361,11 @@ pub fn search_batch(
     let budget = if ctx.runs.is_empty() {
         0
     } else {
+        if n_query >= 16 {
+            for run in ctx.runs {
+                run.prefetch_nodes();
+            }
+        }
         leaf_budget(total_rows, ctx.leaves_per_ln_n)
     };
     let mut requests: Vec<(u16, u32, u32)> = Vec::with_capacity(n_query * budget);
