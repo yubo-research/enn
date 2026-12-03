@@ -4,7 +4,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use crate::error::BpannError;
-use crate::index::build::IndexHeader;
+use crate::index::header::IndexHeader;
 use crate::index::page::{write_pages_index, Page};
 
 #[cfg(test)]

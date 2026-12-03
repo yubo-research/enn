@@ -8,7 +8,7 @@ use ndarray::{Array1, Array2, ArrayView2};
 use crate::error::BpannError;
 use crate::index::tree::Tree;
 use crate::index::IncrementalIndex;
-use crate::large_n_search::{search_indexed_and_pending, SearchPendingArgs};
+use crate::large_n_search::{search_index_and_pending_rows, SearchPendingArgs};
 use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, TrainRowsAt, INDEX_BACKEND, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
@@ -441,6 +441,23 @@ fn trim_trailing_invalid_neighbor_cols(
                 .to_owned(),
         )
     }
+}
+
+pub fn search_indexed_and_pending(
+    backend: &BpannBackend,
+    query_rows: &[Vec<f64>],
+    dist2s: &mut Array2<f64>,
+    indices: &mut Array2<i64>,
+    args: SearchPendingArgs<'_>,
+) -> Result<(), BpannError> {
+    search_index_and_pending_rows(
+        &backend.index,
+        &backend.train_x,
+        query_rows,
+        dist2s,
+        indices,
+        args,
+    )
 }
 
 pub fn soft_sync_build(backend: &BpannBackend) -> Result<Option<IncrementalIndex>, BpannError> {

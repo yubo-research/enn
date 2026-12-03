@@ -1,4 +1,5 @@
 mod batch;
+mod computation;
 mod draw_compute;
 mod dual_api;
 mod light;
@@ -8,19 +9,12 @@ pub(crate) use neighbor::index_search;
 
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2};
 
-use self::batch::batch_posterior_warped;
-#[cfg(test)]
-use self::batch::{
-    assign_posterior_results, compute_batch_separate_neighbors, compute_batch_with_shared_neighbors,
-};
-use self::draw_compute::draw_from_internals;
 use self::neighbor::{get_conditional_neighbor_data, get_neighbor_data};
 use crate::draw::DrawInternals;
 use crate::error::{ENNError, EPS_VAR};
 use crate::model::EpistemicNearestNeighbors;
-use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
+use crate::params::{ENNParams, PosteriorFlags};
 use crate::stats::WeightedStats;
-use crate::traits::PosteriorComputation;
 
 pub(crate) fn se_from_variance_components(
     epistemic_var: f64,
@@ -36,75 +30,6 @@ pub(crate) fn se_from_variance_components(
         let se_epi = epistemic_var.sqrt() * y_scale;
         let se_ale = aleatoric_var.sqrt() * y_scale;
         (se, se_epi, se_ale)
-    }
-}
-
-impl PosteriorComputation for EpistemicNearestNeighbors {
-    fn posterior(
-        &self,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        self.posterior_warped(x, params, flags)
-    }
-
-    fn batch_posterior(
-        &self,
-        x: &ArrayView2<f64>,
-        paramss: &[ENNParams],
-        flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        batch_posterior_warped(self, x, paramss, flags)
-    }
-
-    fn posterior_function_draw(
-        &self,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        function_seeds: &[i64],
-        flags: &PosteriorFlags,
-    ) -> Result<(Array3<f64>, Vec<Vec<usize>>), ENNError> {
-        EpistemicNearestNeighbors::posterior_function_draw(self, x, params, function_seeds, flags)
-    }
-
-    fn conditional_posterior(
-        &self,
-        x_whatif: &ArrayView2<f64>,
-        y_whatif: &ArrayView2<f64>,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        self.conditional_posterior_warped(x_whatif, y_whatif, x, params, flags)
-    }
-
-    fn conditional_posterior_function_draw(
-        &self,
-        x_whatif: &ArrayView2<f64>,
-        y_whatif: &ArrayView2<f64>,
-        x: &ArrayView2<f64>,
-        params: &ENNParams,
-        function_seeds: &[i64],
-        flags: &PosteriorFlags,
-    ) -> Result<(Array3<f64>, Vec<Vec<usize>>), ENNError> {
-        if x_whatif.nrows() == 0 {
-            return EpistemicNearestNeighbors::posterior_function_draw(
-                self,
-                x,
-                params,
-                function_seeds,
-                flags,
-            );
-        }
-        let (y_z, _) = self.warp_observations(y_whatif, None)?;
-        let internals =
-            compute_conditional_posterior_internals(self, x, x_whatif, &y_z.view(), params, flags)?;
-        let draws = draw_from_internals(self, &internals, function_seeds)?;
-        let draws = self.calibrate_published_draws(draws, params, |bare| {
-            self.conditional_posterior(x_whatif, y_whatif, x, bare, flags)
-        })?;
-        Ok((draws, internals.idx))
     }
 }
 
@@ -186,7 +111,7 @@ fn stats_from_neighbor_weights(
     k: usize,
     num_metrics: usize,
     observation_noise: bool,
-    aleatoric_scale: f64,
+    params: &ENNParams,
     y_scale: &ArrayView1<f64>,
     y_scale_sq: &[f64],
 ) -> (
@@ -197,6 +122,8 @@ fn stats_from_neighbor_weights(
     Array2<f64>,
     Array2<f64>,
 ) {
+    let aleatoric_scale = params.aleatoric_variance_scale;
+    let tau = params.tau;
     let yvar_ref = yvar_neighbors.as_ref();
     let mut w_normalized = Array3::zeros((n_query, k, num_metrics));
     let mut l2 = Array2::zeros((n_query, num_metrics));
@@ -208,7 +135,7 @@ fn stats_from_neighbor_weights(
     for i in 0..n_query {
         for m in 0..num_metrics {
             let base_idx = i * k;
-            let norm: f64 = (0..k).map(|j| w[[base_idx + j, m]]).sum();
+            let norm = tau + (0..k).map(|j| w[[base_idx + j, m]]).sum::<f64>();
             let inv_norm = 1.0 / norm;
 
             let mut l2_sq = 0.0;
@@ -305,7 +232,7 @@ pub fn compute_weighted_stats_impl(
         k,
         num_metrics,
         observation_noise,
-        aleatoric_scale,
+        params,
         y_scale,
         &y_scale_sq,
     );
@@ -329,7 +256,7 @@ pub fn compute_posterior_internals(
     crate::util::check_finite_query(x)?;
 
     if model.num_obs() == 0 {
-        return Ok(empty_posterior_internals(model, x.nrows()));
+        return Ok(empty_posterior_internals(model, x.nrows(), params.tau));
     }
 
     let neighbor_data = get_neighbor_data(model, x, params, flags.exclude_nearest)?;
@@ -345,7 +272,7 @@ pub fn compute_posterior_internals(
         };
         compute_weighted_posterior(model, wp_data, None)
     } else {
-        Ok(empty_posterior_internals(model, x.nrows()))
+        Ok(empty_posterior_internals(model, x.nrows(), params.tau))
     }
 }
 
@@ -439,22 +366,45 @@ pub fn compute_conditional_posterior_internals(
         };
         compute_weighted_posterior(model, wp_data, Some(&y_scale_cond.view()))
     } else {
-        Ok(empty_posterior_internals(model, batch_size))
+        Ok(empty_posterior_internals(model, batch_size, params.tau))
     }
 }
 
 pub fn empty_posterior_internals(
     model: &EpistemicNearestNeighbors,
     batch_size: usize,
+    tau: f64,
 ) -> DrawInternals {
+    let metrics = model.num_metrics();
+    if tau == 0.0 {
+        return DrawInternals::new(
+            vec![vec![]; batch_size],
+            Array3::zeros((batch_size, 0, metrics)),
+            Array2::ones((batch_size, metrics)),
+            Array2::zeros((batch_size, metrics)),
+            Array2::ones((batch_size, metrics)),
+            Array2::ones((batch_size, metrics)),
+            Array2::zeros((batch_size, metrics)),
+        );
+    }
+    let y_scale = model.y_scale();
+    let mut se = Array2::zeros((batch_size, metrics));
+    let mut se_epi = Array2::zeros((batch_size, metrics));
+    for i in 0..batch_size {
+        for m in 0..metrics {
+            let (se_val, se_epi_val, _) = se_from_variance_components(1.0 / tau, 0.0, y_scale[m]);
+            se[[i, m]] = se_val;
+            se_epi[[i, m]] = se_epi_val;
+        }
+    }
     DrawInternals::new(
         vec![vec![]; batch_size],
-        Array3::zeros((batch_size, 0, model.num_metrics())),
-        Array2::ones((batch_size, model.num_metrics())),
-        Array2::zeros((batch_size, model.num_metrics())),
-        Array2::ones((batch_size, model.num_metrics())),
-        Array2::ones((batch_size, model.num_metrics())),
-        Array2::zeros((batch_size, model.num_metrics())),
+        Array3::zeros((batch_size, 0, metrics)),
+        Array2::zeros((batch_size, metrics)),
+        Array2::zeros((batch_size, metrics)),
+        se,
+        se_epi,
+        Array2::zeros((batch_size, metrics)),
     )
 }
 
@@ -473,3 +423,7 @@ mod tests_conditional;
 #[cfg(test)]
 #[path = "posterior/tests_y_bounds.rs"]
 mod tests_y_bounds;
+
+#[cfg(test)]
+#[path = "posterior/tests_tau.rs"]
+mod tests_tau;

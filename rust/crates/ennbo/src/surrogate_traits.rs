@@ -66,8 +66,6 @@ pub trait Surrogate: Send + Sync {
     fn observation_row_x(&self, idx: usize) -> Result<Array1<f64>, ENNError>;
     fn observation_row_y(&self, idx: usize) -> Result<Array1<f64>, ENNError>;
     fn observations_y(&self) -> Result<Option<Array2<f64>>, ENNError>;
-    fn naturalize_observations_y(&self, y_warped: Array2<f64>) -> Array2<f64>;
-    fn warp_observations_y(&self, y: &ArrayView2<f64>) -> Result<Array2<f64>, ENNError>;
     fn observations_x(&self) -> Result<Option<Array2<f64>>, ENNError>;
     fn schedule_background_flush(&self) -> Result<(), ENNError>;
     fn wait_for_background_flush(&self) -> Result<(), ENNError>;

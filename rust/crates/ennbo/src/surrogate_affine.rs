@@ -40,14 +40,11 @@ pub(crate) struct NormalColumns {
 pub(crate) fn apply_normal_columns(
     cal: &AffineCalibrator,
     normal: NormalColumns,
-    y_bounds: &Array2<f64>,
 ) -> Result<NormalColumns, ENNError> {
     let c = crate::calibration::coeff_slice(&cal.c)?;
-    let se = crate::calibration::scale_matrix_columns(&normal.se, c)?;
-    let mu = cal.map_mu(&normal.mu, Some(y_bounds), Some(&se))?;
     Ok(NormalColumns {
-        mu,
-        se,
+        mu: cal.map_mu(&normal.mu)?,
+        se: crate::calibration::scale_matrix_columns(&normal.se, c)?,
         se_epi: crate::calibration::scale_matrix_columns(&normal.se_epi, c)?,
         se_ale: crate::calibration::scale_matrix_columns(&normal.se_ale, c)?,
     })
@@ -56,7 +53,6 @@ pub(crate) fn apply_normal_columns(
 pub(crate) fn calibrate_normal(
     cal: &AffineCalibrator,
     out: &mut crate::params::ENNNormal,
-    y_bounds: &Array2<f64>,
 ) -> Result<(), ENNError> {
     let scaled = apply_normal_columns(
         cal,
@@ -66,7 +62,6 @@ pub(crate) fn calibrate_normal(
             se_epi: to_2d(&out.se_epi)?,
             se_ale: to_2d(&out.se_ale)?,
         },
-        y_bounds,
     )?;
     out.mu = scaled.mu.into_dyn();
     out.se = scaled.se.into_dyn();
@@ -79,8 +74,6 @@ pub fn apply_draws(
     cal: &AffineCalibrator,
     draws: &Array3<f64>,
     mu: &Array2<f64>,
-    se: &Array2<f64>,
-    y_bounds: &Array2<f64>,
 ) -> Result<Array3<f64>, ENNError> {
     let mut out = draws.clone();
     for seed in 0..draws.shape()[0] {
@@ -90,23 +83,19 @@ pub fn apply_draws(
             crate::calibration::coeff_slice(&cal.c)?,
             draws.slice(ndarray::s![seed, .., ..]),
             mu.view(),
-            Some(y_bounds),
-            Some(se),
         )?;
         out.slice_mut(ndarray::s![seed, .., ..]).assign(&mapped);
     }
     Ok(out)
 }
 
-pub(crate) fn calibrate_natural_draws(
+pub(crate) fn calibrate_latent_draws(
     cal: &AffineCalibrator,
     draws: Array3<f64>,
     uncalibrated: &crate::params::ENNNormal,
-    y_bounds: &Array2<f64>,
 ) -> Result<Array3<f64>, ENNError> {
     let mu = to_2d(&uncalibrated.mu)?;
-    let se = to_2d(&uncalibrated.se)?;
-    apply_draws(cal, &draws, &mu, &se, y_bounds)
+    apply_draws(cal, &draws, &mu)
 }
 
 fn to_2d(arr: &ndarray::ArrayD<f64>) -> Result<Array2<f64>, ENNError> {

@@ -1,42 +1,14 @@
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2};
 
 use super::EpistemicNearestNeighbors;
 use crate::backend::{EnnBackend, TrainRowsAtResult};
 use crate::error::ENNError;
-use crate::input_history::{InputHistory, ORIGINAL_OUTPUTS_FILE};
 use crate::layout::EnnLayout;
 use crate::metric_auto::MetricLearning;
 use crate::store_identity::{claim_store_dir, StoreIdentity};
-use crate::y_bounds::{is_identity_bounds, resolve_y_bounds, warp_y, warp_yvar};
+use crate::y_bounds::resolve_y_bounds;
 
 impl EpistemicNearestNeighbors {
-    pub(crate) fn store_original_outputs(
-        &mut self,
-        rows: Option<Array2<f64>>,
-        reopen: bool,
-    ) -> Result<(), ENNError> {
-        let Some(rows) = rows else {
-            return Ok(());
-        };
-        let work_dir = self.layout.work_dir();
-        self.original_y = if reopen {
-            let history =
-                InputHistory::recover(work_dir, ORIGINAL_OUTPUTS_FILE, self.backend.len())?;
-            Some(history.ok_or_else(|| {
-                ENNError::InvalidParameter(
-                    "original inputs: missing original rows for disk model".into(),
-                )
-            })?)
-        } else {
-            Some(InputHistory::create(
-                work_dir,
-                ORIGINAL_OUTPUTS_FILE,
-                &rows.view(),
-            )?)
-        };
-        Ok(())
-    }
-
     pub fn new_empty_with_y_bounds(
         num_dim: usize,
         num_metrics: usize,
@@ -57,7 +29,6 @@ impl EpistemicNearestNeighbors {
         )?;
         let auto = layout.metric_learning() == MetricLearning::Auto;
         let mut model = Self {
-            original_y: None,
             layout,
             backend,
             num_obs: 0,
@@ -79,47 +50,8 @@ impl EpistemicNearestNeighbors {
                 &Array2::zeros((0, num_metrics)).view(),
             )?;
         }
-        if !is_identity_bounds(&model.y_bounds) {
-            model.original_y = Some(InputHistory::create(
-                model.layout.work_dir(),
-                ORIGINAL_OUTPUTS_FILE,
-                &Array2::zeros((0, num_metrics)).view(),
-            )?);
-        }
         identity.commit(model.layout.work_dir())?;
         Ok(model)
-    }
-
-    pub(crate) fn ingress_warp_owned(
-        train_y: Array2<f64>,
-        train_yvar: Option<Array2<f64>>,
-        y_bounds: &Array2<f64>,
-    ) -> Result<(Array2<f64>, Option<Array2<f64>>), ENNError> {
-        if is_identity_bounds(y_bounds) {
-            return Ok((train_y, train_yvar));
-        }
-        let z = warp_y(train_y.view(), y_bounds)?;
-        let zvar = match train_yvar {
-            Some(yv) => Some(warp_yvar(train_y.view(), yv.view(), y_bounds)?),
-            None => None,
-        };
-        Ok((z, zvar))
-    }
-
-    pub fn warp_observations(
-        &self,
-        y: &ArrayView2<f64>,
-        yvar: Option<&ArrayView2<f64>>,
-    ) -> Result<(Array2<f64>, Option<Array2<f64>>), ENNError> {
-        if is_identity_bounds(&self.y_bounds) {
-            return Ok((y.to_owned(), yvar.map(|v| v.to_owned())));
-        }
-        let z = warp_y(*y, &self.y_bounds)?;
-        let zvar = match yvar {
-            Some(yv) => Some(warp_yvar(*y, *yv, &self.y_bounds)?),
-            None => None,
-        };
-        Ok((z, zvar))
     }
 
     pub fn y_bounds(&self) -> &Array2<f64> {
@@ -127,43 +59,7 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
-        let (x, y_z, yvar_z) = self.rows().train_rows_at(indices)?;
-        if is_identity_bounds(&self.y_bounds) {
-            return Ok((x, y_z, yvar_z));
-        }
-        let y = self
-            .original_y
-            .as_ref()
-            .ok_or_else(|| {
-                crate::error::ENNError::InvalidParameter("missing original outputs".into())
-            })?
-            .gather(indices)?;
-        let yvar = match yvar_z {
-            Some(zv) => {
-                let mut yv = Array2::zeros(zv.raw_dim());
-                for i in 0..y.nrows() {
-                    for j in 0..y.ncols() {
-                        let d = crate::y_bounds::d_inv_dz(
-                            y_z[[i, j]],
-                            self.y_bounds[[j, 0]],
-                            self.y_bounds[[j, 1]],
-                        )
-                        .abs();
-                        yv[[i, j]] = zv[[i, j]] * d * d;
-                    }
-                }
-                Some(yv)
-            }
-            None => None,
-        };
-        Ok((x, y, yvar))
-    }
-
-    pub fn row_y_natural(&self, i: usize) -> Result<Array1<f64>, ENNError> {
-        if let Some(history) = &self.original_y {
-            return Ok(history.gather(&[i])?.row(0).to_owned());
-        }
-        self.rows().row_y(i)
+        self.rows().train_rows_at(indices)
     }
 }
 
@@ -189,9 +85,9 @@ mod tests {
     }
 
     #[test]
-    fn row_y_natural_inverse_warps_logit_storage() {
-        let train_x = array![[0.0], [1.0]];
-        let train_y = array![[0.2], [0.8]];
+    fn rows_on_the_bounds_are_stored_as_given() {
+        let train_x = array![[0.0], [1.0], [0.5]];
+        let train_y = array![[0.0], [1.0], [0.25]];
         let bounds = array![[0.0, 1.0]];
         let dir = tempfile::tempdir().unwrap();
         let model = EpistemicNearestNeighbors::new_with_storage(
@@ -202,12 +98,8 @@ mod tests {
             Some(bounds),
         )
         .unwrap();
-        let y0 = model.row_y_natural(0).unwrap();
-        let y1 = model.row_y_natural(1).unwrap();
-        assert!((y0[0] - 0.2).abs() < 1e-12);
-        assert!((y1[0] - 0.8).abs() < 1e-12);
-
-        let stored = model.rows().row_y(0).unwrap();
-        assert!((stored[0] - y0[0]).abs() > 1e-6);
+        let (_, y, _) = model.train_rows_at(&[0, 1, 2]).unwrap();
+        assert_eq!(y, train_y);
+        assert_eq!(model.rows().row_y(1).unwrap()[0], 1.0);
     }
 }

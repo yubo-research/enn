@@ -7,6 +7,7 @@ use crate::candidates::{
 use crate::config::InitStrategy;
 use crate::error::ENNError;
 use crate::optimizer::{Optimizer, Telemetry};
+pub use crate::strategy_state::{InitStrategyState, Strategy, TurboStrategyState};
 
 mod select;
 use select::select_arms;
@@ -15,37 +16,6 @@ use select::{
     select_by_indices, select_with_pareto, select_with_random, select_with_thompson,
     select_with_ucb,
 };
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct InitStrategyState {
-    pub strategy_type: InitStrategy,
-    pub num_init: usize,
-    pub completed: usize,
-}
-
-impl InitStrategyState {
-    pub fn new(strategy_type: InitStrategy, num_init: usize) -> Self {
-        Self {
-            strategy_type,
-            num_init,
-            completed: 0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct TurboStrategyState;
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub enum Strategy {
-    Init(InitStrategyState),
-    Turbo(TurboStrategyState),
-    Hybrid {
-        init: InitStrategyState,
-        turbo: TurboStrategyState,
-        in_init: bool,
-    },
-}
 
 impl Strategy {
     pub fn init(strategy_type: InitStrategy, num_init: usize) -> Self {

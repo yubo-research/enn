@@ -4,7 +4,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::Path;
 
 use crate::error::BpannError;
-use crate::index::build::IndexHeader;
+use crate::index::header::IndexHeader;
 use crate::index::page::Page;
 use crate::index::persist_atomic::{persist_index_files_with, skip_edges_bytes};
 use crate::index::tree::Tree;

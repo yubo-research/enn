@@ -17,11 +17,12 @@ _FAST_KWARGS = {
 }
 
 _EVAL_RE = re.compile(
-    r"EVAL: model = (unbounded|y_bounds_\([^)]+\)) "
+    r"EVAL: model = (unbounded|y_bounds_\[[^\]]+\]) "
     r"SMALLER\(rmse\) = \d+\.\d{4} SMALLER\(mae\) = \d+\.\d{4} "
     r"SMALLER\(nll\) = -?\d+\.\d{4} "
-    r"SMALLER\(frac_nonpos_mu\) = \d+\.\d{4} "
-    r"SMALLER\(frac_nonpos_samples\) = \d+\.\d{4} "
+    r"LARGER\(coverage90\) = \d+\.\d{4} "
+    r"frac_test_at_bound = \d+\.\d{4} "
+    r"frac_samples_at_bound = \d+\.\d{4} "
     r"SMALLER\(frac_oob_samples\) = \d+\.\d{4}"
 )
 
@@ -34,8 +35,9 @@ def _assert_finite_metrics(metrics) -> None:
 
 def _assert_bounded_support(bounded, lo: float, hi: float) -> None:
     assert bounded.frac_oob_samples == 0.0
-    if lo == 0.0 and hi == np.inf:
-        assert bounded.frac_nonpos_samples == 0.0
+    assert 0.0 <= bounded.coverage90 <= 1.0
+    if bounded.frac_test_at_bound > 0.0:
+        assert bounded.frac_samples_at_bound > 0.0
 
 
 def _assert_matched_seed_reproducible(compare_fn, *args, **kwargs) -> None:
@@ -46,17 +48,18 @@ def _assert_matched_seed_reproducible(compare_fn, *args, **kwargs) -> None:
         assert getattr(first[1], field) == getattr(second[1], field)
 
 
-def test_make_positive_1d_xy_is_strictly_positive():
+def test_make_positive_1d_xy_is_nonnegative_with_mass_at_zero():
     from ops.qa import make_positive_1d_xy
 
     rng = np.random.default_rng(0)
     x, y = make_positive_1d_xy(32, rng)
     assert x.shape == (32, 1)
     assert y.shape == (32, 1)
-    assert np.all(y > 0.0)
+    assert np.all(y >= 0.0)
+    assert np.any(y == 0.0)
 
 
-def test_make_bounded_1d_xy_respects_open_interval():
+def test_make_bounded_1d_xy_respects_closed_interval():
     from ops.qa import make_bounded_1d_xy
 
     rng = np.random.default_rng(1)
@@ -72,9 +75,9 @@ def test_make_bounded_1d_xy_respects_open_interval():
     for lo, hi in cases:
         _, y = make_bounded_1d_xy(40, rng, lo, hi, y_scale=3.0, y_center=-1.5)
         if np.isfinite(lo):
-            assert np.all(y > lo), (lo, hi)
+            assert np.all(y >= lo), (lo, hi)
         if np.isfinite(hi):
-            assert np.all(y < hi), (lo, hi)
+            assert np.all(y <= hi), (lo, hi)
 
 
 def test_y_bounds_cli_prints_both_models():
@@ -105,7 +108,7 @@ def test_y_bounds_cli_prints_both_models():
     assert _EVAL_RE.fullmatch(lines[1])
     assert _EVAL_RE.fullmatch(lines[2])
     assert "model = unbounded" in lines[1]
-    assert "model = y_bounds_(0,inf)" in lines[2]
+    assert "model = y_bounds_[0,inf]" in lines[2]
 
 
 def test_compare_unbounded_vs_bounded_zero_inf():

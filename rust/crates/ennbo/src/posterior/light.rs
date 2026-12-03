@@ -51,7 +51,7 @@ fn fill_neighbor_weights(
     params: &ENNParams,
     weights: &mut [f64],
 ) -> f64 {
-    let mut norm = 0.0;
+    let mut norm = params.tau;
     for (weight, &distance) in weights.iter_mut().zip(distances.iter()) {
         *weight = 1.0
             / (EPS_VAR
@@ -127,7 +127,7 @@ pub(crate) fn compute_posterior_light(
 
     let batch_size = x.nrows();
     if model.num_obs() == 0 {
-        let internals = empty_posterior_internals(model, batch_size);
+        let internals = empty_posterior_internals(model, batch_size, params.tau);
         return Ok((
             internals.mu,
             internals.se,
@@ -139,7 +139,7 @@ pub(crate) fn compute_posterior_light(
 
     let search_k = neighbor_search_k(model, params, flags.exclude_nearest)?;
     if search_k == 0 {
-        let internals = empty_posterior_internals(model, batch_size);
+        let internals = empty_posterior_internals(model, batch_size, params.tau);
         return Ok((
             internals.mu,
             internals.se,
@@ -153,7 +153,7 @@ pub(crate) fn compute_posterior_light(
 
     let k = usable_neighbor_count(&idx_full, params);
     if k == 0 {
-        let internals = empty_posterior_internals(model, batch_size);
+        let internals = empty_posterior_internals(model, batch_size, params.tau);
         return Ok((
             internals.mu,
             internals.se,

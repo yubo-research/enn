@@ -16,16 +16,6 @@ def _column(arr: np.ndarray) -> np.ndarray:
     return out
 
 
-def _bounds(y_bounds: np.ndarray | None) -> np.ndarray | None:
-    if y_bounds is None:
-        return None
-    return np.asarray(y_bounds, dtype=float)
-
-
-def _array(arr: np.ndarray | None) -> np.ndarray | None:
-    return None if arr is None else np.asarray(arr, dtype=float)
-
-
 @dataclass
 class AffineCalibrator:
     a: np.ndarray
@@ -72,7 +62,7 @@ class AffineCalibrator:
         from enn._rust import affine_apply
 
         mu_p, se_p, se_epi_p, se_ale_p = affine_apply(
-            self.a, self.b, self.c, mu, se_epi, se_ale, _bounds(normal.y_bounds)
+            self.a, self.b, self.c, mu, se_epi, se_ale
         )
         return ENNNormal(
             mu=np.asarray(mu_p, dtype=float),
@@ -83,25 +73,12 @@ class AffineCalibrator:
             y_bounds=normal.y_bounds,
         )
 
-    def map_mu(
-        self,
-        mu: np.ndarray,
-        y_bounds: np.ndarray | None = None,
-        se: np.ndarray | None = None,
-    ) -> np.ndarray:
+    def map_mu(self, mu: np.ndarray) -> np.ndarray:
         from enn._rust import affine_map_mu
 
-        return affine_map_mu(
-            self.a, self.b, np.asarray(mu, dtype=float), _bounds(y_bounds), _array(se)
-        )
+        return affine_map_mu(self.a, self.b, np.asarray(mu, dtype=float))
 
-    def map_draws(
-        self,
-        draws: np.ndarray,
-        mu: np.ndarray,
-        y_bounds: np.ndarray | None = None,
-        se: np.ndarray | None = None,
-    ) -> np.ndarray:
+    def map_draws(self, draws: np.ndarray, mu: np.ndarray) -> np.ndarray:
         from enn._rust import affine_map_draws
 
         return affine_map_draws(
@@ -110,8 +87,6 @@ class AffineCalibrator:
             self.c,
             np.asarray(draws, dtype=float),
             np.asarray(mu, dtype=float),
-            _bounds(y_bounds),
-            _array(se),
         )
 
 
@@ -133,6 +108,7 @@ def fit_affine_calibrator(
         int(num_samples),
         int(seed),
         bool(observation_noise),
+        float(params.tau),
     )
     return AffineCalibrator(
         a=np.asarray(a, dtype=float),

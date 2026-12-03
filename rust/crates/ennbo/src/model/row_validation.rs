@@ -2,7 +2,7 @@ use ndarray::{Array2, ArrayView2};
 
 use super::EpistemicNearestNeighbors;
 use crate::error::ENNError;
-use crate::y_bounds::resolve_y_bounds;
+use crate::y_bounds::{resolve_y_bounds, validate_y_in_bounds};
 
 impl EpistemicNearestNeighbors {
     pub(super) fn validate_shapes(
@@ -35,8 +35,7 @@ impl EpistemicNearestNeighbors {
     ) -> Result<(), ENNError> {
         Self::validate_shapes(train_x, train_y, train_yvar)?;
         let bounds = resolve_y_bounds(y_bounds, train_y.ncols())?;
-        let owned_yvar = train_yvar.map(|v| v.to_owned());
-        Self::ingress_warp_owned(train_y.to_owned(), owned_yvar, &bounds).map(|_| ())
+        validate_y_in_bounds(*train_y, &bounds)
     }
 
     fn validate_add(
@@ -81,11 +80,11 @@ impl EpistemicNearestNeighbors {
         train_x: &ArrayView2<f64>,
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
-    ) -> Result<(Array2<f64>, Option<Array2<f64>>), ENNError> {
+    ) -> Result<(), ENNError> {
         if let Some(err) = self.validate_add(train_x, train_y, train_yvar) {
             return Err(err);
         }
-        self.warp_observations(train_y, train_yvar)
+        validate_y_in_bounds(*train_y, &self.y_bounds)
     }
 }
 

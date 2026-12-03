@@ -261,3 +261,13 @@ def test_categorical_rows_work_with_and_without_weighting(weighting):
     )
     assert len(model) == 40
     assert bool(model.tied_dims) is weighting
+
+
+def test_encoded_view_finalized_without_source_drops_ties():
+    from enn.enn.cat_ties import attach_tied_dims
+
+    source = attach_tied_dims(np.eye(2), ((0, 1),))
+    view = source[:1]
+    view.__array_finalize__(None)
+    assert view.tied_dims == ()
+    assert source.tied_dims == ((0, 1),)

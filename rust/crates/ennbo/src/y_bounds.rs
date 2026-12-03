@@ -1,6 +1,7 @@
-use ndarray::{Array2, ArrayView2, Zip};
+use ndarray::{Array2, Array3, ArrayView2};
 
 use crate::error::ENNError;
+use crate::normal_cdf::log_ndtr;
 
 pub fn unbounded_bounds(num_metrics: usize) -> Array2<f64> {
     let mut b = Array2::zeros((num_metrics, 2));
@@ -53,10 +54,7 @@ pub fn validate_bounds(bounds: &Array2<f64>, num_metrics: usize) -> Result<(), E
     Ok(())
 }
 
-pub fn validate_y_in_open_interval(
-    y: ArrayView2<f64>,
-    bounds: &Array2<f64>,
-) -> Result<(), ENNError> {
+pub fn validate_y_in_bounds(y: ArrayView2<f64>, bounds: &Array2<f64>) -> Result<(), ENNError> {
     if y.ncols() != bounds.nrows() {
         return Err(ENNError::InvalidShape {
             expected: vec![y.nrows(), bounds.nrows()],
@@ -73,14 +71,9 @@ pub fn validate_y_in_open_interval(
                     "y[{i},{j}]={v} is not finite"
                 )));
             }
-            if a.is_finite() && v <= a {
+            if v < a || v > b {
                 return Err(ENNError::InvalidParameter(format!(
-                    "y[{i},{j}]={v} is not strictly above lower bound {a}"
-                )));
-            }
-            if b.is_finite() && v >= b {
-                return Err(ENNError::InvalidParameter(format!(
-                    "y[{i},{j}]={v} is not strictly below upper bound {b}"
+                    "y[{i},{j}]={v} is outside y_bounds [{a}, {b}]"
                 )));
             }
         }
@@ -89,157 +82,44 @@ pub fn validate_y_in_open_interval(
 }
 
 #[inline]
-fn warp_scalar(y: f64, a: f64, b: f64) -> Result<f64, ENNError> {
-    let z = match (a.is_finite(), b.is_finite()) {
-        (false, false) => y,
-        (true, false) => (y - a).ln(),
-        (false, true) => -(b - y).ln(),
-        (true, true) => {
-            let u = (y - a) / (b - a);
-            (u / (1.0 - u)).ln()
-        }
-    };
-    if z.is_finite() {
-        Ok(z)
-    } else {
-        Err(ENNError::InvalidParameter(format!(
-            "warped z={z} is not finite for y={y} bounds=({a},{b})"
-        )))
-    }
+pub fn clip_scalar(v: f64, a: f64, b: f64) -> f64 {
+    v.clamp(a, b)
 }
 
-#[inline]
-fn inv_scalar(z: f64, a: f64, b: f64) -> f64 {
-    match (a.is_finite(), b.is_finite()) {
-        (false, false) => z,
-        (true, false) => a + z.exp(),
-        (false, true) => b - (-z).exp(),
-        (true, true) => {
-            let s = 1.0 / (1.0 + (-z).exp());
-            a + (b - a) * s
-        }
-    }
-}
-
-#[inline]
-pub fn d_inv_dz(z: f64, a: f64, b: f64) -> f64 {
-    match (a.is_finite(), b.is_finite()) {
-        (false, false) => 1.0,
-        (true, false) => z.exp(),
-        (false, true) => (-z).exp(),
-        (true, true) => {
-            let s = 1.0 / (1.0 + (-z).exp());
-            (b - a) * s * (1.0 - s)
-        }
-    }
-}
-
-#[inline]
-fn d_warp_dy(y: f64, a: f64, b: f64) -> Result<f64, ENNError> {
-    let d = match (a.is_finite(), b.is_finite()) {
-        (false, false) => 1.0,
-        (true, false) => 1.0 / (y - a),
-        (false, true) => 1.0 / (b - y),
-        (true, true) => {
-            let u = (y - a) / (b - a);
-            1.0 / ((b - a) * u * (1.0 - u))
-        }
-    };
-    if d.is_finite() {
-        Ok(d)
-    } else {
-        Err(ENNError::InvalidParameter(format!(
-            "dφ/dy={d} is not finite for y={y} bounds=({a},{b})"
-        )))
-    }
-}
-
-pub fn warp_y(y: ArrayView2<f64>, bounds: &Array2<f64>) -> Result<Array2<f64>, ENNError> {
-    validate_y_in_open_interval(y, bounds)?;
-    let mut z = Array2::zeros(y.raw_dim());
-    for i in 0..y.nrows() {
-        for j in 0..y.ncols() {
-            z[[i, j]] = warp_scalar(y[[i, j]], bounds[[j, 0]], bounds[[j, 1]])?;
-        }
-    }
-    Ok(z)
-}
-
-pub fn inv_y(z: ArrayView2<f64>, bounds: &Array2<f64>) -> Array2<f64> {
-    let mut y = Array2::zeros(z.raw_dim());
-    for i in 0..z.nrows() {
-        for j in 0..z.ncols() {
-            y[[i, j]] = inv_scalar(z[[i, j]], bounds[[j, 0]], bounds[[j, 1]]);
-        }
-    }
-    y
-}
-
-pub fn warp_yvar(
-    y: ArrayView2<f64>,
-    yvar: ArrayView2<f64>,
-    bounds: &Array2<f64>,
-) -> Result<Array2<f64>, ENNError> {
-    if y.shape() != yvar.shape() {
-        return Err(ENNError::InvalidShape {
-            expected: y.shape().to_vec(),
-            got: yvar.shape().to_vec(),
-        });
-    }
-    validate_y_in_open_interval(y, bounds)?;
-    let mut out = Array2::zeros(yvar.raw_dim());
-    for i in 0..y.nrows() {
-        for j in 0..y.ncols() {
-            let d = d_warp_dy(y[[i, j]], bounds[[j, 0]], bounds[[j, 1]])?;
-            let v = d * d * yvar[[i, j]];
-            if !v.is_finite() {
-                return Err(ENNError::InvalidParameter(format!(
-                    "warped yvar[{i},{j}]={v} is not finite"
-                )));
-            }
-            out[[i, j]] = v;
-        }
-    }
-    Ok(out)
-}
-
-pub fn naturalize_mu_se(
-    mu_z: &mut Array2<f64>,
-    se_z: &mut Array2<f64>,
-    se_epi_z: &mut Array2<f64>,
-    se_ale_z: &mut Array2<f64>,
-    bounds: &Array2<f64>,
-) {
-    if is_identity_bounds(bounds) {
-        return;
-    }
-    Zip::from(mu_z.rows_mut())
-        .and(se_z.rows_mut())
-        .and(se_epi_z.rows_mut())
-        .and(se_ale_z.rows_mut())
-        .for_each(|mut mu_row, mut se_row, mut epi_row, mut ale_row| {
-            for j in 0..mu_row.len() {
-                let a = bounds[[j, 0]];
-                let b = bounds[[j, 1]];
-                let z = mu_row[j];
-                let jac = d_inv_dz(z, a, b).abs();
-                mu_row[j] = inv_scalar(z, a, b);
-                se_row[j] *= jac;
-                epi_row[j] *= jac;
-                ale_row[j] *= jac;
-            }
-        });
-}
-
-pub fn inv_last_axis(values: &mut Array2<f64>, bounds: &Array2<f64>) {
+pub fn clip_last_axis(values: &mut Array2<f64>, bounds: &Array2<f64>) {
     if is_identity_bounds(bounds) {
         return;
     }
     for mut row in values.rows_mut() {
         for j in 0..row.len() {
-            row[j] = inv_scalar(row[j], bounds[[j, 0]], bounds[[j, 1]]);
+            row[j] = clip_scalar(row[j], bounds[[j, 0]], bounds[[j, 1]]);
         }
     }
+}
+
+pub fn clip_draws_3d(draws: &mut Array3<f64>, bounds: &Array2<f64>) {
+    if is_identity_bounds(bounds) {
+        return;
+    }
+    for mut sample in draws.axis_iter_mut(ndarray::Axis(0)) {
+        for mut row in sample.rows_mut() {
+            for j in 0..row.len() {
+                row[j] = clip_scalar(row[j], bounds[[j, 0]], bounds[[j, 1]]);
+            }
+        }
+    }
+}
+
+#[inline]
+pub fn censored_normal_logpdf(y: f64, mu: f64, se: f64, a: f64, b: f64) -> f64 {
+    if a.is_finite() && y <= a {
+        return log_ndtr((a - mu) / se);
+    }
+    if b.is_finite() && y >= b {
+        return log_ndtr((mu - b) / se);
+    }
+    let r = (y - mu) / se;
+    -0.5 * (2.0 * std::f64::consts::PI).ln() - se.ln() - 0.5 * r * r
 }
 
 pub fn bounds_match(a: &Array2<f64>, b: &Array2<f64>) -> bool {
@@ -273,48 +153,23 @@ mod tests {
     use ndarray::array;
 
     #[test]
-    fn identity_roundtrip() {
-        let b = unbounded_bounds(2);
-        let y = array![[1.0, -2.0], [0.5, 3.0]];
-        let z = warp_y(y.view(), &b).unwrap();
-        assert_eq!(z, y);
-        assert_eq!(inv_y(z.view(), &b), y);
-    }
-
-    #[test]
-    fn log_and_neglog_and_logit_roundtrip() {
-        let b = array![[0.0, f64::INFINITY], [f64::NEG_INFINITY, 5.0], [0.0, 1.0]];
-        let y = array![[0.1, 4.0, 0.25], [2.0, 1.0, 0.75]];
-        let z = warp_y(y.view(), &b).unwrap();
-        let y2 = inv_y(z.view(), &b);
-        for (a, c) in y.iter().zip(y2.iter()) {
-            assert!((a - c).abs() < 1e-12, "{a} vs {c}");
-        }
-    }
-
-    #[test]
-    fn oob_rejected() {
-        let b = array![[0.0, 1.0]];
-        let err = warp_y(array![[0.0]].view(), &b).unwrap_err();
-        assert!(err.to_string().contains("strictly above"));
-        let err = warp_y(array![[1.0]].view(), &b).unwrap_err();
-        assert!(err.to_string().contains("strictly below"));
-    }
-
-    #[test]
-    fn jacobian_yvar_log() {
-        let b = array![[0.0, f64::INFINITY]];
-        let y = array![[2.0]];
-        let yvar = array![[0.25]];
-
-        let zv = warp_yvar(y.view(), yvar.view(), &b).unwrap();
-        assert!((zv[[0, 0]] - 0.0625).abs() < 1e-15);
+    fn closed_interval_accepts_the_bounds_and_rejects_beyond() {
+        let b = array![[0.0, 1.0], [0.0, f64::INFINITY]];
+        assert!(validate_y_in_bounds(array![[0.0, 0.0], [1.0, 1e9]].view(), &b).is_ok());
+        let err = validate_y_in_bounds(array![[-1e-12, 0.5]].view(), &b).unwrap_err();
+        assert!(err.to_string().contains("outside y_bounds"));
+        assert!(validate_y_in_bounds(array![[0.5, -0.1]].view(), &b).is_err());
+        assert!(validate_y_in_bounds(array![[0.5, f64::NAN]].view(), &b).is_err());
+        assert!(validate_y_in_bounds(array![[0.5]].view(), &b).is_err());
     }
 
     #[test]
     fn strict_shape_no_broadcast() {
         let b = array![[0.0, 1.0]];
         assert!(validate_bounds(&b, 2).is_err());
+        assert!(validate_bounds(&array![[1.0, 1.0]], 1).is_err());
+        assert!(validate_bounds(&array![[f64::NAN, 1.0]], 1).is_err());
+        assert!(validate_bounds(&array![[1.0, f64::NEG_INFINITY]], 1).is_err());
     }
 
     #[test]
@@ -325,71 +180,42 @@ mod tests {
     }
 
     #[test]
-    fn d_inv_dz_matches_inverse_of_d_warp_dy() {
-        assert!((d_inv_dz(1.5, f64::NEG_INFINITY, f64::INFINITY) - 1.0).abs() < 1e-15);
-
-        let y = 3.0_f64;
-        let a = 1.0_f64;
-        let z = (y - a).ln();
-        let dinv = d_inv_dz(z, a, f64::INFINITY);
-        let dwarp = d_warp_dy(y, a, f64::INFINITY).unwrap();
-        assert!(
-            (dinv * dwarp - 1.0).abs() < 1e-12,
-            "dinv={dinv} dwarp={dwarp}"
-        );
-
-        let b = 5.0_f64;
-        let y = 2.0_f64;
-        let z = -(b - y).ln();
-        let dinv = d_inv_dz(z, f64::NEG_INFINITY, b);
-        let dwarp = d_warp_dy(y, f64::NEG_INFINITY, b).unwrap();
-        assert!((dinv * dwarp - 1.0).abs() < 1e-12);
-
-        let y = 0.25_f64;
-        let z = (y / (1.0 - y)).ln();
-        let dinv = d_inv_dz(z, 0.0, 1.0);
-        let dwarp = d_warp_dy(y, 0.0, 1.0).unwrap();
-        assert!((dinv * dwarp - 1.0).abs() < 1e-12);
-    }
-
-    #[test]
-    fn naturalize_mu_se_applies_inv_and_jacobian() {
-        let bounds = array![[0.0, 1.0]];
-        let mut mu = array![[0.0]];
-        let mut se = array![[0.2]];
-        let mut se_epi = array![[0.1]];
-        let mut se_ale = array![[0.1]];
-        naturalize_mu_se(&mut mu, &mut se, &mut se_epi, &mut se_ale, &bounds);
-        assert!((mu[[0, 0]] - 0.5).abs() < 1e-12);
-
-        assert!((se[[0, 0]] - 0.05).abs() < 1e-12);
-        assert!((se_epi[[0, 0]] - 0.025).abs() < 1e-12);
-        assert!((se_ale[[0, 0]] - 0.025).abs() < 1e-12);
-
-        let b = unbounded_bounds(1);
-        let mut mu2 = array![[1.0]];
-        let mut se2 = array![[2.0]];
-        let mut e2 = array![[3.0]];
-        let mut a2 = array![[4.0]];
-        naturalize_mu_se(&mut mu2, &mut se2, &mut e2, &mut a2, &b);
-        assert_eq!(mu2[[0, 0]], 1.0);
-        assert_eq!(se2[[0, 0]], 2.0);
-    }
-
-    #[test]
-    fn inv_last_axis_roundtrips_with_warp_y() {
+    fn clipping_respects_each_metric_and_is_identity_when_unbounded() {
         let bounds = array![[0.0, 1.0], [0.0, f64::INFINITY]];
-        let y = array![[0.2, 1.5], [0.8, 3.0]];
-        let z = warp_y(y.view(), &bounds).unwrap();
-        let mut z_mut = z.clone();
-        inv_last_axis(&mut z_mut, &bounds);
-        for (a, c) in y.iter().zip(z_mut.iter()) {
-            assert!((a - c).abs() < 1e-12, "{a} vs {c}");
-        }
+        let mut vals = array![[-0.2, -3.0], [1.7, 3.0]];
+        clip_last_axis(&mut vals, &bounds);
+        assert_eq!(vals, array![[0.0, 0.0], [1.0, 3.0]]);
+        let mut draws = Array3::from_elem((2, 1, 2), -1.0);
+        clip_draws_3d(&mut draws, &bounds);
+        assert!(draws.iter().all(|&v| v == 0.0));
+        let mut same = array![[9.0, -1.0]];
+        clip_last_axis(&mut same, &unbounded_bounds(2));
+        assert_eq!(same, array![[9.0, -1.0]]);
+    }
 
-        let id = unbounded_bounds(2);
-        let mut vals = array![[9.0, -1.0]];
-        inv_last_axis(&mut vals, &id);
-        assert_eq!(vals[[0, 0]], 9.0);
+    #[test]
+    fn censored_logpdf_is_gaussian_inside_and_a_mass_on_the_bound() {
+        let gauss = censored_normal_logpdf(0.5, 0.2, 0.3, 0.0, 1.0);
+        let want = -0.5 * (2.0 * std::f64::consts::PI).ln() - 0.3f64.ln() - 0.5;
+        assert!((gauss - want).abs() < 1e-14);
+        let at_zero = censored_normal_logpdf(0.0, 0.3, 0.3, 0.0, f64::INFINITY);
+        assert!((at_zero - crate::normal_cdf::ndtr(-1.0).ln()).abs() < 1e-14);
+        let at_one = censored_normal_logpdf(1.0, 0.7, 0.3, 0.0, 1.0);
+        assert!((at_one - at_zero).abs() < 1e-14);
+        assert!(censored_normal_logpdf(0.0, 30.0, 1.0, 0.0, 1.0).is_finite());
+        assert_eq!(
+            censored_normal_logpdf(0.0, 0.3, 0.3, f64::NEG_INFINITY, f64::INFINITY),
+            censored_normal_logpdf(0.0, 0.3, 0.3, -1.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn bounds_match_and_resolve() {
+        let b = array![[0.0, f64::INFINITY]];
+        assert!(bounds_match(&b, &resolve_y_bounds(Some(&b), 1).unwrap()));
+        assert!(!bounds_match(&b, &array![[0.0, 1.0]]));
+        assert!(!bounds_match(&b, &unbounded_bounds(2)));
+        assert!(is_identity_bounds(&resolve_y_bounds(None, 3).unwrap()));
+        assert!(resolve_y_bounds(Some(&b), 2).is_err());
     }
 }

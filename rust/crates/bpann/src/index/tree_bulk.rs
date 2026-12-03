@@ -2,11 +2,11 @@ use std::cmp::{Ordering, Reverse};
 
 use rayon::prelude::*;
 
+use crate::distance::dist;
 use crate::distance::l2_sq_f32;
 use crate::error::BpannError;
 use crate::index::split::{median_split, weighted_mean};
 use crate::index::tree::{Tree, TREE_FANOUT, TREE_LEAF_CAPACITY};
-use crate::index::tree_counts::dist;
 use crate::index::tree_store::Kind;
 use crate::small_n_search::OrderedF32;
 

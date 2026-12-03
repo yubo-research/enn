@@ -75,3 +75,24 @@ fn morbo_update_paths_and_incumbent_only() {
     assert!(tr2.update(&y3.view(), &array![0.0].view()).is_err());
     assert!(tr2.update(&array![[0.0]].view(), &inc3.view()).is_err());
 }
+
+#[test]
+fn lhd_only_builder_keeps_seed_budget_and_disables_surrogate() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = ennbo::EnnLayout::new(dir.path(), false).unwrap();
+    let (config, n) = ennbo::OptimizerConfig::turbo_enn(layout)
+        .lhd_only()
+        .num_init(Some(8))
+        .build()
+        .unwrap();
+    assert!(matches!(config.surrogate, ennbo::SurrogateConfig::None));
+    assert!(matches!(
+        config.trust_region,
+        ennbo::TrustRegionConfig::Global
+    ));
+    assert!(matches!(
+        config.acquisition,
+        ennbo::AcquisitionConfig::Random
+    ));
+    assert_eq!(n, Some(8));
+}

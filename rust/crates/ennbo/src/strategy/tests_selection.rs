@@ -367,7 +367,7 @@ fn select_with_thompson_scores_naturalized_under_y_bounds() {
             flat[[arm * n_cand + i, 0]] = samples[[arm, i, 0]];
         }
     }
-    let nat = sur.naturalize_observations_y(flat);
+    let nat = flat;
     let mut expected_idx = Vec::with_capacity(2);
     for arm in 0..2 {
         let arm_scores: Vec<f64> = (0..n_cand).map(|i| nat[[arm * n_cand + i, 0]]).collect();
@@ -376,6 +376,6 @@ fn select_with_thompson_scores_naturalized_under_y_bounds() {
     let expected = x_cand.select(ndarray::Axis(0), &expected_idx);
     assert_eq!(
         out, expected,
-        "scalar Thompson must per-draw-argmax naturalized samples; idx={expected_idx:?}"
+        "scalar Thompson must per-draw-argmax latent samples; idx={expected_idx:?}"
     );
 }

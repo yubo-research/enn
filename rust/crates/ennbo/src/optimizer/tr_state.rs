@@ -370,3 +370,13 @@ mod tests {
         assert!(!approx::relative_eq!(w1, w2, epsilon = 1e-12));
     }
 }
+
+#[cfg(test)]
+mod rescalarize_tests {
+    #[test]
+    fn global_region_keeps_global_bounds_after_rescalarization() {
+        let mut state = super::TrustRegionState::Global;
+        state.morbo_rescalarize_incumbent(3).unwrap();
+        assert!(matches!(state, super::TrustRegionState::Global));
+    }
+}

@@ -40,10 +40,6 @@ impl EpistemicNearestNeighbors {
             let end = (start + super::STATS_CHUNK_ROWS).min(self.num_obs);
             let indices: Vec<usize> = (start..end).collect();
             let (x, y, _) = self.backend.train_rows_at(&indices)?;
-            let y = match &self.original_y {
-                Some(history) => history.gather(&indices)?,
-                None => y,
-            };
             let x_flat: Vec<f64> = x.iter().copied().collect();
             let y_flat: Vec<f64> = y.iter().copied().collect();
             metric.replay_rows(&x_flat, &y_flat, indices.len());

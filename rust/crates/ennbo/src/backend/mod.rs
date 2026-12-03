@@ -2,6 +2,7 @@ pub mod disk_observation;
 mod flush_controller;
 mod mmap_column_store;
 
+pub use crate::disk_bpann::enn_backend::TrainRowsAtResult;
 pub use crate::disk_bpann::DiskBpannEnnBackend;
 pub(crate) use flush_controller::DiskBackendHandle;
 pub use mmap_column_store::MmapColumnStore;
@@ -11,8 +12,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use crate::error::ENNError;
-
-pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
 
 pub struct EnnBackend {
     pub(crate) handle: DiskBackendHandle,

@@ -3,21 +3,8 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::error::ENNError;
-use crate::y_bounds::{d_inv_dz, inv_y, is_identity_bounds, warp_y};
-
-fn erf_approx(x: f64) -> f64 {
-    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
-    let poly = t
-        * (0.254_829_592
-            + t * (-0.284_496_736
-                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
-    let y = 1.0 - poly * (-x * x).exp();
-    if x < 0.0 {
-        -y
-    } else {
-        y
-    }
-}
+use crate::ndtri::ndtri;
+use crate::y_bounds::{clip_scalar, is_identity_bounds};
 
 pub fn z_crit(level: f64) -> Result<f64, ENNError> {
     if !(0.0 < level && level < 1.0) {
@@ -25,22 +12,7 @@ pub fn z_crit(level: f64) -> Result<f64, ENNError> {
             "level must be in (0, 1), got {level}"
         )));
     }
-    let target = 0.5 * (1.0 + level);
-    let cdf = |z: f64| 0.5 * (1.0 + erf_approx(z / std::f64::consts::SQRT_2));
-    let mut lo = 0.0;
-    let mut hi = 8.0;
-    while cdf(hi) < target {
-        hi *= 2.0;
-    }
-    for _ in 0..80 {
-        let mid = 0.5 * (lo + hi);
-        if cdf(mid) < target {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Ok(0.5 * (lo + hi))
+    Ok(ndtri(0.5 * (1.0 + level)))
 }
 
 fn normals(shape_len: usize, seed: u64, clip: Option<f64>) -> Vec<f64> {
@@ -58,6 +30,37 @@ fn normals(shape_len: usize, seed: u64, clip: Option<f64>) -> Vec<f64> {
         .collect()
 }
 
+struct MetricBounds<'a> {
+    bounds: Option<&'a Array2<f64>>,
+}
+
+impl<'a> MetricBounds<'a> {
+    fn new(y_bounds: Option<&'a Array2<f64>>, mu: &ArrayD<f64>) -> Result<Self, ENNError> {
+        let Some(bounds) = y_bounds.filter(|b| !is_identity_bounds(b)) else {
+            return Ok(Self { bounds: None });
+        };
+        if mu.shape().last().copied() != Some(bounds.nrows()) {
+            return Err(ENNError::InvalidParameter(
+                "mu last axis does not match y_bounds".into(),
+            ));
+        }
+        Ok(Self {
+            bounds: Some(bounds),
+        })
+    }
+
+    #[inline]
+    fn clip(&self, flat_index: usize, value: f64) -> f64 {
+        match self.bounds {
+            None => value,
+            Some(b) => {
+                let j = flat_index % b.nrows();
+                clip_scalar(value, b[[j, 0]], b[[j, 1]])
+            }
+        }
+    }
+}
+
 pub fn sample_normal(
     mu: &ArrayD<f64>,
     se: &ArrayD<f64>,
@@ -66,48 +69,15 @@ pub fn sample_normal(
     seed: u64,
     clip: Option<f64>,
 ) -> Result<ArrayD<f64>, ENNError> {
+    let metric_bounds = MetricBounds::new(y_bounds, mu)?;
     let eps = normals(se.len() * num_samples, seed, clip);
     let mut out_shape = se.shape().to_vec();
     out_shape.push(num_samples);
-    if y_bounds.map(is_identity_bounds).unwrap_or(true) {
-        let mut out = vec![0.0; eps.len()];
-        for (i, (&m, &s)) in mu.iter().zip(se.iter()).enumerate() {
-            for s_i in 0..num_samples {
-                out[i * num_samples + s_i] = m + s * eps[i * num_samples + s_i];
-            }
-        }
-        return Ok(ArrayD::from_shape_vec(out_shape, out).expect("shape"));
-    }
-    let bounds = y_bounds.expect("bounds");
-    let m = bounds.nrows();
-    if mu.shape().last().copied() != Some(m) {
-        return Err(ENNError::InvalidParameter(
-            "mu last axis does not match y_bounds".into(),
-        ));
-    }
-    let rows = mu.len() / m;
-    let mu2 = mu
-        .to_shape((rows, m))
-        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?
-        .to_owned();
-    let z_mu = warp_y(mu2.view(), bounds)?;
-    let mut out = vec![0.0; rows * m * num_samples];
-    for i in 0..rows {
-        for j in 0..m {
-            let a = bounds[[j, 0]];
-            let b = bounds[[j, 1]];
-            let z = z_mu[[i, j]];
-            let jac = d_inv_dz(z, a, b).abs();
-            let se_ij = se.iter().nth(i * m + j).copied().unwrap_or(0.0);
-            let scale = if jac > 0.0 { se_ij / jac } else { 0.0 };
-            for s_i in 0..num_samples {
-                let z_s = z + scale * eps[(i * m + j) * num_samples + s_i];
-                let z_arr = ndarray::Array2::from_elem((1, m), 0.0);
-                let mut one = z_arr;
-                one[[0, j]] = z_s;
-                let y = inv_y(one.view(), bounds);
-                out[(i * m + j) * num_samples + s_i] = y[[0, j]];
-            }
+    let mut out = vec![0.0; eps.len()];
+    for (i, (&m, &s)) in mu.iter().zip(se.iter()).enumerate() {
+        for s_i in 0..num_samples {
+            let flat = i * num_samples + s_i;
+            out[flat] = metric_bounds.clip(i, m + s * eps[flat]);
         }
     }
     Ok(ArrayD::from_shape_vec(out_shape, out).expect("shape"))
@@ -120,42 +90,69 @@ pub fn confidence_interval(
     level: f64,
 ) -> Result<(ArrayD<f64>, ArrayD<f64>), ENNError> {
     let z = z_crit(level)?;
-    if y_bounds.map(is_identity_bounds).unwrap_or(true) {
-        let lo: Vec<f64> = mu.iter().zip(se.iter()).map(|(m, s)| m - z * s).collect();
-        let hi: Vec<f64> = mu.iter().zip(se.iter()).map(|(m, s)| m + z * s).collect();
-        return Ok((
-            ArrayD::from_shape_vec(mu.shape(), lo).expect("shape"),
-            ArrayD::from_shape_vec(mu.shape(), hi).expect("shape"),
-        ));
-    }
-    let bounds = y_bounds.expect("bounds");
-    let m = bounds.nrows();
-    let rows = mu.len() / m;
-    let mu2 = mu
-        .to_shape((rows, m))
-        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?
-        .to_owned();
-    let z_mu = warp_y(mu2.view(), bounds)?;
-    let mut lo = vec![0.0; mu.len()];
-    let mut hi = vec![0.0; mu.len()];
-    for i in 0..rows {
-        for j in 0..m {
-            let a = bounds[[j, 0]];
-            let b = bounds[[j, 1]];
-            let zz = z_mu[[i, j]];
-            let jac = d_inv_dz(zz, a, b).abs();
-            let se_ij = se.iter().nth(i * m + j).copied().unwrap_or(0.0);
-            let scale = if jac > 0.0 { se_ij / jac } else { 0.0 };
-            let mut low = ndarray::Array2::zeros((1, m));
-            let mut high = ndarray::Array2::zeros((1, m));
-            low[[0, j]] = zz - z * scale;
-            high[[0, j]] = zz + z * scale;
-            lo[i * m + j] = inv_y(low.view(), bounds)[[0, j]];
-            hi[i * m + j] = inv_y(high.view(), bounds)[[0, j]];
-        }
+    let metric_bounds = MetricBounds::new(y_bounds, mu)?;
+    let (mut lo, mut hi) = (Vec::with_capacity(mu.len()), Vec::with_capacity(mu.len()));
+    for (i, (&m, &s)) in mu.iter().zip(se.iter()).enumerate() {
+        lo.push(metric_bounds.clip(i, m - z * s));
+        hi.push(metric_bounds.clip(i, m + z * s));
     }
     Ok((
         ArrayD::from_shape_vec(mu.shape(), lo).expect("shape"),
         ArrayD::from_shape_vec(mu.shape(), hi).expect("shape"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::{array, IxDyn};
+
+    fn dyn2(rows: Vec<f64>, cols: usize) -> ArrayD<f64> {
+        ArrayD::from_shape_vec(IxDyn(&[rows.len() / cols, cols]), rows).unwrap()
+    }
+
+    #[test]
+    fn z_crit_matches_known_quantiles_and_rejects_bad_levels() {
+        assert!((z_crit(0.95).unwrap() - 1.959_963_984_540_054).abs() < 1e-12);
+        assert!((z_crit(0.5).unwrap() - 0.674_489_750_196_081_7).abs() < 1e-12);
+        assert!(z_crit(0.0).is_err() && z_crit(1.0).is_err());
+    }
+
+    #[test]
+    fn interval_is_clipped_per_metric_and_mu_lies_inside() {
+        let bounds = array![[0.0, 1.0], [0.0, f64::INFINITY]];
+        let mu = dyn2(vec![0.05, 0.1, 0.95, 5.0], 2);
+        let se = dyn2(vec![0.1, 0.5, 0.1, 1.0], 2);
+        let (lo, hi) = confidence_interval(&mu, &se, Some(&bounds), 0.95).unwrap();
+        assert_eq!(lo[[0, 0]], 0.0);
+        assert_eq!(lo[[0, 1]], 0.0);
+        assert_eq!(hi[[1, 0]], 1.0);
+        assert!((hi[[1, 1]] - (5.0 + z_crit(0.95).unwrap())).abs() < 1e-12);
+        for (i, (&m, (&l, &h))) in mu.iter().zip(lo.iter().zip(hi.iter())).enumerate() {
+            assert!(l <= m && m <= h, "{i}: {l} {m} {h}");
+        }
+    }
+
+    #[test]
+    fn samples_are_clipped_and_mass_on_the_bound_matches_the_latent_tail() {
+        let bounds = array![[0.0, f64::INFINITY]];
+        let mu = dyn2(vec![0.0], 1);
+        let se = dyn2(vec![1.0], 1);
+        let draws = sample_normal(&mu, &se, Some(&bounds), 20_000, 3, None).unwrap();
+        assert_eq!(draws.shape(), &[1, 1, 20_000]);
+        assert!(draws.iter().all(|&v| v >= 0.0));
+        let at_zero = draws.iter().filter(|&&v| v == 0.0).count() as f64 / 20_000.0;
+        assert!((at_zero - 0.5).abs() < 0.02, "{at_zero}");
+    }
+
+    #[test]
+    fn mismatched_bounds_are_rejected_and_identity_bounds_are_free() {
+        let mu = dyn2(vec![1.0, 2.0], 2);
+        let se = dyn2(vec![0.1, 0.1], 2);
+        assert!(confidence_interval(&mu, &se, Some(&array![[0.0, 1.0]]), 0.9).is_err());
+        let id = crate::y_bounds::unbounded_bounds(2);
+        let (lo, _) = confidence_interval(&mu, &se, Some(&id), 0.9).unwrap();
+        let (lo_none, _) = confidence_interval(&mu, &se, None, 0.9).unwrap();
+        assert_eq!(lo, lo_none);
+    }
 }

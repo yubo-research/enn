@@ -1,4 +1,5 @@
 pub mod build;
+pub mod header;
 pub mod kmeans;
 pub mod page;
 pub mod persist_atomic;
@@ -14,7 +15,8 @@ pub mod tree_residency;
 pub mod tree_search;
 pub mod tree_store;
 
-pub use build::{BpannIndex, IndexHeader, DEFAULT_LEAF_CAPACITY};
+pub use build::{BpannIndex, DEFAULT_LEAF_CAPACITY};
+pub use header::IndexHeader;
 pub use search::{
     bpann_brute_force_topk, bpann_brute_force_topk_mmap, bpann_mean_recall_at_k,
     search_exhaustive_leaves, search_greedy_blocks_only, search_with_skip_refinement,

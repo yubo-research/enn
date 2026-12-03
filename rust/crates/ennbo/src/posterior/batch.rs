@@ -11,7 +11,7 @@ use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
 
-pub(super) fn batch_posterior_warped(
+pub(super) fn batch_posterior_latent(
     model: &EpistemicNearestNeighbors,
     x: &ArrayView2<f64>,
     paramss: &[ENNParams],
@@ -99,11 +99,12 @@ pub(super) fn compute_batch_with_shared_neighbors(
         Ok(Some(idx))
     } else {
         let batch_size = x.nrows();
-        let internals = empty_posterior_internals(model, batch_size);
-        for i in 0..paramss.len() {
+        let idx = idx_nested_to_array2(&empty_posterior_internals(model, batch_size, 0.0).idx);
+        for (i, params) in paramss.iter().enumerate() {
+            let internals = empty_posterior_internals(model, batch_size, params.tau);
             assign_posterior_results(&internals, mu_all, se_all, se_epi_all, se_ale_all, i);
         }
-        Ok(Some(idx_nested_to_array2(&internals.idx)))
+        Ok(Some(idx))
     }
 }
 

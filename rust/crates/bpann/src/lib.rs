@@ -1,4 +1,5 @@
-pub mod backend;
+pub mod bpann_backend;
+pub use bpann_backend as backend;
 pub mod distance;
 pub mod error;
 pub mod index;
@@ -7,25 +8,26 @@ pub mod merge;
 pub mod metric;
 pub mod mmap_store;
 pub mod observation;
+pub mod small_n_cache;
 pub mod small_n_search;
 pub mod store_file;
 pub mod tuning;
 
-pub use backend::{
-    soft_sync_build, soft_sync_publish, BpannBackend, DEFAULT_PENDING_FLUSH_THRESHOLD,
-    DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
+pub use bpann_backend::{
+    search_indexed_and_pending, soft_sync_build, soft_sync_publish, BpannBackend,
+    DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
 };
 pub use error::BpannError;
 pub use index::{BpannIndex, IncrementalIndex};
-pub use large_n_search::{search_indexed_and_pending, SearchPendingArgs};
+pub use large_n_search::SearchPendingArgs;
 pub use merge::{
     bpann_apply_exclude_nearest, bpann_merge_topk_candidates, merge_topk_precomputed_dist,
     merge_topk_precomputed_dist_with_self,
 };
 pub use observation::{bpann_remove_store, MAX_NUM_DIM, MAX_RECORD_STRIDE};
+pub use small_n_cache::load_or_build_small_n_cache;
 pub use small_n_search::{
-    load_or_build_small_n_cache, score_queries_flat, topk_flat_sq_l2, OrderedF32, ScoreQueriesFlat,
-    SMALL_N_INCORE_SEARCH_LIMIT,
+    score_queries_flat, topk_flat_sq_l2, OrderedF32, ScoreQueriesFlat, SMALL_N_INCORE_SEARCH_LIMIT,
 };
 pub use store_file::{
     bpann_lock_store, bpann_read_json, bpann_replace_json_text, bpann_write_json,
@@ -84,7 +86,7 @@ mod acceptance_tests {
 
     #[test]
     fn test_open_rejects_num_dim_above_max() {
-        let err = backend::open_rejects_num_dim(MAX_NUM_DIM + 1).unwrap_err();
+        let err = bpann_backend::open_rejects_num_dim(MAX_NUM_DIM + 1).unwrap_err();
         assert!(
             err.to_string().contains("MAX_NUM_DIM")
                 || err.to_string().contains(&MAX_NUM_DIM.to_string())
@@ -94,7 +96,7 @@ mod acceptance_tests {
     #[test]
     fn test_open_rejects_record_stride_above_max() {
         let huge_dim = MAX_RECORD_STRIDE / 8 + 1;
-        let err = backend::open_rejects_record_stride(huge_dim).unwrap_err();
+        let err = bpann_backend::open_rejects_record_stride(huge_dim).unwrap_err();
         assert!(err.to_string().contains("record_stride") || err.to_string().contains("8388608"));
     }
 

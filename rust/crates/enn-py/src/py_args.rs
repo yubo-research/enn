@@ -1,4 +1,4 @@
-use ndarray::{ArrayView2, Ix2};
+use ndarray::{Array2, ArrayView2, Ix2};
 use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -16,4 +16,42 @@ pub(crate) fn matrix_view<'a>(
     view.into_dimensionality::<Ix2>().map_err(|_| {
         PyValueError::new_err(format!("{name} must be 2-dimensional, got shape {shape:?}"))
     })
+}
+
+pub(crate) fn owned_matrix(name: &str, arr: &PyReadonlyArrayDyn<f64>) -> PyResult<Array2<f64>> {
+    let view = matrix_view(name, arr)?;
+    if view.nrows() == 0 || view.ncols() == 0 {
+        return Ok(Array2::zeros(view.raw_dim()));
+    }
+    Ok(view.to_owned())
+}
+
+pub(crate) fn optional_f64(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+) -> PyResult<Option<f64>> {
+    match dict.get_item(key)? {
+        Some(v) => Ok(Some(v.extract()?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn optional_usize(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+) -> PyResult<Option<usize>> {
+    match dict.get_item(key)? {
+        Some(v) => Ok(Some(v.extract()?)),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn optional_bool(
+    dict: &Bound<'_, pyo3::types::PyDict>,
+    key: &str,
+) -> PyResult<Option<bool>> {
+    match dict.get_item(key)? {
+        Some(v) => Ok(Some(v.extract()?)),
+        None => Ok(None),
+    }
 }

@@ -5,7 +5,7 @@ use numpy::{
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::py_args::matrix_view;
+use crate::py_args::{matrix_view, owned_matrix};
 use crate::py_params::make_params;
 
 pub(crate) type PosteriorPyOut<'py> = (
@@ -14,7 +14,19 @@ pub(crate) type PosteriorPyOut<'py> = (
     Bound<'py, PyArrayDyn<f64>>,
     Bound<'py, PyArrayDyn<f64>>,
     Option<Bound<'py, PyArrayDyn<i64>>>,
+    Option<Bound<'py, PyArray2<f64>>>,
 );
+
+fn posterior_py_out(py: Python<'_>, out: ennbo::ENNNormal) -> PosteriorPyOut<'_> {
+    (
+        out.mu.into_pyarray_bound(py),
+        out.se.into_pyarray_bound(py),
+        out.se_epi.into_pyarray_bound(py),
+        out.se_ale.into_pyarray_bound(py),
+        out.idx.map(|idx| idx.into_dyn().into_pyarray_bound(py)),
+        out.y_bounds.map(|b| b.into_pyarray_bound(py)),
+    )
+}
 
 pub(crate) type TrainRowsAtPyOut<'py> = (
     Bound<'py, PyArray2<f64>>,
@@ -26,18 +38,24 @@ pub(crate) fn params_list(
     k_values: Vec<i32>,
     epistemic_scales: Vec<f64>,
     aleatoric_scales: Vec<f64>,
+    taus: Option<Vec<f64>>,
 ) -> PyResult<Vec<ennbo::ENNParams>> {
     let n_params = k_values.len();
-    if epistemic_scales.len() != n_params || aleatoric_scales.len() != n_params {
+    let taus = taus.unwrap_or_else(|| vec![0.0; n_params]);
+    if epistemic_scales.len() != n_params
+        || aleatoric_scales.len() != n_params
+        || taus.len() != n_params
+    {
         return Err(PyValueError::new_err(
-            "k_values, epistemic_scales, and aleatoric_scales must have same length",
+            "k_values, epistemic_scales, aleatoric_scales, and taus must have same length",
         ));
     }
     k_values
         .into_iter()
         .zip(epistemic_scales)
         .zip(aleatoric_scales)
-        .map(|((k, epi), ale)| make_params(k, epi, ale))
+        .zip(taus)
+        .map(|(((k, epi), ale), tau)| make_params(k, epi, ale, tau))
         .collect()
 }
 
@@ -65,14 +83,14 @@ impl PyEpistemicNearestNeighbors {
         y_bounds: Option<PyReadonlyArray2<f64>>,
         tied_dims: Option<Vec<Vec<usize>>>,
     ) -> PyResult<Self> {
-        let train_x = matrix_view("train_x", &train_x)?.to_owned();
-        let train_y = matrix_view("train_y", &train_y)?.to_owned();
+        let train_x = owned_matrix("train_x", &train_x)?;
+        let train_y = owned_matrix("train_y", &train_y)?;
         let layout = ennbo::EnnLayout::new(work_dir, weighting)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let y_bounds = y_bounds.map(|v| v.as_array().to_owned());
         let train_yvar = train_yvar
             .as_ref()
-            .map(|v| matrix_view("train_yvar", v).map(|m| m.to_owned()))
+            .map(|v| owned_matrix("train_yvar", v))
             .transpose()?;
         let inner = ennbo::EpistemicNearestNeighbors::new_configured(
             train_x,
@@ -161,13 +179,7 @@ impl PyEpistemicNearestNeighbors {
             .inner
             .posterior(&matrix_view("x", &x)?, &params.inner, &flags)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((
-            out.mu.into_pyarray_bound(py),
-            out.se.into_pyarray_bound(py),
-            out.se_epi.into_pyarray_bound(py),
-            out.se_ale.into_pyarray_bound(py),
-            out.idx.map(|idx| idx.into_dyn().into_pyarray_bound(py)),
-        ))
+        Ok(posterior_py_out(py, out))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -188,13 +200,7 @@ impl PyEpistemicNearestNeighbors {
             .inner
             .batch_posterior(&matrix_view("x", &x)?, &paramss, &flags)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((
-            out.mu.into_pyarray_bound(py),
-            out.se.into_pyarray_bound(py),
-            out.se_epi.into_pyarray_bound(py),
-            out.se_ale.into_pyarray_bound(py),
-            out.idx.map(|idx| idx.into_dyn().into_pyarray_bound(py)),
-        ))
+        Ok(posterior_py_out(py, out))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -244,13 +250,7 @@ impl PyEpistemicNearestNeighbors {
                 &flags,
             )
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((
-            out.mu.into_pyarray_bound(py),
-            out.se.into_pyarray_bound(py),
-            out.se_epi.into_pyarray_bound(py),
-            out.se_ale.into_pyarray_bound(py),
-            out.idx.map(|idx| idx.into_dyn().into_pyarray_bound(py)),
-        ))
+        Ok(posterior_py_out(py, out))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -392,7 +392,8 @@ impl PyEpistemicNearestNeighbors {
     fn row_y<'py>(&self, py: Python<'py>, i: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let row = self
             .inner
-            .row_y_natural(i)
+            .rows()
+            .row_y(i)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(row.insert_axis(ndarray::Axis(0)).into_pyarray_bound(py))
     }
@@ -411,24 +412,6 @@ impl PyEpistemicNearestNeighbors {
     fn y_scale_row<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         Ok(self.inner.y_scale_row().into_pyarray_bound(py))
     }
-}
-
-#[pyfunction]
-pub(crate) fn train_rows_at_warped<'py>(
-    py: Python<'py>,
-    model: PyRef<'_, PyEpistemicNearestNeighbors>,
-    indices: Vec<usize>,
-) -> PyResult<TrainRowsAtPyOut<'py>> {
-    let (x, y, yvar) = model
-        .inner
-        .rows()
-        .train_rows_at(&indices)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((
-        x.into_pyarray_bound(py),
-        y.into_pyarray_bound(py),
-        yvar.map(|a| a.into_pyarray_bound(py)),
-    ))
 }
 
 pub use crate::py_params::PyENNParams;
@@ -465,7 +448,6 @@ mod kiss_coverage_tests {
             PyEpistemicNearestNeighbors::x_scale_row,
             PyEpistemicNearestNeighbors::y_scale_row,
             PyEpistemicNearestNeighbors::y_bounds,
-            train_rows_at_warped,
             PyENNParams::new,
             PyENNParams::k_num_neighbors,
             PyENNParams::epistemic_variance_scale,

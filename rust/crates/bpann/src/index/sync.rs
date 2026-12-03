@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::distance::bpann_row_to_f32;
 use crate::error::BpannError;
-use crate::index::build::IndexHeader;
+use crate::index::header::IndexHeader;
 use crate::index::search::MmapSearchStore;
 use crate::index::tree::Tree;
 use crate::index::tree_bulk::{bulk_build, bulk_build_max_rows, BULK_BUILD_MIN_ROWS};
@@ -327,7 +327,7 @@ mod tests {
                         .zip(scale)
                         .map(|(&v, s)| (v * s) as f32)
                         .collect();
-                    let dd = crate::index::tree_counts::dist(&x, c);
+                    let dd = crate::distance::dist(&x, c);
                     assert!(
                         dd <= t.store.radius(child) * 1.0001 + 1e-6,
                         "row {row} at {dd} outside page {child}"

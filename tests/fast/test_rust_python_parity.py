@@ -108,7 +108,7 @@ def test_posterior_mu_se_and_fitted_params():
         k_num_neighbors=4, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
     )
     post = model.posterior(query, params=params)
-    mu, se, _se_epi, _se_ale, idx = rust_model.posterior(
+    mu, se, _se_epi, _se_ale, idx, _y_bounds = rust_model.posterior(
         query,
         _rust.ENNParams(4, 1.0, 0.1),
     )

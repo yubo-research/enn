@@ -138,7 +138,7 @@ def test_y_outside_y_bounds_does_not_change_the_search(tmp_path, num_steps):
     _advance(clean, num_steps)
     x = faulted.ask(2)
     assert np.array_equal(x, clean.ask(2))
-    with pytest.raises(ValueError, match="strictly"):
+    with pytest.raises(ValueError, match="outside y_bounds"):
         faulted.tell(x, _objective(x) + 100.0)
     for optimizer in (faulted, clean):
         optimizer.tell(x, _objective(x))

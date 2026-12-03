@@ -130,7 +130,7 @@ def test_default_posterior_unchanged_without_apply():
     assert np.allclose(a.se, b.se)
 
 
-def test_affine_apply_projects_mu_into_open_y_bounds():
+def test_affine_apply_keeps_latent_mu_and_clips_samples_into_y_bounds():
     mu = np.array([[0.2], [0.5], [0.8]], dtype=float)
     se = np.ones_like(mu) * 0.1
     raw = ENNNormal(
@@ -146,13 +146,14 @@ def test_affine_apply_projects_mu_into_open_y_bounds():
         c=np.array([1.0]),
     )
     out = cal.apply(raw)
-    assert np.all(out.mu > 0.0)
-    assert np.all(out.mu < 1.0)
-    np.random.default_rng(0)
+    np.testing.assert_allclose(out.mu, -0.5 + 2.0 * mu)
+    np.testing.assert_array_equal(out.y_bounds, raw.y_bounds)
     samples = out.sample(8, seed=0)
     assert np.all(np.isfinite(samples))
-    assert np.all(samples > 0.0)
-    assert np.all(samples < 1.0)
+    assert np.all((samples >= 0.0) & (samples <= 1.0))
+    lower, upper = out.confidence_interval(0.95)
+    assert np.all((lower >= 0.0) & (upper <= 1.0))
+    assert lower[0, 0] == 0.0 and upper[2, 0] == 1.0
 
 
 def test_posterior_applies_calibrator_from_params():

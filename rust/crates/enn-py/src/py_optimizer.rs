@@ -2,37 +2,7 @@ use numpy::{IntoPyArray, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::py_args::matrix_view;
-
-pub(crate) fn optional_f64(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    key: &str,
-) -> PyResult<Option<f64>> {
-    match dict.get_item(key)? {
-        Some(v) => Ok(Some(v.extract()?)),
-        None => Ok(None),
-    }
-}
-
-pub(crate) fn optional_usize(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    key: &str,
-) -> PyResult<Option<usize>> {
-    match dict.get_item(key)? {
-        Some(v) => Ok(Some(v.extract()?)),
-        None => Ok(None),
-    }
-}
-
-pub(crate) fn optional_bool(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    key: &str,
-) -> PyResult<Option<bool>> {
-    match dict.get_item(key)? {
-        Some(v) => Ok(Some(v.extract()?)),
-        None => Ok(None),
-    }
-}
+use crate::py_args::{matrix_view, optional_bool, optional_f64, optional_usize};
 
 pub(crate) fn apply_scalar_overrides(
     dict: &Bound<'_, pyo3::types::PyDict>,

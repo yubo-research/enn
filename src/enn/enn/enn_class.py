@@ -152,14 +152,6 @@ class EpistemicNearestNeighbors(_EnnRustView):
         return self._rust_model
 
     @property
-    def _num_dim(self) -> int:
-        return int(self._rust_model.num_dim)
-
-    @property
-    def _num_metrics(self) -> int:
-        return int(self._rust_model.num_outputs)
-
-    @property
     def _x_scale(self) -> np.ndarray:
         return np.asarray(self._rust_model.x_scale_row, dtype=float)
 
@@ -187,15 +179,14 @@ class EpistemicNearestNeighbors(_EnnRustView):
 
         flags = _posterior_flags_coerced(flags)
 
-        mu, se, se_epi, se_ale, idx = self._rust_model.posterior(
+        mu, se, se_epi, se_ale, idx, y_bounds = self._rust_model.posterior(
             np.asarray(x, dtype=float),
             params=rust_params(params),
             exclude_nearest=flags.exclude_nearest,
             observation_noise=flags.observation_noise,
         )
         idx_arr = np.asarray(idx, dtype=int) if idx is not None else None
-        yb = np.asarray(self._rust_model.y_bounds, dtype=float)
-        return ENNNormal(mu, se, se_epi, se_ale, idx=idx_arr, y_bounds=yb)
+        return ENNNormal(mu, se, se_epi, se_ale, idx=idx_arr, y_bounds=y_bounds)
 
     def conditional_posterior(
         self,
@@ -210,7 +201,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
 
         flags = _posterior_flags_coerced(flags)
 
-        mu, se, se_epi, se_ale, idx = self._rust_model.conditional_posterior(
+        mu, se, se_epi, se_ale, idx, y_bounds = self._rust_model.conditional_posterior(
             np.asarray(x_whatif, dtype=float),
             np.asarray(y_whatif, dtype=float),
             np.asarray(x, dtype=float),
@@ -219,8 +210,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
             observation_noise=flags.observation_noise,
         )
         idx_arr = np.asarray(idx, dtype=int) if idx is not None else None
-        yb = np.asarray(self._rust_model.y_bounds, dtype=float)
-        return ENNNormal(mu, se, se_epi, se_ale, idx=idx_arr, y_bounds=yb)
+        return ENNNormal(mu, se, se_epi, se_ale, idx=idx_arr, y_bounds=y_bounds)
 
     def batch_posterior(
         self,
@@ -233,16 +223,17 @@ class EpistemicNearestNeighbors(_EnnRustView):
 
         flags = _posterior_flags_coerced(flags)
         x = np.asarray(x, dtype=float)
-        mu_all, se_all, se_epi_all, se_ale_all, idx = self._rust_model.batch_posterior(
-            x,
-            paramss=[rust_params(p) for p in paramss],
-            exclude_nearest=flags.exclude_nearest,
-            observation_noise=flags.observation_noise,
+        mu_all, se_all, se_epi_all, se_ale_all, idx, y_bounds = (
+            self._rust_model.batch_posterior(
+                x,
+                paramss=[rust_params(p) for p in paramss],
+                exclude_nearest=flags.exclude_nearest,
+                observation_noise=flags.observation_noise,
+            )
         )
         idx_arr = np.asarray(idx, dtype=int) if idx is not None else None
-        yb = np.asarray(self._rust_model.y_bounds, dtype=float)
         return ENNNormal(
-            mu_all, se_all, se_epi_all, se_ale_all, idx=idx_arr, y_bounds=yb
+            mu_all, se_all, se_epi_all, se_ale_all, idx=idx_arr, y_bounds=y_bounds
         )
 
     def neighbors(

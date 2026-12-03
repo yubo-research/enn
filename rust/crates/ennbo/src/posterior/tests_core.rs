@@ -1,3 +1,7 @@
+use super::batch::{
+    assign_posterior_results, compute_batch_separate_neighbors, compute_batch_with_shared_neighbors,
+};
+use super::draw_compute::draw_from_internals;
 use super::*;
 use crate::model::EpistemicNearestNeighbors;
 use crate::test_helpers::test_epistemic_model_exact_unit_square as create_test_model;
@@ -95,7 +99,7 @@ fn test_posterior_function_draw() {
 #[test]
 fn test_empty_posterior_internals() {
     let model = create_test_model();
-    let internals = empty_posterior_internals(&model, 5);
+    let internals = empty_posterior_internals(&model, 5, 0.0);
 
     assert_eq!(internals.idx.len(), 5);
     assert!(internals.idx.iter().all(|v| v.is_empty()));
@@ -190,7 +194,7 @@ fn test_compute_weighted_stats_impl() {
 #[test]
 fn test_draw_from_internals_k0() {
     let model = create_test_model();
-    let internals = empty_posterior_internals(&model, 3);
+    let internals = empty_posterior_internals(&model, 3, 0.0);
     let seeds = vec![1i64, 2];
 
     let result = draw_from_internals(&model, &internals, &seeds);

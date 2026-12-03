@@ -180,9 +180,7 @@ impl Surrogate for ENNSurrogate {
     }
 
     fn observation_row_y(&self, idx: usize) -> Result<Array1<f64>, ENNError> {
-        let model = self.fitted_model()?;
-
-        model.row_y_natural(idx)
+        self.fitted_model()?.rows().row_y(idx)
     }
 
     fn observations_y(&self) -> Result<Option<Array2<f64>>, ENNError> {
@@ -196,32 +194,9 @@ impl Surrogate for ENNSurrogate {
         }
         let mut y = Array2::zeros((n, model.num_metrics()));
         for i in 0..n {
-            y.row_mut(i).assign(&model.row_y_natural(i)?);
+            y.row_mut(i).assign(&model.rows().row_y(i)?);
         }
         Ok(Some(y))
-    }
-
-    fn naturalize_observations_y(&self, y_warped: Array2<f64>) -> Array2<f64> {
-        let Some(model) = self.state.model() else {
-            return y_warped;
-        };
-        if crate::y_bounds::is_identity_bounds(model.y_bounds()) {
-            return y_warped;
-        }
-        crate::y_bounds::inv_y(y_warped.view(), model.y_bounds())
-    }
-
-    fn warp_observations_y(&self, y: &ArrayView2<f64>) -> Result<Array2<f64>, ENNError> {
-        if let Some(model) = self.state.model() {
-            let (yz, _) = model.warp_observations(y, None)?;
-            return Ok(yz);
-        }
-        let bounds = match &self.config.y_bounds {
-            Some(b) => b.clone(),
-            None => crate::y_bounds::unbounded_bounds(y.ncols()),
-        };
-        crate::y_bounds::validate_bounds(&bounds, y.ncols())?;
-        crate::y_bounds::warp_y(*y, &bounds)
     }
 
     fn observations_x(&self) -> Result<Option<Array2<f64>>, ENNError> {
@@ -318,7 +293,7 @@ impl Surrogate for ENNSurrogate {
         };
         self.state = FitState::Unfitted;
         if had_model {
-            crate::input_history::remove_store(self.config.layout.work_dir())?;
+            crate::store_identity::remove_store(self.config.layout.work_dir())?;
         }
         Ok(())
     }
@@ -353,14 +328,8 @@ impl Surrogate for ENNSurrogate {
 
         let flags = PosteriorFlags::new();
         let function_seeds = next_function_seeds(rng, num_samples);
-        if params.calibrator.is_none() {
-            let (draws, _) =
-                model.posterior_function_draw_warped(x, &params, &function_seeds, &flags)?;
-            return Ok(draws);
-        }
-        let (draws, _) = model.posterior_function_draw(x, &params, &function_seeds, &flags)?;
-        let mut draws = draws.permuted_axes([2, 0, 1]);
-        model.warp_draws_3d(&mut draws)?;
+        let (draws, _) =
+            model.posterior_function_draw_latent(x, &params, &function_seeds, &flags)?;
         Ok(draws)
     }
 
@@ -654,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn calibrated_samples_are_warped_and_use_one_seed() {
+    fn calibrated_samples_are_latent_draws_and_use_one_seed() {
         let x = array![
             [0.0, 0.0],
             [1.0, 0.0],
@@ -684,27 +653,25 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(5);
         let mut expected_rng = StdRng::seed_from_u64(5);
         let seeds = next_function_seeds(&mut expected_rng, 2);
-        let mut naturalized = sur.sample(&query.view(), 2, &mut rng).unwrap();
+        let latent = sur.sample(&query.view(), 2, &mut rng).unwrap();
         assert_eq!(rng.next_u64(), expected_rng.next_u64());
 
-        model.naturalize_draws_3d(&mut naturalized);
         let (published, _) = model
             .posterior_function_draw(&query.view(), params, &seeds, &PosteriorFlags::new())
             .unwrap();
         let published = published.permuted_axes([2, 0, 1]);
-        for (got, want) in naturalized.iter().zip(published.iter()) {
-            assert!((got - want).abs() < 1e-9, "got {got} want {want}");
+        for (got, want) in latent.iter().zip(published.iter()) {
+            let clipped = got.clamp(0.0, 1.0);
+            assert!((clipped - want).abs() < 1e-9, "got {got} want {want}");
         }
     }
 
     #[test]
-    fn surrogate_model_scales_warped_y_under_y_bounds() {
+    fn surrogate_model_scales_natural_y_under_y_bounds() {
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [2.0, 2.0]];
-        let y = array![[0.1], [0.2], [0.8], [0.9]];
+        let y = array![[0.0], [0.2], [0.8], [1.0]];
         let bounds = array![[0.0, 1.0]];
-        let y_z = crate::y_bounds::warp_y(y.view(), &bounds).unwrap();
-        let z_std = y_z.std_axis(ndarray::Axis(0), 0.0)[0];
-        assert!(z_std > 1.5, "warped std={z_std}");
+        let z_std = y.std_axis(ndarray::Axis(0), 0.0)[0];
 
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
@@ -719,7 +686,7 @@ mod tests {
         let scale = sur.model().unwrap().y_scale()[0];
         assert!(
             (scale - z_std).abs() < 1e-9,
-            "the scale search must see warped y: got {scale} want {z_std}"
+            "the scale search must see natural y: got {scale} want {z_std}"
         );
     }
 
@@ -861,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_removes_original_rows_so_an_empty_restart_succeeds() {
+    fn clearing_a_bounded_store_allows_an_empty_restart() {
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
             fit_samples: FitSamples::Frozen,
@@ -873,10 +840,7 @@ mod tests {
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         let y = array![[0.0], [1.0], [0.5]];
         sur.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
-        let stored = dir.path().join(crate::input_history::ORIGINAL_OUTPUTS_FILE);
-        assert!(stored.exists());
         sur.clear_observations().unwrap();
-        assert!(!stored.exists());
         let (x_empty, y_empty) = (x.slice(ndarray::s![..0, ..]), y.slice(ndarray::s![..0, ..]));
         sur.fit(&x_empty, &y_empty, None, &mut rng).unwrap();
         assert_eq!(sur.observation_count(), Some(0));
@@ -943,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_surrogate_predict_natural_under_y_bounds() {
+    fn surrogate_predict_under_y_bounds_is_the_latent_mean() {
         let bounds = array![[0.0, 1.0]];
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
@@ -959,15 +923,20 @@ mod tests {
         sur.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
 
         let x_query = array![[0.5, 0.5]];
-        let mu = sur.predict(&x_query.view()).unwrap().mu[[0, 0]];
+        let pred = sur.predict(&x_query.view()).unwrap();
+        let mu = pred.mu[[0, 0]];
         assert!(
-            mu > 0.0 && mu < 1.0,
-            "natural mu must lie in open (0,1); got {mu}"
+            mu.is_finite() && pred.se[[0, 0]] > 0.0,
+            "latent prediction: {mu}"
         );
+        let mut rng = StdRng::seed_from_u64(1);
+        let draws = sur.sample(&x_query.view(), 4, &mut rng).unwrap();
+        assert_eq!(draws.shape(), &[4, 1, 1]);
+        assert!(draws.iter().all(|v| v.is_finite()));
     }
 
     #[test]
-    fn surrogate_observation_row_and_batch_agree_natural_under_y_bounds() {
+    fn surrogate_observation_row_and_batch_agree_under_y_bounds() {
         let bounds = array![[0.0, 1.0]];
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
@@ -977,7 +946,7 @@ mod tests {
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-        let y = array![[0.1], [0.9], [0.3], [0.7]];
+        let y = array![[0.0], [1.0], [0.3], [0.7]];
         let mut sur = ENNSurrogate::new(config);
         let mut rng = StdRng::seed_from_u64(3);
         sur.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
@@ -994,27 +963,7 @@ mod tests {
                 row[[0]],
                 batch[[i, 0]]
             );
-            assert!(
-                batch[[i, 0]] > 0.0 && batch[[i, 0]] < 1.0,
-                "public observation y must be natural in (0,1), got {}",
-                batch[[i, 0]]
-            );
-            assert!((batch[[i, 0]] - y[[i, 0]]).abs() < 1e-12);
-        }
-
-        let y_z = Surrogate::warp_observations_y(&sur, &batch.view()).unwrap();
-        let max_diff = batch
-            .iter()
-            .zip(y_z.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        assert!(
-            max_diff > 0.1,
-            "warped storage must differ from natural under logit bounds"
-        );
-        let back = Surrogate::naturalize_observations_y(&sur, y_z);
-        for (a, b) in batch.iter().zip(back.iter()) {
-            assert!((a - b).abs() < 1e-12);
+            assert_eq!(batch[[i, 0]], y[[i, 0]], "observations are stored as given");
         }
     }
 

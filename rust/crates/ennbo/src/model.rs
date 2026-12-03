@@ -3,11 +3,10 @@ use std::path::PathBuf;
 
 use crate::backend::EnnBackend;
 use crate::error::ENNError;
-use crate::input_history::InputHistory;
 use crate::layout::EnnLayout;
 use crate::metric_auto::AutoMetric;
 use crate::store_identity::{claim_store_dir, StoreIdentity};
-use crate::y_bounds::resolve_y_bounds;
+use crate::y_bounds::{resolve_y_bounds, validate_y_in_bounds};
 
 const STATS_CHUNK_ROWS: usize = 1 << 16;
 
@@ -26,7 +25,6 @@ struct ModelRows {
 }
 
 pub struct EpistemicNearestNeighbors {
-    original_y: Option<InputHistory>,
     pub(crate) layout: EnnLayout,
     pub(crate) backend: EnnBackend,
     pub(crate) num_obs: usize,
@@ -92,6 +90,7 @@ impl EpistemicNearestNeighbors {
     pub fn open(work_dir: impl Into<PathBuf>) -> Result<Self, ENNError> {
         let work_dir = work_dir.into();
         let identity = StoreIdentity::load(&work_dir)?;
+        identity.require_natural_y_storage()?;
         let layout = identity.layout(work_dir)?;
         Self::assemble(
             ModelRows {
@@ -125,12 +124,9 @@ impl EpistemicNearestNeighbors {
         let work_dir = layout.work_dir();
         let y_bounds = resolve_y_bounds(y_bounds.as_ref(), num_metrics)?;
 
-        let original_y = (!crate::y_bounds::is_identity_bounds(&y_bounds)).then(|| train_y.clone());
-        let (train_y, train_yvar) = if reopen {
-            (train_y, train_yvar)
-        } else {
-            Self::ingress_warp_owned(train_y, train_yvar, &y_bounds)?
-        };
+        if !reopen {
+            validate_y_in_bounds(train_y.view(), &y_bounds)?;
+        }
 
         let num_obs = train_x.nrows();
         let (y_sum, y_sumsq) = column_sums_and_sumsq(train_y.view());
@@ -149,7 +145,6 @@ impl EpistemicNearestNeighbors {
         )?;
 
         let mut model = Self {
-            original_y: None,
             layout,
             backend,
             num_obs,
@@ -171,7 +166,6 @@ impl EpistemicNearestNeighbors {
         if reopen || model.num_obs != model.backend.len() {
             sync_obs_stats_from_backend(&mut model)?;
         }
-        model.store_original_outputs(original_y, reopen)?;
         model.set_tied_groups(tied_dims.clone())?;
         if let Some((x, y)) = auto_rows {
             model.enable_auto_metric(tied_dims, &x.view(), &y.view())?;
@@ -200,17 +194,11 @@ impl EpistemicNearestNeighbors {
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        let (y_z, yvar_z) = self.prepare_new_rows(train_x, train_y, train_yvar)?;
+        self.prepare_new_rows(train_x, train_y, train_yvar)?;
         if train_x.nrows() > 0 {
-            let yvar_view = yvar_z.as_ref().map(|v| v.view());
             self.backend.wait_for_flush()?;
-            let first_row = self.backend.len();
-            if let Some(history) = &mut self.original_y {
-                history.write_at(first_row, train_y)?;
-            }
-            self.backend
-                .append_rows(train_x, &y_z.view(), yvar_view.as_ref())?;
-            accumulate_columns(&mut self.y_sum, &mut self.y_sumsq, y_z.view());
+            self.backend.append_rows(train_x, train_y, train_yvar)?;
+            accumulate_columns(&mut self.y_sum, &mut self.y_sumsq, *train_y);
             let n = self.backend.len();
             self.y_scale = scale_from_moments(n, self.num_metrics, &self.y_sum, &self.y_sumsq, 0.0);
 

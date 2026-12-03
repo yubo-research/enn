@@ -1,18 +1,10 @@
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::RngCore;
-use serde::{Deserialize, Serialize};
 
+use super::best_observation::BestObservation;
 use super::Optimizer;
 use crate::error::ENNError;
 use crate::util::argmax_random_tie;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct BestObservation {
-    #[serde(with = "crate::exact")]
-    x_unit: Array1<f64>,
-    #[serde(with = "crate::exact")]
-    y: Array1<f64>,
-}
 
 impl Optimizer {
     pub(crate) fn record_best_observation(

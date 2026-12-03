@@ -1,7 +1,7 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::py_optimizer::{optional_bool, optional_usize};
+use crate::py_args::{optional_bool, optional_usize};
 
 pub(crate) const ENN_OVERRIDE_KEYS: &[&str] = &[
     "num_fit_samples",

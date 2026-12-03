@@ -59,7 +59,6 @@ fn calibrator_recovers_known_line() {
         mu.view(),
         se.view(),
         ale0.view(),
-        None,
     )
     .unwrap();
     close(mu_p[[0, 0]], 1.0);
@@ -73,8 +72,7 @@ fn calibrator_recovers_known_line() {
     let mu2 = Array2::from_shape_vec((1, 1), vec![4.0]).unwrap();
     let epi = Array2::from_shape_vec((1, 1), vec![0.4]).unwrap();
     let ale = Array2::zeros((1, 1));
-    let (mu_s, se_s, _, _) =
-        apply_normal(&a, &b, &c, mu2.view(), epi.view(), ale.view(), None).unwrap();
+    let (mu_s, se_s, _, _) = apply_normal(&a, &b, &c, mu2.view(), epi.view(), ale.view()).unwrap();
     close(mu_s[[0, 0]], 4.0);
     close(se_s[[0, 0]], 0.2);
 }

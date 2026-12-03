@@ -98,3 +98,10 @@ def test_metric_lengthscales_are_inverse_sqrt_weights_and_follow_input_range(tmp
     assert 2.5 < ratio < 3.6, ratio
     # x2 is inert, so its lengthscale is far longer than either relevant one.
     assert metric.lengthscales[2] > 10.0 * metric.lengthscales[1]
+
+
+def test_metric_forwards_snapshot_attributes_and_reports_unknown_names(tmp_path):
+    metric = _stream_model(tmp_path, n=50).metric
+    assert metric.__getattr__("num_seen") == 50
+    with pytest.raises(AttributeError, match="no attribute 'missing_field'"):
+        _ = metric.missing_field

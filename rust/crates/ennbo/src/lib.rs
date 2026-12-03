@@ -2,13 +2,15 @@
 #![allow(missing_docs)]
 
 #[allow(missing_docs)]
+mod ennbo_build_api;
 pub mod ennbo_build {
-    include!("ennbo_build_api.inc.rs");
+    use super::ennbo_build_api::define_ennbo_build_api;
     use super::link_search;
     define_ennbo_build_api!(link_search);
 }
 #[allow(missing_docs)]
 pub mod acquisition;
+pub mod acquisition_config;
 #[allow(missing_docs)]
 pub mod backend;
 #[allow(missing_docs)]
@@ -22,6 +24,7 @@ pub mod candidates;
 pub mod candidates_fast;
 #[allow(missing_docs)]
 pub mod config;
+pub mod config_builder;
 #[allow(missing_docs)]
 pub mod disk_bpann;
 #[allow(missing_docs)]
@@ -71,6 +74,8 @@ pub mod ndtri;
 #[allow(missing_docs)]
 pub mod neighbor_count;
 #[allow(missing_docs)]
+pub mod normal_cdf;
+#[allow(missing_docs)]
 pub mod normal_sample;
 #[allow(missing_docs)]
 pub mod numpy_pcg;
@@ -98,6 +103,7 @@ pub mod stats;
 pub(crate) mod store_identity;
 #[allow(missing_docs)]
 pub mod strategy;
+pub mod strategy_state;
 #[allow(missing_docs)]
 pub mod surrogate;
 #[allow(missing_docs)]
@@ -148,8 +154,8 @@ pub use config::OptimizerConfig;
 pub use config::OptimizerInitKind;
 pub use config::OptimizerRuleSet;
 pub use config::SurrogateConfig;
-pub use config::TurboEnnBuilder;
 pub use config::DEFAULT_UCB_BETA;
+pub use config_builder::TurboEnnBuilder;
 pub use draw::Candidates;
 pub use draw::ConditionalPosteriorDrawInternals;
 pub use draw::DrawInternals;
@@ -169,7 +175,6 @@ pub use fit::subsample_loglik_model;
 pub use fit_samples::FitSamples;
 pub use fit_samples::ScaleSearch;
 pub use fitter::ENNFitter;
-pub use hash::normal_hash_batch_multi_seed;
 pub use hash::normal_hash_batch_multi_seed_fast;
 pub use hypervolume::hypervolume_2d_max;
 pub use incumbent_tracker::IncrementalIncumbentTracker;
@@ -182,10 +187,10 @@ pub use morbo_trust_region::MorboTrustRegion;
 pub use morbo_trust_region::Rescalarize;
 pub use neighbor_count::NeighborCount;
 pub use optimizer::obs_access::ObsAccess;
+pub use optimizer::run_store::{create_run, RunKind, RunRecipe};
 pub use optimizer::ObservationDelta;
 pub use optimizer::Optimizer;
 pub use optimizer::Telemetry;
-pub use optimizer::{create_run, RunKind, RunRecipe};
 pub use optimizer_factory::create_optimizer_enn;
 pub use optimizer_factory::create_optimizer_enn_with_overrides;
 pub use optimizer_factory::create_optimizer_lhd;
@@ -194,6 +199,7 @@ pub use params::ENNNormal;
 pub use params::ENNParams;
 pub use params::ParamsError;
 pub use params::PosteriorFlags;
+pub use philox_hash::normal_hash_batch_multi_seed;
 pub use posterior::compute_conditional_posterior_internals;
 pub use posterior::compute_posterior_internals;
 pub use posterior::WeightedPosteriorData;
@@ -244,7 +250,6 @@ pub mod categorical;
 
 pub mod categorical_encoder;
 pub mod categorical_plan;
-pub mod input_history;
 
 mod input_history_disk;
 

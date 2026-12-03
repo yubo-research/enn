@@ -6,6 +6,7 @@ use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 use crate::traits::PosteriorComputation;
+use crate::y_bounds::censored_normal_logpdf;
 
 fn validate_subsample_inputs(
     x: &ArrayView2<f64>,
@@ -49,6 +50,7 @@ fn compute_single_loglik(
     y_scaled: &ArrayView2<f64>,
     mu_i: &ArrayView2<f64>,
     se_i: &ArrayView2<f64>,
+    bounds_scaled: &Array2<f64>,
 ) -> f64 {
     if !mu_i.iter().all(|v| v.is_finite()) || !se_i.iter().all(|v| v.is_finite()) {
         return f64::NEG_INFINITY;
@@ -60,13 +62,13 @@ fn compute_single_loglik(
     let mut loglik = 0.0;
     for i in 0..y_scaled.nrows() {
         for j in 0..y_scaled.ncols() {
-            let y_ij = y_scaled[[i, j]];
-            let mu_ij = mu_i[[i, j]];
-            let se_ij = se_i[[i, j]];
-            let var_scaled = se_ij * se_ij;
-
-            loglik += -0.5 * (2.0 * std::f64::consts::PI * var_scaled).ln()
-                - 0.5 * (y_ij - mu_ij).powi(2) / var_scaled;
+            loglik += censored_normal_logpdf(
+                y_scaled[[i, j]],
+                mu_i[[i, j]],
+                se_i[[i, j]],
+                bounds_scaled[[j, 0]],
+                bounds_scaled[[j, 1]],
+            );
         }
     }
 
@@ -75,6 +77,15 @@ fn compute_single_loglik(
     } else {
         f64::NEG_INFINITY
     }
+}
+
+fn scale_bounds(bounds: &Array2<f64>, y_std: &Array1<f64>) -> Array2<f64> {
+    let mut out = bounds.clone();
+    for j in 0..out.nrows() {
+        out[[j, 0]] /= y_std[j];
+        out[[j, 1]] /= y_std[j];
+    }
+    out
 }
 
 pub fn subsample_loglik_model<R: Rng>(
@@ -166,6 +177,7 @@ pub fn subsample_loglik<R: Rng>(
         .map(|&v| if v.is_finite() && v > 0.0 { v } else { 1.0 })
         .collect();
 
+    let bounds_scaled = scale_bounds(model.y_bounds(), &y_std_safe);
     let mut y_scaled = Array2::zeros(y_sel.raw_dim());
 
     let mut mu_scaled = Array2::zeros((num_params * p_actual, num_outputs));
@@ -188,7 +200,7 @@ pub fn subsample_loglik<R: Rng>(
         let start_idx = pi * p_actual;
         let mu_i = mu_scaled.slice(ndarray::s![start_idx..start_idx + p_actual, ..]);
         let se_i = se_scaled.slice(ndarray::s![start_idx..start_idx + p_actual, ..]);
-        let ll = compute_single_loglik(&y_scaled.view(), &mu_i, &se_i);
+        let ll = compute_single_loglik(&y_scaled.view(), &mu_i, &se_i, &bounds_scaled);
         logliks.push(ll);
     }
 
@@ -203,6 +215,10 @@ mod tests {
     use ndarray::array;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
+
+    fn free(m: usize) -> Array2<f64> {
+        crate::y_bounds::unbounded_bounds(m)
+    }
 
     #[test]
     fn test_subsample_loglik_basic() {
@@ -385,7 +401,7 @@ mod tests {
         let y_scaled = array![[1.0]];
         let mu_i = array![[0.0]];
         let se_i = array![[1.0]];
-        let ll = compute_single_loglik(&y_scaled.view(), &mu_i.view(), &se_i.view());
+        let ll = compute_single_loglik(&y_scaled.view(), &mu_i.view(), &se_i.view(), &free(1));
         let expected = -0.5 * ((2.0 * std::f64::consts::PI).ln() + 1.0);
         assert!((ll - expected).abs() < 1e-12);
     }
@@ -430,14 +446,14 @@ mod tests {
         let mu_bad = array![[f64::NAN]];
         let se_ok = array![[1.0]];
         assert_eq!(
-            compute_single_loglik(&y.view(), &mu_bad.view(), &se_ok.view()),
+            compute_single_loglik(&y.view(), &mu_bad.view(), &se_ok.view(), &free(1)),
             f64::NEG_INFINITY
         );
 
         let mu_ok = array![[1.0]];
         let se_bad = array![[0.0]];
         assert_eq!(
-            compute_single_loglik(&y.view(), &mu_ok.view(), &se_bad.view()),
+            compute_single_loglik(&y.view(), &mu_ok.view(), &se_bad.view(), &free(1)),
             f64::NEG_INFINITY
         );
     }
@@ -448,7 +464,7 @@ mod tests {
         let mu = array![[-1e308]];
         let se = array![[1e-308]];
         assert_eq!(
-            compute_single_loglik(&y.view(), &mu.view(), &se.view()),
+            compute_single_loglik(&y.view(), &mu.view(), &se.view(), &free(1)),
             f64::NEG_INFINITY
         );
     }
@@ -467,61 +483,65 @@ mod tests {
     }
 
     #[test]
-    fn subsample_loglik_model_scores_warped_y_under_y_bounds() {
+    fn censored_loglik_gives_mass_not_density_to_observations_on_a_bound() {
+        let y = array![[0.0], [0.5]];
+        let mu = array![[0.2], [0.5]];
+        let se = array![[0.4], [0.4]];
+        let bounded = compute_single_loglik(&y.view(), &mu.view(), &se.view(), &array![[0.0, 1.0]]);
+        let gaussian = compute_single_loglik(&y.view(), &mu.view(), &se.view(), &free(1));
+        let mass = crate::normal_cdf::log_ndtr(-0.5);
+        let density = -0.5 * ((2.0 * std::f64::consts::PI).ln() + 0.25) - 0.4f64.ln();
+        let interior = -0.5 * (2.0 * std::f64::consts::PI).ln() - 0.4f64.ln();
+        assert!((bounded - (mass + interior)).abs() < 1e-12, "{bounded}");
+        assert!(
+            (gaussian - (density + interior)).abs() < 1e-12,
+            "{gaussian}"
+        );
+    }
+
+    #[test]
+    fn subsample_loglik_model_scales_the_bounds_like_y() {
         let train_x = array![[0.0], [1.0], [0.5], [0.25], [0.75]];
-        let train_y = array![[0.1], [0.9], [0.5], [0.3], [0.7]];
+        let train_y = array![[0.0], [0.9], [0.0], [0.3], [0.7]];
         let bounds = array![[0.0, 1.0]];
         let dir = tempfile::tempdir().unwrap();
         let model = EpistemicNearestNeighbors::new_with_storage(
-            train_x,
-            train_y,
+            train_x.clone(),
+            train_y.clone(),
             None,
             crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
             Some(bounds),
         )
         .unwrap();
-        let params = ENNParams::new(2, 1.0, 0.1).unwrap();
-        let paramss = vec![params];
-        let mut rng = StdRng::seed_from_u64(7);
-        let via_model = subsample_loglik_model(&model, &paramss, 5, &mut rng, None).unwrap();
+        let paramss = vec![ENNParams::new(2, 1.0, 0.1).unwrap()];
+        let via_model =
+            subsample_loglik_model(&model, &paramss, 5, &mut StdRng::seed_from_u64(7), None)
+                .unwrap()[0];
 
-        let all: Vec<usize> = (0..model.len()).collect();
-        let (x_z, y_z, _) = model.rows().train_rows_at(&all).unwrap();
-        let (_, y_nat, _) = model.train_rows_at(&all).unwrap();
-        let mut rng_z = StdRng::seed_from_u64(7);
-        let via_warped = subsample_loglik(
-            &model,
-            &x_z.view(),
-            &y_z.view(),
-            &paramss,
-            5,
-            &mut rng_z,
-            None,
-        )
-        .unwrap();
-        let mut rng_nat = StdRng::seed_from_u64(7);
-        let via_natural = subsample_loglik(
-            &model,
-            &x_z.view(),
-            &y_nat.view(),
-            &paramss,
-            5,
-            &mut rng_nat,
-            None,
-        )
-        .unwrap();
-
+        let flags = PosteriorFlags::new()
+            .with_exclude_nearest(true)
+            .with_observation_noise(true);
+        let post = PosteriorComputation::batch_posterior(&model, &train_x.view(), &paramss, &flags)
+            .unwrap();
+        let std = model.y_scale()[0];
+        let mut manual = 0.0;
+        for i in 0..5 {
+            manual += censored_normal_logpdf(
+                train_y[[i, 0]] / std,
+                post.mu[[0, i, 0]] / std,
+                post.se[[0, i, 0]] / std,
+                0.0,
+                1.0 / std,
+            );
+        }
         assert!(
-            (via_model[0] - via_warped[0]).abs() < 1e-9,
-            "model path must match warped storage LOO: {} vs {}",
-            via_model[0],
-            via_warped[0]
+            (via_model - manual).abs() < 1e-9,
+            "model path must apply the censored density with y-scaled bounds: {via_model} vs {manual}"
         );
-        assert!(
-            (via_model[0] - via_natural[0]).abs() > 1.0,
-            "natural-y LOO must disagree under bounds: model={} natural={}",
-            via_model[0],
-            via_natural[0]
+        let on_bound = (0..5).filter(|&i| train_y[[i, 0]] == 0.0).count();
+        assert_eq!(
+            on_bound, 2,
+            "the fixture keeps two observations on the bound"
         );
     }
 }

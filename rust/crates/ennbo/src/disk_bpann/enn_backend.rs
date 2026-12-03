@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2, ArrayView2};
 
-use crate::backend::TrainRowsAtResult;
 use crate::error::ENNError;
 use crate::file_config::install_bpann_tuning_from_config;
+
+pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
 
 fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
     match e {

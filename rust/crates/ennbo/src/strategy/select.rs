@@ -40,7 +40,6 @@ pub(super) fn select_with_thompson(
             }
         }
 
-        let flat = surrogate.naturalize_observations_y(flat);
         let flat_scores = optimizer
             .trust_region()
             .morbo_scalarize(&flat.view(), false)
@@ -71,7 +70,6 @@ pub(super) fn select_with_thompson(
             flat[[arm * n_candidates + i, 0]] = samples[[arm, i, 0]];
         }
     }
-    let flat = surrogate.naturalize_observations_y(flat);
     let mut indices = Vec::with_capacity(num_arms);
     for arm in 0..num_arms {
         let arm_scores: Vec<f64> = (0..n_candidates)

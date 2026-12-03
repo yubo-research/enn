@@ -19,6 +19,8 @@ pub(crate) struct StoreIdentity {
     y_bounds: Vec<(Option<f64>, Option<f64>)>,
     #[serde(default = "committed_by_default")]
     committed: bool,
+    #[serde(default)]
+    natural_y: bool,
 }
 
 fn committed_by_default() -> bool {
@@ -38,6 +40,20 @@ pub(crate) fn holds_committed_store(work_dir: &Path) -> Result<bool, ENNError> {
     Ok(identity.map_err(file_error)?.is_some_and(|i| i.committed))
 }
 
+pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
+    ennbo_bpann::bpann_remove_store(work_dir)
+        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+    for name in [STORE_IDENTITY_FILE, crate::metric_auto::METRIC_STATE_FILE] {
+        match std::fs::remove_file(work_dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(ENNError::InvalidParameter(format!("remove {name}: {e}")));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn already_holds_store(work_dir: &Path) -> ENNError {
     ENNError::InvalidParameter(format!(
         "work_dir {} already holds a store; reopen it with EpistemicNearestNeighbors.open",
@@ -50,7 +66,7 @@ pub(crate) fn claim_store_dir(work_dir: &Path) -> Result<(), ENNError> {
         if holds_committed_store(work_dir)? {
             return Err(already_holds_store(work_dir));
         }
-        return crate::input_history::remove_store(work_dir);
+        return remove_store(work_dir);
     }
     if work_dir.join(STORE_METADATA_FILE).exists() {
         return Err(already_holds_store(work_dir));
@@ -76,7 +92,23 @@ impl StoreIdentity {
                 .map(|row| (finite(row[0]), finite(row[1])))
                 .collect(),
             committed: false,
+            natural_y: true,
         }
+    }
+
+    pub(crate) fn require_natural_y_storage(&self) -> Result<(), ENNError> {
+        let bounded = self
+            .y_bounds
+            .iter()
+            .any(|(lo, hi)| lo.is_some() || hi.is_some());
+        if bounded && !self.natural_y {
+            return Err(ENNError::InvalidParameter(
+                "this store was written with warped y under y_bounds; rebuild it with the \
+                 current version, which stores bounded y on its natural scale"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn load(work_dir: &Path) -> Result<Self, ENNError> {

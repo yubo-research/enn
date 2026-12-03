@@ -129,8 +129,9 @@ class YBoundsMetrics:
     rmse: float
     mae: float
     nll: float
-    frac_nonpos_mu: float
-    frac_nonpos_samples: float
+    coverage90: float
+    frac_test_at_bound: float
+    frac_samples_at_bound: float
     frac_oob_samples: float
 
 
@@ -148,41 +149,7 @@ def bounds_label(lo: float, hi: float) -> str:
             return str(int(v))
         return f"{v:g}"
 
-    return f"y_bounds_({_tok(lo)},{_tok(hi)})"
-
-
-def inv_scalar_warp(z: float, lo: float, hi: float) -> float:
-    """Inverse y-bounds warp (matches rust/crates/ennbo/src/y_bounds.rs)."""
-    lo_fin = np.isfinite(lo)
-    hi_fin = np.isfinite(hi)
-    if not lo_fin and not hi_fin:
-        return z
-    if lo_fin and not hi_fin:
-        return lo + float(np.exp(z))
-    if not lo_fin and hi_fin:
-        return hi - float(np.exp(-z))
-    s = 1.0 / (1.0 + np.exp(-z))
-    return lo + (hi - lo) * s
-
-
-def _open_interval_margin(lo: float, hi: float) -> float:
-    if np.isfinite(lo) and np.isfinite(hi):
-        return 0.05 * (hi - lo)
-    if np.isfinite(lo):
-        return max(1e-3, 0.05 * abs(lo) if lo != 0.0 else 1e-3)
-    if np.isfinite(hi):
-        return max(1e-3, 0.05 * abs(hi) if hi != 0.0 else 1e-3)
-    return 1.0
-
-
-def clip_to_open_interval(y: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    margin = _open_interval_margin(lo, hi)
-    out = np.asarray(y, dtype=float).copy()
-    if np.isfinite(lo):
-        out = np.maximum(out, lo + margin)
-    if np.isfinite(hi):
-        out = np.minimum(out, hi - margin)
-    return out
+    return f"y_bounds_[{_tok(lo)},{_tok(hi)}]"
 
 
 def make_bounded_1d_xy(
@@ -194,22 +161,17 @@ def make_bounded_1d_xy(
     y_scale: float = 1.0,
     y_center: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """1-d x on [0, 1]; y in open (lo, hi) via inverse warp of a smooth latent z."""
+    """1-d x on [0, 1]; y = clip(latent, lo, hi) of a smooth noisy latent, so y can sit on a bound."""
     x = rng.uniform(0.0, 1.0, size=(n, 1))
     noise = Y_BOUNDS_LOG_NOISE * rng.standard_normal(n)
-    z = y_scale * np.sin(2.0 * np.pi * x[:, 0]) + y_center + noise
-    z = np.clip(z, -12.0, 12.0)
-    y = np.array(
-        [inv_scalar_warp(float(zz), lo, hi) for zz in z],
-        dtype=float,
-    ).reshape(-1, 1)
-    return x, clip_to_open_interval(y, lo, hi)
+    latent = y_scale * np.sin(2.0 * np.pi * x[:, 0]) + y_center + noise
+    return x, np.clip(latent, lo, hi).reshape(-1, 1)
 
 
 def make_positive_1d_xy(
     n: int, rng: np.random.Generator
 ) -> tuple[np.ndarray, np.ndarray]:
-    """1-d x on [0, 1]; 1-d y in (0, inf)."""
+    """1-d x on [0, 1]; 1-d y in [0, inf) with a point mass at 0."""
     return make_bounded_1d_xy(n, rng, 0.0, np.inf)
 
 
@@ -220,14 +182,24 @@ def gaussian_nll(y: np.ndarray, mu: np.ndarray, se: np.ndarray) -> float:
     return float(0.5 * np.mean(np.log(2.0 * np.pi * var) + (y_arr - mu_arr) ** 2 / var))
 
 
-def frac_out_of_open_interval(values: np.ndarray, lo: float, hi: float) -> float:
+def predictive_nll(
+    y: np.ndarray, mu: np.ndarray, se: np.ndarray, y_bounds: np.ndarray | None
+) -> float:
+    """Mean negative log-likelihood under the model's own predictive distribution."""
+    from enn._rust import censored_normal_loglik
+
+    col = lambda a: np.asarray(a, dtype=float).reshape(-1, 1)
+    return -float(censored_normal_loglik(col(y), col(mu), col(se), y_bounds))
+
+
+def frac_outside_interval(values: np.ndarray, lo: float, hi: float) -> float:
     flat = np.asarray(values, dtype=float).ravel()
-    out = np.zeros(flat.shape, dtype=bool)
-    if np.isfinite(lo):
-        out |= flat <= lo
-    if np.isfinite(hi):
-        out |= flat >= hi
-    return float(np.mean(out))
+    return float(np.mean((flat < lo) | (flat > hi)))
+
+
+def frac_at_bound(values: np.ndarray, lo: float, hi: float) -> float:
+    flat = np.asarray(values, dtype=float).ravel()
+    return float(np.mean((flat == lo) | (flat == hi)))
 
 
 def evaluate_natural_y(
@@ -242,20 +214,23 @@ def evaluate_natural_y(
     interval: tuple[float, float] | None = None,
 ) -> YBoundsMetrics:
     post = model.posterior(x_test, params=params)
+    lo, hi = interval if interval is not None else (-np.inf, np.inf)
     mu = np.asarray(post.mu, dtype=float).ravel()
     se = np.asarray(post.se, dtype=float).ravel()
     y = np.asarray(y_test, dtype=float).ravel()
-    err = mu - y
+    err = np.clip(mu, lo, hi) - y
     draws = post.sample(num_draws, seed=0)
-    lo, hi = interval if interval is not None else (-np.inf, np.inf)
+    lower, upper = post.confidence_interval(0.90)
+    covered = (lower.ravel() <= y) & (y <= upper.ravel())
     return YBoundsMetrics(
         name=name,
         rmse=float(np.sqrt(np.mean(err**2))),
         mae=float(np.mean(np.abs(err))),
-        nll=gaussian_nll(y, mu, se),
-        frac_nonpos_mu=float(np.mean(mu <= 0.0)),
-        frac_nonpos_samples=float(np.mean(draws <= 0.0)),
-        frac_oob_samples=frac_out_of_open_interval(draws, lo, hi),
+        nll=predictive_nll(y, mu, se, post.y_bounds),
+        coverage90=float(np.mean(covered)),
+        frac_test_at_bound=frac_at_bound(y, lo, hi),
+        frac_samples_at_bound=frac_at_bound(draws, lo, hi),
+        frac_oob_samples=frac_outside_interval(draws, lo, hi),
     )
 
 
@@ -358,8 +333,9 @@ def echo_y_bounds_metrics(metrics: YBoundsMetrics) -> None:
         f"SMALLER(rmse) = {metrics.rmse:.04f} "
         f"SMALLER(mae) = {metrics.mae:.04f} "
         f"SMALLER(nll) = {metrics.nll:.04f} "
-        f"SMALLER(frac_nonpos_mu) = {metrics.frac_nonpos_mu:.04f} "
-        f"SMALLER(frac_nonpos_samples) = {metrics.frac_nonpos_samples:.04f} "
+        f"LARGER(coverage90) = {metrics.coverage90:.04f} "
+        f"frac_test_at_bound = {metrics.frac_test_at_bound:.04f} "
+        f"frac_samples_at_bound = {metrics.frac_samples_at_bound:.04f} "
         f"SMALLER(frac_oob_samples) = {metrics.frac_oob_samples:.04f}"
     )
 
@@ -374,7 +350,7 @@ def run_y_bounds(
     seed: int = SEED,
     num_draws: int = Y_BOUNDS_NUM_DRAWS,
 ) -> list[YBoundsMetrics]:
-    """Fit unbounded and (0, inf) ENNs; score natural-y predictions on a test set."""
+    """Fit unbounded and [0, inf) ENNs; score natural-y predictions on a test set."""
     click.echo(f"num_train={n_train} num_test={n_test} k={k}")
     unbounded, bounded = compare_unbounded_vs_bounded(
         0.0,
@@ -418,7 +394,7 @@ def y_bounds_cmd(
     num_fit_samples: int,
     seed: int,
 ) -> None:
-    """Compare unbounded vs (0, inf) y-bounds ENN on 1-d positive y."""
+    """Compare unbounded vs [0, inf) y-bounds ENN on 1-d nonnegative y."""
     run_y_bounds(
         n_train=n_train,
         n_test=n_test,

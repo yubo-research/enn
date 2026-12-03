@@ -135,7 +135,8 @@ def test_rust_posterior_tuple_contract():
         exclude_nearest=False,
         observation_noise=False,
     )
-    assert len(out) == 5
-    rs_mu, rs_se, rs_se_epi, rs_se_ale, rs_idx = out
+    assert len(out) == 6
+    rs_mu, rs_se, rs_se_epi, rs_se_ale, rs_idx, rs_y_bounds = out
     assert rs_mu.shape == rs_se.shape == rs_se_epi.shape == rs_se_ale.shape
     assert rs_idx is not None
+    assert rs_y_bounds is None

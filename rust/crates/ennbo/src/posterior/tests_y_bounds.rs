@@ -1,12 +1,10 @@
-//! Dual warped/natural posterior API under non-identity y_bounds.
-
 use super::*;
 use crate::model::EpistemicNearestNeighbors;
 use ndarray::array;
 
-fn logit_unit_model() -> crate::test_helpers::TestModel {
-    let train_x = array![[0.0], [1.0], [0.5]];
-    let train_y = array![[0.1], [0.9], [0.5]];
+fn unit_model_with_points_on_the_bounds() -> crate::test_helpers::TestModel {
+    let train_x = array![[0.0], [1.0], [0.5], [0.25]];
+    let train_y = array![[0.0], [1.0], [0.5], [0.0]];
     let bounds = array![[0.0, 1.0]];
     crate::test_helpers::test_model_with(false, |layout| {
         EpistemicNearestNeighbors::new_with_storage(train_x, train_y, None, layout, Some(bounds))
@@ -15,168 +13,133 @@ fn logit_unit_model() -> crate::test_helpers::TestModel {
 }
 
 #[test]
-fn batch_posterior_naturalizes_under_y_bounds() {
-    use crate::traits::PosteriorComputation;
-
-    let model = logit_unit_model();
-    let params = ENNParams::new(2, 1.0, 0.0).unwrap();
-    let flags = PosteriorFlags::new();
-    let query = array![[0.25]];
-
-    let natural = model
-        .batch_posterior(&query.view(), std::slice::from_ref(&params), &flags)
-        .unwrap();
-    let warped =
-        PosteriorComputation::batch_posterior(&*model, &query.view(), &[params], &flags).unwrap();
-
-    assert_eq!(natural.mu.shape(), &[1, 1, 1]);
-    assert!(natural.mu[[0, 0, 0]] > 0.0 && natural.mu[[0, 0, 0]] < 1.0);
-    assert!((natural.mu[[0, 0, 0]] - warped.mu[[0, 0, 0]]).abs() > 1e-6);
+fn observations_on_a_bound_are_accepted_and_stored_as_given() {
+    let model = unit_model_with_points_on_the_bounds();
+    let (_, y, _) = model.train_rows_at(&[0, 1, 3]).unwrap();
+    assert_eq!(y, array![[0.0], [1.0], [0.0]]);
+    let scale = model.y_scale()[0];
+    let want = (array![0.0_f64, 1.0, 0.5, 0.0].std(0.0)).max(1e-12);
+    assert!(
+        (scale - want).abs() < 1e-12,
+        "y_scale must be the natural std: {scale} vs {want}"
+    );
 }
 
 #[test]
-fn posterior_warped_differs_from_naturalized_posterior() {
-    let model = logit_unit_model();
-    let params = ENNParams::new(2, 1.0, 0.0).unwrap();
-    let flags = PosteriorFlags::new();
-    let query = array![[0.25]];
-
-    let warped = model
-        .posterior_warped(&query.view(), &params, &flags)
-        .unwrap();
-    let natural = model.posterior(&query.view(), &params, &flags).unwrap();
-
-    assert!(natural.mu[[0, 0]] > 0.0 && natural.mu[[0, 0]] < 1.0);
-    assert!((natural.mu[[0, 0]] - warped.mu[[0, 0]]).abs() > 1e-6);
-
-    let mut copy = warped.clone();
-    model.naturalize_enn_normal(&mut copy).unwrap();
-    assert!((copy.mu[[0, 0]] - natural.mu[[0, 0]]).abs() < 1e-12);
-    assert!((copy.se[[0, 0]] - natural.se[[0, 0]]).abs() < 1e-12);
+fn observations_outside_the_bounds_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = EpistemicNearestNeighbors::new_with_storage(
+        array![[0.0], [1.0]],
+        array![[-0.1], [0.5]],
+        None,
+        crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
+        Some(array![[0.0, f64::INFINITY]]),
+    );
+    let err = match built {
+        Ok(_) => panic!("y below the lower bound must be rejected"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("outside y_bounds"), "{err}");
 }
 
 #[test]
-fn posterior_function_draw_warped_naturalize_draws_3d() {
-    let model = logit_unit_model();
+fn posterior_is_the_latent_gaussian_and_its_intervals_are_clipped() {
+    let model = unit_model_with_points_on_the_bounds();
     let params = ENNParams::new(2, 1.0, 0.0).unwrap();
     let flags = PosteriorFlags::new();
-    let query = array![[0.5]];
-    let seeds = vec![7i64, 8];
+    let query = array![[0.1], [0.9]];
 
-    let (warped_draws, _) = model
-        .posterior_function_draw_warped(&query.view(), &params, &seeds, &flags)
+    let latent = model
+        .posterior_latent(&query.view(), &params, &flags)
         .unwrap();
-    let (natural_draws, _) = model
+    let public = model.posterior(&query.view(), &params, &flags).unwrap();
+    assert_eq!(public.mu, latent.mu);
+    assert_eq!(public.se, latent.se);
+    assert!(
+        public.y_bounds.is_some(),
+        "the posterior must carry the bounds"
+    );
+
+    let (lo, hi) = public.confidence_interval(0.95).unwrap();
+    for (l, h) in lo.iter().zip(hi.iter()) {
+        assert!(
+            (0.0..=1.0).contains(l) && (0.0..=1.0).contains(h),
+            "{l} {h}"
+        );
+    }
+    assert_eq!(
+        lo[[0, 0]],
+        0.0,
+        "mass on the lower bound near x=0.1: {}",
+        lo[[0, 0]]
+    );
+    let draws = public.sample(64, 3, None).unwrap();
+    assert!(draws.iter().all(|&v| (0.0..=1.0).contains(&v)));
+}
+
+#[test]
+fn published_function_draws_are_clipped_latent_draws() {
+    let model = unit_model_with_points_on_the_bounds();
+    let params = ENNParams::new(2, 1.0, 0.0).unwrap();
+    let flags = PosteriorFlags::new();
+    let query = array![[0.5], [0.05]];
+    let seeds = vec![7i64, 8, 9];
+
+    let (latent, _) = model
+        .posterior_function_draw_latent(&query.view(), &params, &seeds, &flags)
+        .unwrap();
+    let (published, _) = model
         .posterior_function_draw(&query.view(), &params, &seeds, &flags)
         .unwrap();
-
-    let (samples, batch, metrics) = warped_draws.dim();
-    assert_eq!(natural_draws.shape(), &[batch, metrics, samples]);
-    assert!(natural_draws.iter().all(|&v| v > 0.0 && v < 1.0));
-
-    let mut manual = warped_draws.clone();
-    model.naturalize_draws_3d(&mut manual);
+    let (samples, batch, metrics) = latent.dim();
+    assert_eq!(published.shape(), &[batch, metrics, samples]);
+    assert!(published.iter().all(|&v| (0.0..=1.0).contains(&v)));
     for s in 0..samples {
         for b in 0..batch {
-            for m in 0..metrics {
-                assert!((manual[[s, b, m]] - natural_draws[[b, m, s]]).abs() < 1e-12);
-                assert!((manual[[s, b, m]] - warped_draws[[s, b, m]]).abs() > 1e-6 || metrics == 0);
-            }
+            let want = latent[[s, b, 0]].clamp(0.0, 1.0);
+            assert_eq!(published[[b, 0, s]], want);
         }
     }
+    assert!(
+        latent.iter().any(|&v| !(0.0..=1.0).contains(&v)),
+        "this query must produce at least one latent draw beyond the bounds"
+    );
 }
 
 #[test]
-fn conditional_posterior_warped_vs_natural() {
-    let model = logit_unit_model();
+fn conditional_posterior_accepts_whatif_on_the_bound_and_rejects_outside() {
+    let model = unit_model_with_points_on_the_bounds();
     let params = ENNParams::new(2, 1.0, 0.0).unwrap();
     let flags = PosteriorFlags::new();
     let query = array![[0.4]];
-    let x_whatif = array![[0.5]];
-    let y_whatif = array![[0.6]];
+    let x_whatif = array![[0.45]];
 
-    let warped = model
-        .conditional_posterior_warped(
-            &x_whatif.view(),
-            &y_whatif.view(),
-            &query.view(),
-            &params,
-            &flags,
-        )
-        .unwrap();
-    let natural = model
+    let on_bound = model
         .conditional_posterior(
             &x_whatif.view(),
-            &y_whatif.view(),
+            &array![[0.0]].view(),
             &query.view(),
             &params,
             &flags,
         )
         .unwrap();
-
-    assert!(natural.mu[[0, 0]] > 0.0 && natural.mu[[0, 0]] < 1.0);
-    assert!((natural.mu[[0, 0]] - warped.mu[[0, 0]]).abs() > 1e-6);
+    assert!(on_bound.mu[[0, 0]].is_finite());
+    let err = model
+        .conditional_posterior(
+            &x_whatif.view(),
+            &array![[1.5]].view(),
+            &query.view(),
+            &params,
+            &flags,
+        )
+        .expect_err("what-if y above the upper bound must be rejected");
+    assert!(err.to_string().contains("outside y_bounds"));
 }
 
 #[test]
-fn y_scale_row_matches_warped_fit_scale_under_y_bounds() {
-    let model = logit_unit_model();
-    let public = model.y_scale_row()[[0, 0]];
-    let internal = model.y_scale()[0];
-    assert!(
-        (public - internal).abs() < 1e-12,
-        "y_scale_row={public} must match fit y_scale={internal}"
-    );
-
-    let all: Vec<usize> = (0..model.len()).collect();
-    let (_, y_nat, _) = model.train_rows_at(&all).unwrap();
-    let mean = y_nat.mean().unwrap();
-    let nat_var = y_nat.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (y_nat.len() as f64);
-    let nat_std = nat_var.sqrt().max(1e-12);
-    assert!(
-        (public - nat_std).abs() > 0.1,
-        "public scale must not be natural-y std under bounds: public={public} nat_std={nat_std}"
-    );
-}
-
-#[test]
-fn y_bounds_edge_lower_only_log_warp_roundtrip_and_oob() {
+fn upper_only_bound_clips_draws_and_intervals_from_above() {
     let train_x = array![[0.0], [1.0], [0.5]];
-    let train_y = array![[0.5], [2.0], [1.0]];
-    let bounds = array![[0.0, f64::INFINITY]];
-    let dir = tempfile::tempdir().unwrap();
-    let model = EpistemicNearestNeighbors::new_with_storage(
-        train_x.clone(),
-        train_y.clone(),
-        None,
-        crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-        Some(bounds.clone()),
-    )
-    .unwrap();
-
-    let all: Vec<usize> = (0..3).collect();
-    let (_, y_nat, _) = model.train_rows_at(&all).unwrap();
-    for (a, b) in y_nat.iter().zip(train_y.iter()) {
-        assert!((a - b).abs() < 1e-12);
-    }
-    let (_, y_z, _) = model.rows().train_rows_at(&all).unwrap();
-    assert!((y_z[[0, 0]] - 0.5_f64.ln()).abs() < 1e-12);
-
-    let dir = tempfile::tempdir().unwrap();
-    let oob = EpistemicNearestNeighbors::new_with_storage(
-        train_x,
-        array![[-0.1], [2.0], [1.0]],
-        None,
-        crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-        Some(bounds),
-    );
-    assert!(oob.is_err(), "y <= lower must be rejected for (0, inf)");
-}
-
-#[test]
-fn y_bounds_edge_upper_only_neglog_warp_and_samples_in_bounds() {
-    let train_x = array![[0.0], [1.0], [0.5]];
-    let train_y = array![[1.0], [4.0], [2.5]];
+    let train_y = array![[1.0], [5.0], [2.5]];
     let bounds = array![[f64::NEG_INFINITY, 5.0]];
     let dir = tempfile::tempdir().unwrap();
     let model = EpistemicNearestNeighbors::new_with_storage(
@@ -189,73 +152,12 @@ fn y_bounds_edge_upper_only_neglog_warp_and_samples_in_bounds() {
     .unwrap();
     let params = ENNParams::new(2, 1.0, 0.0).unwrap();
     let flags = PosteriorFlags::new();
-    let query = array![[0.25]];
+    let query = array![[0.95]];
     let (draws, _) = model
-        .posterior_function_draw(&query.view(), &params, &[1i64, 2, 3], &flags)
+        .posterior_function_draw(&query.view(), &params, &[1i64, 2, 3, 4], &flags)
         .unwrap();
-    assert!(draws.iter().all(|&v| v < 5.0 && v.is_finite()));
-    let natural = model.posterior(&query.view(), &params, &flags).unwrap();
-    assert!(natural.mu[[0, 0]] < 5.0);
-}
-
-#[test]
-fn y_bounds_edge_near_open_endpoints_logit() {
-    let train_x = array![[0.0], [1.0], [0.5], [0.25]];
-    let train_y = array![[1e-6], [1.0 - 1e-6], [0.5], [0.25]];
-    let bounds = array![[0.0, 1.0]];
-    let dir = tempfile::tempdir().unwrap();
-    let model = EpistemicNearestNeighbors::new_with_storage(
-        train_x,
-        train_y.clone(),
-        None,
-        crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-        Some(bounds),
-    )
-    .unwrap();
-    let all: Vec<usize> = (0..4).collect();
-    let (_, y_nat, _) = model.train_rows_at(&all).unwrap();
-    for (a, b) in y_nat.iter().zip(train_y.iter()) {
-        assert!((a - b).abs() < 1e-9, "{a} vs {b}");
-    }
-    let (_, y_z, _) = model.rows().train_rows_at(&all).unwrap();
-    assert!(y_z[[0, 0]].is_finite() && y_z[[0, 0]] < -10.0);
-    assert!(y_z[[1, 0]].is_finite() && y_z[[1, 0]] > 10.0);
-}
-
-#[test]
-fn y_bounds_edge_empty_model_y_scale_row_is_ones() {
-    let dir = tempfile::tempdir().unwrap();
-    let model = EpistemicNearestNeighbors::new_empty_with_y_bounds(
-        1,
-        1,
-        crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-        None,
-        Some(array![[0.0, 1.0]]),
-    )
-    .unwrap();
-    assert_eq!(model.len(), 0);
-    let scale = model.y_scale_row();
-    assert_eq!(scale.shape(), &[1, 1]);
-    assert!((scale[[0, 0]] - 1.0).abs() < 1e-15);
-}
-
-#[test]
-fn y_bounds_edge_identity_equals_storage() {
-    let train_x = array![[0.0], [1.0]];
-    let train_y = array![[1.5], [-0.5]];
-    let dir = tempfile::tempdir().unwrap();
-    let model = EpistemicNearestNeighbors::new_with_storage(
-        train_x,
-        train_y.clone(),
-        None,
-        crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-        None,
-    )
-    .unwrap();
-    let all: Vec<usize> = (0..2).collect();
-    let (_, y_pub, _) = model.train_rows_at(&all).unwrap();
-    let (_, y_z, _) = model.rows().train_rows_at(&all).unwrap();
-    assert_eq!(y_pub, y_z);
-    assert_eq!(y_pub, train_y);
-    assert!((model.y_scale_row()[[0, 0]] - model.y_scale()[0]).abs() < 1e-15);
+    assert!(draws.iter().all(|&v| v <= 5.0 && v.is_finite()));
+    let post = model.posterior(&query.view(), &params, &flags).unwrap();
+    let (lo, hi) = post.confidence_interval(0.9).unwrap();
+    assert!(lo[[0, 0]] < hi[[0, 0]] && hi[[0, 0]] <= 5.0);
 }

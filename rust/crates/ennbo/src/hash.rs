@@ -1,3 +1,4 @@
+pub use crate::normal_hash_batch_multi_seed;
 use ndarray::{Array, ArrayD, IxDyn};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -144,14 +145,6 @@ pub fn normal_hash_batch_multi_seed_fast(
     Ok(output)
 }
 
-pub fn normal_hash_batch_multi_seed(
-    function_seeds: &[i64],
-    data_indices: &[i64],
-    num_metrics: i64,
-) -> Result<ArrayD<f64>, HashError> {
-    crate::philox_hash::philox_normal_hash(function_seeds, data_indices, num_metrics)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,18 +225,6 @@ mod tests {
         let result = normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics).unwrap();
 
         assert_eq!(result.shape(), &[2, 3, 4]);
-    }
-
-    #[test]
-    fn test_reference_wrapper_matches_fast() {
-        let seeds = vec![7i64, 11i64];
-        let indices = vec![3i64, 3i64, 9i64];
-        let num_metrics = 2;
-
-        let fast = normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics).unwrap();
-        let wrapped = normal_hash_batch_multi_seed(&seeds, &indices, num_metrics).unwrap();
-        assert_eq!(wrapped.shape(), fast.shape());
-        assert_ne!(wrapped, fast);
     }
 
     fn normal_hash_batch_multi_seed_fast_serial(

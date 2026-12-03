@@ -174,7 +174,7 @@ def test_store_open_in_another_process_is_rejected(tmp_path):
     del first
 
 
-def test_reopened_metric_sample_uses_original_outputs_with_y_bounds(tmp_path):
+def test_reopened_metric_sample_matches_unclosed_model_with_y_bounds(tmp_path):
     x, _ = _sparse_rows(1000)
     y = 0.5 + 0.4 * np.sin(6 * x[:, :1])
     bounds = np.array([[0.0, 1.0]])

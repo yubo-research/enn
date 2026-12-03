@@ -115,31 +115,18 @@ fn vec_of(a: PyReadonlyArray1<f64>) -> Vec<f64> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (a, b, mu, y_bounds=None, se=None))]
 pub fn affine_map_mu<'py>(
     py: Python<'py>,
     a: PyReadonlyArray1<f64>,
     b: PyReadonlyArray1<f64>,
     mu: PyReadonlyArrayDyn<f64>,
-    y_bounds: Option<PyReadonlyArray2<f64>>,
-    se: Option<PyReadonlyArrayDyn<f64>>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
-    let bounds = owned_bounds(&y_bounds);
-    let se_view = se.as_ref().map(|v| v.as_array());
-    let out = ennbo::calibration_shapes::map_mu_any_rank(
-        &vec_of(a),
-        &vec_of(b),
-        &mu.as_array(),
-        bounds.as_ref(),
-        se_view.as_ref(),
-    )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let out = ennbo::calibration_shapes::map_mu_any_rank(&vec_of(a), &vec_of(b), &mu.as_array())
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(out.into_pyarray_bound(py))
 }
 
 #[pyfunction]
-#[pyo3(signature = (a, b, c, draws, mu, y_bounds=None, se=None))]
-#[allow(clippy::too_many_arguments)]
 pub fn affine_map_draws<'py>(
     py: Python<'py>,
     a: PyReadonlyArray1<f64>,
@@ -147,11 +134,7 @@ pub fn affine_map_draws<'py>(
     c: PyReadonlyArray1<f64>,
     draws: PyReadonlyArrayDyn<f64>,
     mu: PyReadonlyArrayDyn<f64>,
-    y_bounds: Option<PyReadonlyArray2<f64>>,
-    se: Option<PyReadonlyArrayDyn<f64>>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
-    let bounds = owned_bounds(&y_bounds);
-    let se_view = se.as_ref().map(|v| v.as_array());
     let (a, b, c) = (vec_of(a), vec_of(b), vec_of(c));
     let out = ennbo::calibration_shapes::map_draws_any_rank(
         &ennbo::calibration_shapes::AffineCoefficients {
@@ -161,16 +144,52 @@ pub fn affine_map_draws<'py>(
         },
         &draws.as_array(),
         &mu.as_array(),
-        bounds.as_ref(),
-        se_view.as_ref(),
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(out.into_pyarray_bound(py))
 }
 
 #[pyfunction]
-#[pyo3(signature = (a, b, c, mu, se_epi, se_ale, y_bounds=None))]
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+#[pyo3(signature = (y, mu, se, y_bounds=None))]
+pub fn censored_normal_loglik(
+    y: PyReadonlyArray2<f64>,
+    mu: PyReadonlyArray2<f64>,
+    se: PyReadonlyArray2<f64>,
+    y_bounds: Option<PyReadonlyArray2<f64>>,
+) -> PyResult<f64> {
+    let (y, mu, se) = (y.as_array(), mu.as_array(), se.as_array());
+    if y.shape() != mu.shape() || y.shape() != se.shape() {
+        return Err(PyValueError::new_err("y, mu and se must share one shape"));
+    }
+    let bounds = match owned_bounds(&y_bounds) {
+        Some(b) => {
+            ennbo::validate_bounds(&b, y.ncols())
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            b
+        }
+        None => ennbo::unbounded_bounds(y.ncols()),
+    };
+    if se.iter().any(|&s| s.is_nan() || s <= 0.0) {
+        return Err(PyValueError::new_err("se must be positive"));
+    }
+    let mut total = 0.0;
+    for i in 0..y.nrows() {
+        for j in 0..y.ncols() {
+            total += ennbo::y_bounds::censored_normal_logpdf(
+                y[[i, j]],
+                mu[[i, j]],
+                se[[i, j]],
+                bounds[[j, 0]],
+                bounds[[j, 1]],
+            );
+        }
+    }
+    Ok(total / (y.len().max(1) as f64))
+}
+
+#[pyfunction]
+#[pyo3(signature = (a, b, c, mu, se_epi, se_ale))]
+#[allow(clippy::type_complexity)]
 pub fn affine_apply<'py>(
     py: Python<'py>,
     a: PyReadonlyArray1<f64>,
@@ -179,14 +198,12 @@ pub fn affine_apply<'py>(
     mu: PyReadonlyArray2<f64>,
     se_epi: PyReadonlyArray2<f64>,
     se_ale: PyReadonlyArray2<f64>,
-    y_bounds: Option<PyReadonlyArray2<f64>>,
 ) -> PyResult<(
     Bound<'py, PyArray2<f64>>,
     Bound<'py, PyArray2<f64>>,
     Bound<'py, PyArray2<f64>>,
     Bound<'py, PyArray2<f64>>,
 )> {
-    let bounds = owned_bounds(&y_bounds);
     let (mu_p, se, epi, ale) = ennbo::calibration::apply_normal(
         &vec_of(a),
         &vec_of(b),
@@ -194,7 +211,6 @@ pub fn affine_apply<'py>(
         mu.as_array().view(),
         se_epi.as_array().view(),
         se_ale.as_array().view(),
-        bounds.as_ref(),
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
