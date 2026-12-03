@@ -17,5 +17,5 @@ fn main() {
     let out = model
         .posterior(&query.view(), &params, &PosteriorFlags::default())
         .unwrap();
-    println!("mu={:?}", out.mu);
+    println!("mu={:?}", out.latent_mean());
 }

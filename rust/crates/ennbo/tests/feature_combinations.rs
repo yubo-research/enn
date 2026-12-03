@@ -113,7 +113,7 @@ fn compare(
             &ennbo::PosteriorFlags::default(),
         )
         .unwrap();
-    assert_eq!(actual.mu.into_dyn(), expected.mu);
+    assert_eq!(actual.latent_mean(), expected.latent_mean());
     let recovered = surrogate.observations_x().unwrap().unwrap();
     assert_eq!(recovered.dim(), x.dim());
     assert!((&recovered - x).iter().all(|v| v.abs() < 1e-14));

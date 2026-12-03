@@ -7,6 +7,9 @@ use crate::fit_samples::ScaleSearch;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
 
+pub const COUNT_TEMPERATURE_GRID: [f64; 5] = [0.1, 0.3, 1.0, 3.0, 10.0];
+pub const COUNT_TAU_GRID: [f64; 6] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0];
+
 pub struct ENNFitter {
     pub(crate) k: i32,
     pub(crate) params: Option<ENNParams>,
@@ -67,6 +70,23 @@ impl ENNFitter {
         Ok(paramss)
     }
 
+    pub(crate) fn count_param_candidates<R: RngExt>(
+        &self,
+        num_random: usize,
+        rng: &mut R,
+    ) -> Result<Vec<ENNParams>, ENNError> {
+        (0..num_random.max(1))
+            .map(|_| {
+                let epi = 10f64.powf(rng.random_range(-3.0..=3.0));
+                let ale = COUNT_TEMPERATURE_GRID[rng.random_range(0..COUNT_TEMPERATURE_GRID.len())];
+                let tau = COUNT_TAU_GRID[rng.random_range(0..COUNT_TAU_GRID.len())];
+                ENNParams::new(self.k, epi, ale)
+                    .and_then(|p| p.with_tau(tau))
+                    .map_err(|e| ENNError::InvalidParameter(e.to_string()))
+            })
+            .collect()
+    }
+
     fn commit_ask<R: RngExt>(
         &mut self,
         model: &EpistemicNearestNeighbors,
@@ -81,7 +101,7 @@ impl ENNFitter {
                 &best,
                 num_fit_samples,
                 rng,
-                false,
+                crate::likelihood::Uncertainty::Epistemic,
             )?))
         } else {
             None
@@ -107,13 +127,20 @@ impl ENNFitter {
             })?;
             return self.commit_ask(model, best, num_fit_samples, rng, affine_calibrate);
         }
-        let mut paramss = self.build_random_param_candidates(
-            search.num_fit_candidates.get(),
-            search.infer_aleatoric_variance,
-            search.infer_prior_precision,
-            rng,
-        )?;
-        if let Some(warm) = warm {
+        let all_counts = model.families().iter().all(|f| !f.is_closed_form());
+        let mut paramss = if all_counts {
+            self.count_param_candidates(search.num_fit_candidates.get(), rng)?
+        } else {
+            self.build_random_param_candidates(
+                search.num_fit_candidates.get(),
+                search.infer_aleatoric_variance,
+                search.infer_prior_precision,
+                rng,
+            )?
+        };
+        if let (true, Some(warm)) = (all_counts, warm.as_ref()) {
+            paramss.push(warm.clone().with_calibrator(None));
+        } else if let Some(warm) = warm {
             let warm_params = ENNParams::new(
                 self.k,
                 warm.epistemic_variance_scale,
@@ -302,5 +329,29 @@ mod tests {
             carried |= on.tau == 4.0;
         }
         assert!(carried, "warm-start tau was never selected");
+    }
+
+    #[test]
+    fn count_models_search_temperature_and_prior_grids() {
+        let fitter = ENNFitter::new(4);
+        let cands = fitter.count_param_candidates(30, &mut StdRng::seed_from_u64(2)).unwrap();
+        assert_eq!(cands.len(), 30);
+        for p in &cands {
+            assert!(COUNT_TEMPERATURE_GRID.contains(&p.aleatoric_variance_scale));
+            assert!(COUNT_TAU_GRID.contains(&p.tau));
+            assert!((1e-3..=1e3).contains(&p.epistemic_variance_scale));
+        }
+        let x = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| i as f64 / 40.0);
+        let y = x.mapv(|v| (4.0 * v).floor());
+        let fams = Some(vec![crate::likelihood::Likelihood::Poisson]);
+        let model = crate::test_helpers::test_model_with(false, |layout| {
+            EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, fams).unwrap()
+        });
+        let search = crate::fit_samples::test_search(20, 8, false);
+        let p = ENNFitter::new(4)
+            .ask(&model, &search, None, &mut StdRng::seed_from_u64(3))
+            .unwrap();
+        assert!(COUNT_TEMPERATURE_GRID.contains(&p.aleatoric_variance_scale));
+        assert!(COUNT_TAU_GRID.contains(&p.tau));
     }
 }

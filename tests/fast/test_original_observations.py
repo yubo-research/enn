@@ -16,7 +16,7 @@ def test_exact_rows_survive_append_and_disk_reopen(tmp_path, disk):
     model = EpistemicNearestNeighbors(
         x[:2],
         y[:2],
-        y_bounds=np.array([[0.0, 1.0]]),
+        families=__import__('enn').Censored(0.0, 1.0),
         **kwargs,
     )
     model.add(x[2:], y[2:])

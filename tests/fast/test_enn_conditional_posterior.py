@@ -15,7 +15,7 @@ def test_conditional_posterior_matches_posterior_when_no_whatifs():
     params = ENNParams(
         k_num_neighbors=5, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.0
     )
-    flags = PosteriorFlags(exclude_nearest=True, observation_noise=True)
+    flags = PosteriorFlags(exclude_nearest=True)
     x_whatif = np.zeros((0, 3), dtype=float)
     y_whatif = np.zeros((0, 1), dtype=float)
     post = model.posterior(x_test, params=params, flags=flags)
@@ -46,7 +46,7 @@ def test_conditional_posterior_includes_whatif_points_and_does_not_mutate_index(
             epistemic_variance_scale=1.0,
             aleatoric_variance_scale=0.0,
         ),
-        flags=PosteriorFlags(exclude_nearest=False, observation_noise=False),
+        flags=PosteriorFlags(exclude_nearest=False),
     )
     neighbors_after = model.neighbors(x_test, k=2, exclude_nearest=False)
     assert np.all(neighbors_before == neighbors_after)
@@ -72,14 +72,14 @@ def test_conditional_posterior_exclude_nearest_drops_whatif_point():
         y_whatif,
         x_test,
         params=params,
-        flags=PosteriorFlags(exclude_nearest=False, observation_noise=True),
+        flags=PosteriorFlags(exclude_nearest=False),
     )
     post_excl = model.conditional_posterior(
         x_whatif,
         y_whatif,
         x_test,
         params=params,
-        flags=PosteriorFlags(exclude_nearest=True, observation_noise=True),
+        flags=PosteriorFlags(exclude_nearest=True),
     )
     assert np.allclose(post_incl.mu, 100.0)
     assert not np.allclose(post_excl.mu, 100.0)
@@ -96,7 +96,7 @@ def test_conditional_posterior_matches_augmented_model_exactly():
     params = ENNParams(
         k_num_neighbors=4, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.0
     )
-    flags = PosteriorFlags(exclude_nearest=True, observation_noise=True)
+    flags = PosteriorFlags(exclude_nearest=True)
     enn_a = EpistemicNearestNeighbors(
         train_x, train_y, train_yvar=None, work_dir=fresh_work_dir()
     )

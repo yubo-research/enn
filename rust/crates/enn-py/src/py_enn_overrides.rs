@@ -9,7 +9,7 @@ pub(crate) const ENN_OVERRIDE_KEYS: &[&str] = &[
     "num_fit_candidates",
     "infer_aleatoric_variance",
     "weighting",
-    "y_bounds",
+    "families",
     "tied_dims",
     "affine_calibrate",
 ];
@@ -62,12 +62,8 @@ pub(crate) fn parse_enn_overrides(
     if !any_enn_key(dict)? {
         return Ok(None);
     }
-    let y_bounds = match dict.get_item("y_bounds")? {
-        Some(v) => Some(
-            v.extract::<numpy::PyReadonlyArray2<f64>>()?
-                .as_array()
-                .to_owned(),
-        ),
+    let families = match dict.get_item("families")? {
+        Some(v) => crate::py_distribution::families_from_specs(Some(v.extract()?))?,
         None => None,
     };
     let tied_dims = match dict.get_item("tied_dims")? {
@@ -77,7 +73,7 @@ pub(crate) fn parse_enn_overrides(
     Ok(Some(ennbo::EnnOverrides {
         fit: parse_fit_samples(dict)?,
         weighting: optional_bool(dict, "weighting")?,
-        y_bounds,
+        families,
         tied_dims,
     }))
 }

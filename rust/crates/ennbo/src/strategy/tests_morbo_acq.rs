@@ -6,7 +6,9 @@ use crate::error::ENNError;
 use crate::morbo_trust_region::{MorboTRSettings, Rescalarize};
 use crate::optimizer::Optimizer;
 use crate::strategy::Strategy;
-use crate::surrogate::{ENNSurrogateConfig, Surrogate, SurrogatePrediction};
+use crate::distribution::ENNDistribution;
+use crate::likelihood::Likelihood;
+use crate::surrogate::{ENNSurrogateConfig, Surrogate};
 use crate::trust_region::TRLengthConfig;
 use crate::trust_region_config::TrustRegionConfig;
 use approx::relative_eq;
@@ -31,13 +33,16 @@ impl Surrogate for TieSurrogate {
         Ok(())
     }
 
-    fn predict(&self, x: &ArrayView2<f64>) -> Result<SurrogatePrediction, ENNError> {
+    fn predict(&self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
         let n = x.nrows();
         let m = 2usize;
-        Ok(SurrogatePrediction {
-            mu: Array2::from_elem((n, m), self.mu),
-            se: Array2::from_elem((n, m), self.se),
-        })
+        ENNDistribution::new(
+            vec![Likelihood::Gaussian; m],
+            Array2::from_elem((n, m), self.mu).into_dyn(),
+            Array2::from_elem((n, m), self.se).into_dyn(),
+            Array2::zeros((n, m)).into_dyn(),
+            None,
+        )
     }
 
     fn sample(
@@ -336,7 +341,7 @@ fn kiss_tie_surrogate_type() {
     };
     let x = array![[0.0, 0.0]];
     let pred = sur.predict(&x.view()).unwrap();
-    assert_eq!(pred.mu.nrows(), 1);
+    assert_eq!(pred.latent_mean().shape(), &[1, 2]);
 }
 
 #[test]
@@ -348,7 +353,7 @@ fn morbo_ranges_natural_under_y_bounds_match_y_obs_sync() {
     cfg.surrogate = SurrogateConfig::ENN(ENNSurrogateConfig {
         k: crate::NeighborCount::new(3).unwrap(),
         fit_samples: crate::FitSamples::draw(4, 4).unwrap(),
-        y_bounds: Some(array![[0.0, 1.0], [0.0, 1.0]]),
+        families: Some(vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap(), crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()]),
         ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
     });
     cfg.trust_region = TrustRegionConfig::Morbo(MorboTRSettings {

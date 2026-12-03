@@ -13,6 +13,9 @@ def test_list_eval_names_includes_known_evals() -> None:
         [
             "long/prediction",
             "long/scaling",
+            "short/counts_bernoulli",
+            "short/counts_binomial",
+            "short/counts_poisson_lower",
             "short/optimization",
             "short/prediction",
             *ybounds,

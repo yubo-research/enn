@@ -85,7 +85,7 @@ def build_model(
     x: np.ndarray,
     y: np.ndarray,
     work_dir: str,
-    y_bounds: np.ndarray | None = None,
+    families: object = None,
 ) -> EpistemicNearestNeighbors:
     if name not in BPANN_METRIC_LEARNING:
         raise ValueError(f"unknown model {name!r}")
@@ -96,7 +96,7 @@ def build_model(
         y,
         weighting=name == "bpann_disk_auto",
         work_dir=model_dir,
-        y_bounds=y_bounds,
+        families=families,
     )
 
 
@@ -106,10 +106,10 @@ class StreamedModel:
         name: str,
         work_dir: str,
         config: Metric12dConfig,
-        y_bounds: np.ndarray | None = None,
+        families: object = None,
     ) -> None:
         self.name = name
-        self.y_bounds = y_bounds
+        self.families = families
         self.work_dir = work_dir
         self.config = config
         self.model: EpistemicNearestNeighbors | None = None
@@ -122,7 +122,7 @@ class StreamedModel:
     def _add_rows(self, x: np.ndarray, y: np.ndarray) -> None:
         if self.model is None:
             self.model = build_model(
-                self.name, x[:0], y[:0], self.work_dir, self.y_bounds
+                self.name, x[:0], y[:0], self.work_dir, self.families
             )
         self.model.add(x, y)
         self.model.ensure_index_sync()
@@ -140,11 +140,11 @@ class StreamedModel:
         )
         return time.perf_counter() - t0
 
-    def query(self, x_test: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    def query(self, x_test: np.ndarray):
         assert self.model is not None
         t0 = time.perf_counter()
         post = self.model.posterior(x_test, params=self.params, flags=DRAW_FLAGS)
-        return post.mu, post.se, time.perf_counter() - t0
+        return post, time.perf_counter() - t0
 
 
 def run_model(
@@ -152,23 +152,23 @@ def run_model(
     work_dir: str,
     config: Metric12dConfig,
     data: DataFn = make_data,
-    y_bounds: np.ndarray | None = None,
+    families: object = None,
 ) -> list[CheckpointResult]:
     rng = np.random.default_rng(config.seed)
     x, y = data(config.stream_rows(), rng)
     x_test, y_test = data(config.num_test, rng)
     y_test_std = float(np.std(y_test))
-    streamed = StreamedModel(name, work_dir, config, y_bounds)
+    streamed = StreamedModel(name, work_dir, config, families)
     results: list[CheckpointResult] = []
     lo = 0
     for hi in config.n_grid:
         add_s = streamed.advance(x, y, lo, hi)
-        mu, se, query_s = streamed.query(x_test)
+        post, query_s = streamed.query(x_test)
         result = CheckpointResult(
             model=name,
             num_obs=hi,
-            loglik=predictive_loglik(y_test, mu, se, y_bounds),
-            nrmse=rmse(y_test, mu) / y_test_std,
+            loglik=predictive_loglik(post, y_test),
+            nrmse=rmse(y_test, post.mean()) / y_test_std,
             add_s=add_s,
             query_s=query_s,
         )
@@ -189,7 +189,7 @@ def run_eval(
     data: DataFn = make_data,
     *,
     problem: str | None = None,
-    y_bounds: np.ndarray | None = None,
+    families: object = None,
 ) -> list[CheckpointSummary]:
     cfg = Metric12dConfig() if config is None else config
     if list(cfg.n_grid) != sorted(set(cfg.n_grid)) or cfg.n_grid[0] < 1:
@@ -208,7 +208,7 @@ def run_eval(
         seed_cfg = replace(cfg, seed=cfg.seed + i)
         with tempfile.TemporaryDirectory(prefix=WORK_DIR_PREFIX) as work_dir:
             for name in models:
-                results.extend(run_model(name, work_dir, seed_cfg, data, y_bounds))
+                results.extend(run_model(name, work_dir, seed_cfg, data, families))
     summaries = summarize(results)
     for summary in summaries:
         line = format_eval_line(summary)

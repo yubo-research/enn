@@ -38,8 +38,7 @@ DEFAULT_DRAW_NUM_DRAWS = 100
 DEFAULT_DRAW_NUM_SEEDS = 1
 DRAW_OBS_NOISE_STD = 0.1
 DRAW_F_CENTER = 0.3
-DRAW_FLAGS = PosteriorFlags(observation_noise=True)
-DRAW_FLAGS_NO_OBS = PosteriorFlags(observation_noise=False)
+DRAW_FLAGS = PosteriorFlags()
 
 DURATION_S_FMT = ".4f"
 STRESS_PARAMS = ENNParams(
@@ -737,8 +736,7 @@ def run_draw_stress(config: DrawStressConfig) -> DrawStressResult:
     post_lik = model.posterior(x_test, params=fitted, flags=DRAW_FLAGS)
     avg_lik_post = average_likelihood(y_test, post_lik.mu, post_lik.se)
 
-    post_rms = model.posterior(x_test, params=fitted, flags=DRAW_FLAGS_NO_OBS)
-    post_rms_draws = post_rms.sample(config.num_draws, seed=0)
+    post_rms_draws = post_lik.sample(config.num_draws, seed=0, kind="epistemic")
     post_argmin_rms = argmin_rms(x_test, post_rms_draws)
     post_argmin_hit_rate = argmin_hit_rate(x_test, post_rms_draws)
     eval_post_s = time.perf_counter() - t1
@@ -759,7 +757,7 @@ def run_draw_stress(config: DrawStressConfig) -> DrawStressResult:
         x_test,
         params=fitted,
         function_seeds=function_seeds,
-        flags=DRAW_FLAGS_NO_OBS,
+        flags=DRAW_FLAGS,
     )
     avg_lik_fn = average_likelihood_from_draws(y_test, fn_draws)
     fn_argmin_rms = argmin_rms(x_test, fn_draws)

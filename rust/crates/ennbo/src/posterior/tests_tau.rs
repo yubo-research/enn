@@ -18,11 +18,11 @@ fn stats(tau: f64, scale: f64) -> (f64, f64, f64, f64) {
     let params = ENNParams::new(3, 1.5, 0.2).unwrap().with_tau(tau).unwrap();
     let ys = array![scale];
     let s =
-        compute_weighted_stats_impl(&dist2s.view(), &y.view(), None, &params, false, &ys.view())
+        compute_weighted_stats_impl(&dist2s.view(), &y.view(), None, &params, &ys.view())
             .unwrap();
     (
         s.mu[[0, 0]],
-        s.se[[0, 0]],
+        s.se_epi[[0, 0]],
         s.w_normalized.sum(),
         s.l2[[0, 0]],
     )
@@ -51,7 +51,6 @@ fn tau_with_neighbor_yvar_matches_reference() {
         &y.view(),
         Some(yvar.view()),
         &params,
-        false,
         &ys.view(),
     )
     .unwrap();
@@ -65,7 +64,7 @@ fn tau_with_neighbor_yvar_matches_reference() {
     let mu = (w[0] * 3.0 - w[1]) / denom;
     let se = scale / denom.sqrt();
     assert!((s.mu[[0, 0]] - mu).abs() < 1e-12);
-    assert!((s.se[[0, 0]] - se).abs() < 1e-12);
+    assert!((s.se_epi[[0, 0]] - se).abs() < 1e-12);
 }
 
 #[test]
@@ -122,25 +121,18 @@ fn tau_se_scales_with_y_scale() {
 }
 
 #[test]
-fn tau_multi_metric_and_observation_noise_are_finite() {
+fn tau_multi_metric_stats_are_finite_with_aleatoric() {
     let dist2s = array![[0.1, 0.2], [0.3, 0.4]];
     let y = array![[1.0, -1.0], [2.0, 0.5], [3.0, 1.0], [0.0, 2.0]];
     let params = ENNParams::new(2, 1.0, 0.3).unwrap().with_tau(0.5).unwrap();
     let ys = array![1.0, 2.0];
-    for noise in [false, true] {
-        let s = compute_weighted_stats_impl(
-            &dist2s.view(),
-            &y.view(),
-            None,
-            &params,
-            noise,
-            &ys.view(),
-        )
-        .unwrap();
+    {
+        let s = compute_weighted_stats_impl(&dist2s.view(), &y.view(), None, &params, &ys.view())
+            .unwrap();
         assert!(s.mu.iter().chain(s.se.iter()).all(|v| v.is_finite()));
         assert!(s.se.iter().all(|&v| v > 0.0));
         assert!(s.se_ale.iter().all(|&v| v >= 0.0));
-        assert_eq!(s.se_ale.iter().any(|&v| v > 0.0), noise);
+        assert!(s.se_ale.iter().all(|&v| v > 0.0), "aleatoric se is always computed");
     }
 }
 
@@ -174,8 +166,8 @@ fn tau_batch_posterior_matches_individual() {
     for (i, p) in paramss.iter().enumerate() {
         let one = model.posterior(&x.view(), p, &flags).unwrap();
         for r in 0..x.nrows() {
-            assert!((batch.mu[[i, r, 0]] - one.mu[[r, 0]]).abs() < 1e-12);
-            assert!((batch.se[[i, r, 0]] - one.se[[r, 0]]).abs() < 1e-12);
+            assert!((batch.latent_mean()[[i, r, 0]] - one.latent_mean()[[r, 0]]).abs() < 1e-12);
+            assert!((batch.latent_se(crate::likelihood::Uncertainty::Total)[[i, r, 0]] - one.latent_se(crate::likelihood::Uncertainty::Total)[[r, 0]]).abs() < 1e-12);
         }
     }
 }
@@ -192,14 +184,14 @@ fn tau_empty_model_is_the_zero_mean_prior() {
     let flags = PosteriorFlags::new();
     let zero = ENNParams::new(3, 1.0, 0.0).unwrap();
     let at_zero = model.posterior(&q.view(), &zero, &flags).unwrap();
-    assert!(at_zero.mu.iter().all(|&v| v == 0.0));
-    assert!(at_zero.se.iter().all(|&v| v == 1.0));
+    assert!(at_zero.latent_mean().iter().all(|&v| v == 0.0));
+    assert!(at_zero.latent_se(crate::likelihood::Uncertainty::Total).iter().all(|&v| v == 1.0));
     let tau = 4.0;
     let prior = zero.with_tau(tau).unwrap();
     let at_tau = model.posterior(&q.view(), &prior, &flags).unwrap();
-    assert!(at_tau.mu.iter().all(|&v| v == 0.0));
+    assert!(at_tau.latent_mean().iter().all(|&v| v == 0.0));
     let expected = 1.0 / tau.sqrt();
-    assert!(at_tau.se.iter().all(|&v| (v - expected).abs() < 1e-12));
+    assert!(at_tau.latent_se(crate::likelihood::Uncertainty::Total).iter().all(|&v| (v - expected).abs() < 1e-12));
 }
 
 #[test]

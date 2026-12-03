@@ -53,7 +53,7 @@ def test_model_add_returns_nothing():
     assert len(model) == 1
 
 
-def test_model_scale_tracks_natural_y_under_y_bounds():
+def test_model_scale_tracks_natural_y_under_censoring():
     import numpy as np
 
     from enn.enn.enn_class import EpistemicNearestNeighbors
@@ -62,18 +62,18 @@ def test_model_scale_tracks_natural_y_under_y_bounds():
     x = rng.standard_normal((12, 2))
     y = np.clip(1.3 * rng.random((12, 1)) - 0.4, 0.0, 1.0)
     assert np.any(y == 0.0), "the fixture keeps some observations on the bound"
-    bounds = np.array([[0.0, 1.0]], dtype=float)
+    bounds = __import__('enn').Censored(0.0, 1.0)
     want = float(y.std(ddof=0))
 
     model = EpistemicNearestNeighbors(
-        x[:6], y[:6], y_bounds=bounds, work_dir=fresh_work_dir()
+        x[:6], y[:6], families=bounds, work_dir=fresh_work_dir()
     )
     model.add(x[6:], y[6:])
     got = float(model._y_scale.ravel()[0])
     assert abs(got - want) < 1e-12, f"natural scale: got {got} want {want}"
 
 
-def test_model_rejects_y_outside_y_bounds():
+def test_model_rejects_y_outside_the_censored_support():
     import numpy as np
     import pytest
 
@@ -82,8 +82,8 @@ def test_model_rejects_y_outside_y_bounds():
     model = EpistemicNearestNeighbors(
         np.array([[0.0, 0.0]]),
         np.array([[0.5]]),
-        y_bounds=np.array([[0.0, 1.0]]),
+        families=__import__('enn').Censored(0.0, 1.0),
         work_dir=fresh_work_dir(),
     )
-    with pytest.raises(ValueError, match="outside y_bounds"):
+    with pytest.raises(ValueError, match="outside the support"):
         model.add(np.array([[1.0, 1.0]]), np.array([[1.5]]))

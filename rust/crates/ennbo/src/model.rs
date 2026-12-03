@@ -6,7 +6,7 @@ use crate::error::ENNError;
 use crate::layout::EnnLayout;
 use crate::metric_auto::AutoMetric;
 use crate::store_identity::{claim_store_dir, StoreIdentity};
-use crate::y_bounds::{resolve_y_bounds, validate_y_in_bounds};
+use crate::likelihood::{check_rows, resolve_families, Likelihood};
 
 const STATS_CHUNK_ROWS: usize = 1 << 16;
 
@@ -14,8 +14,8 @@ mod access;
 mod auto_api;
 mod metric;
 mod outputs_api;
+mod families_api;
 mod row_validation;
-mod y_bounds_api;
 pub use access::{EnnIndexAccess, EnnRowAccess};
 
 struct ModelRows {
@@ -33,7 +33,7 @@ pub struct EpistemicNearestNeighbors {
     pub(crate) scale_x: bool,
     pub(crate) x_scale: Array1<f64>,
     pub(crate) y_scale: Array1<f64>,
-    pub(crate) y_bounds: Array2<f64>,
+    pub(crate) families: Vec<Likelihood>,
     y_sum: Array1<f64>,
     y_sumsq: Array1<f64>,
     pub(crate) auto_metric: Option<AutoMetric>,
@@ -56,9 +56,9 @@ impl EpistemicNearestNeighbors {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
         layout: EnnLayout,
-        y_bounds: Option<Array2<f64>>,
+        families: Option<Vec<Likelihood>>,
     ) -> Result<Self, ENNError> {
-        Self::new_configured(train_x, train_y, train_yvar, layout, y_bounds, Vec::new())
+        Self::new_configured(train_x, train_y, train_yvar, layout, families, Vec::new())
     }
 
     pub fn new_configured(
@@ -66,7 +66,7 @@ impl EpistemicNearestNeighbors {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
         layout: EnnLayout,
-        y_bounds: Option<Array2<f64>>,
+        families: Option<Vec<Likelihood>>,
         tied_dims: Vec<Vec<usize>>,
     ) -> Result<Self, ENNError> {
         crate::metric_weights::require_weighting_for_ties(&tied_dims, layout.weighting())?;
@@ -81,7 +81,7 @@ impl EpistemicNearestNeighbors {
                 train_yvar,
             },
             layout,
-            y_bounds,
+            families,
             tied_dims,
             false,
         )
@@ -90,7 +90,6 @@ impl EpistemicNearestNeighbors {
     pub fn open(work_dir: impl Into<PathBuf>) -> Result<Self, ENNError> {
         let work_dir = work_dir.into();
         let identity = StoreIdentity::load(&work_dir)?;
-        identity.require_natural_y_storage()?;
         let layout = identity.layout(work_dir)?;
         Self::assemble(
             ModelRows {
@@ -99,7 +98,7 @@ impl EpistemicNearestNeighbors {
                 train_yvar: None,
             },
             layout,
-            Some(identity.y_bounds()),
+            Some(identity.families.clone()),
             identity.tied_dims,
             true,
         )
@@ -108,7 +107,7 @@ impl EpistemicNearestNeighbors {
     fn assemble(
         rows: ModelRows,
         layout: EnnLayout,
-        y_bounds: Option<Array2<f64>>,
+        families: Option<Vec<Likelihood>>,
         tied_dims: Vec<Vec<usize>>,
         reopen: bool,
     ) -> Result<Self, ENNError> {
@@ -122,17 +121,21 @@ impl EpistemicNearestNeighbors {
         let num_dim = train_x.ncols();
         let num_metrics = train_y.ncols();
         let work_dir = layout.work_dir();
-        let y_bounds = resolve_y_bounds(y_bounds.as_ref(), num_metrics)?;
+        let families = resolve_families(families, num_metrics)?;
 
         if !reopen {
-            validate_y_in_bounds(train_y.view(), &y_bounds)?;
+            check_rows(&families, train_y.view())?;
+            reject_yvar_for_counts(&families, train_yvar.is_some())?;
         }
 
         let num_obs = train_x.nrows();
         let (y_sum, y_sumsq) = column_sums_and_sumsq(train_y.view());
-        let y_scale = scale_from_moments(num_obs, num_metrics, &y_sum, &y_sumsq, 0.0);
+        let y_scale = family_scale(
+            &families,
+            scale_from_moments(num_obs, num_metrics, &y_sum, &y_sumsq, 0.0),
+        );
         let x_scale = Array1::ones(num_dim);
-        let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &tied_dims, &y_bounds);
+        let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &tied_dims, &families);
         if !reopen {
             identity.record(work_dir)?;
         }
@@ -153,7 +156,7 @@ impl EpistemicNearestNeighbors {
             scale_x: false,
             x_scale,
             y_scale,
-            y_bounds,
+            families,
             y_sum,
             y_sumsq,
             auto_metric: None,
@@ -185,7 +188,7 @@ impl EpistemicNearestNeighbors {
         layout: EnnLayout,
         pending_flush_threshold: Option<usize>,
     ) -> Result<Self, ENNError> {
-        Self::new_empty_with_y_bounds(num_dim, num_metrics, layout, pending_flush_threshold, None)
+        Self::new_empty_with_families(num_dim, num_metrics, layout, pending_flush_threshold, None)
     }
 
     pub fn add(
@@ -199,10 +202,8 @@ impl EpistemicNearestNeighbors {
             self.backend.wait_for_flush()?;
             self.backend.append_rows(train_x, train_y, train_yvar)?;
             accumulate_columns(&mut self.y_sum, &mut self.y_sumsq, *train_y);
-            let n = self.backend.len();
-            self.y_scale = scale_from_moments(n, self.num_metrics, &self.y_sum, &self.y_sumsq, 0.0);
-
-            self.num_obs = n;
+            self.num_obs = self.backend.len();
+            self.refresh_y_scale();
             self.observe_auto_metric(train_x, train_y)?;
         }
         Ok(())
@@ -290,6 +291,13 @@ impl EpistemicNearestNeighbors {
         self.y_scale.clone().insert_axis(ndarray::Axis(0))
     }
 
+    pub(crate) fn y_column_mean(&self, metric: usize) -> f64 {
+        if self.num_obs == 0 {
+            return 0.0;
+        }
+        self.y_sum[metric] / self.num_obs as f64
+    }
+
     pub(crate) fn num_obs(&self) -> usize {
         self.num_obs
     }
@@ -335,11 +343,29 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
     }
     model.y_sum = y_sum;
     model.y_sumsq = y_sumsq;
-    model.y_scale = scale_from_moments(n, model.num_metrics, &model.y_sum, &model.y_sumsq, 0.0);
+    model.refresh_y_scale();
     model
         .backend
         .ensure_index_sync(model.scale_x, &model.x_scale)?;
     Ok(())
+}
+
+pub(crate) fn reject_yvar_for_counts(families: &[Likelihood], has_yvar: bool) -> Result<(), ENNError> {
+    if has_yvar && families.iter().any(|f| !f.is_closed_form()) {
+        return Err(ENNError::InvalidParameter(
+            "train_yvar is not supported for count likelihood families (their noise is fixed)".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn family_scale(families: &[Likelihood], mut scale: Array1<f64>) -> Array1<f64> {
+    for (s, fam) in scale.iter_mut().zip(families) {
+        if !fam.standardizes_y() {
+            *s = 1.0;
+        }
+    }
+    scale
 }
 
 fn column_sums_and_sumsq(a: ArrayView2<f64>) -> (Array1<f64>, Array1<f64>) {

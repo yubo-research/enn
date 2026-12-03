@@ -27,8 +27,8 @@ fn batch_posterior_on_train_matches_posterior_when_no_neighbors() {
         .unwrap();
     let ind = model.posterior(&train_x.view(), &bad, &flags).unwrap();
     for i in 0..train_x.nrows() {
-        assert_eq!(batch.mu[[0, i, 0]], ind.mu[[i, 0]]);
-        assert_eq!(batch.se[[0, i, 0]], ind.se[[i, 0]]);
+        assert_eq!(batch.latent_mean()[[0, i, 0]], ind.latent_mean()[[i, 0]]);
+        assert_eq!(batch.latent_se(ennbo::likelihood::Uncertainty::Total)[[0, i, 0]], ind.latent_se(ennbo::likelihood::Uncertainty::Total)[[i, 0]]);
     }
 }
 
@@ -58,7 +58,6 @@ fn batch_posterior_on_train_row_matches_single_query_posterior() {
     };
     let flags = PosteriorFlags {
         exclude_nearest: false,
-        observation_noise: false,
     };
     let batch = model
         .batch_posterior(&train_x.view(), std::slice::from_ref(&params), &flags)
@@ -66,8 +65,8 @@ fn batch_posterior_on_train_row_matches_single_query_posterior() {
     for i in 0..train_x.nrows() {
         let row = train_x.slice(ndarray::s![i..i + 1, ..]);
         let one = model.posterior(&row, &params, &flags).unwrap();
-        let mu_diff = (batch.mu[[0, i, 0]] - one.mu[[0, 0]]).abs();
-        let se_diff = (batch.se[[0, i, 0]] - one.se[[0, 0]]).abs();
+        let mu_diff = (batch.latent_mean()[[0, i, 0]] - one.latent_mean()[[0, 0]]).abs();
+        let se_diff = (batch.latent_se(ennbo::likelihood::Uncertainty::Total)[[0, i, 0]] - one.latent_se(ennbo::likelihood::Uncertainty::Total)[[0, 0]]).abs();
         assert!(
             mu_diff < 1e-12 && se_diff < 1e-12,
             "row {i}: mu_diff={mu_diff:e} se_diff={se_diff:e}"
@@ -90,21 +89,20 @@ fn assert_mixed_batch_matches(
     });
     let flags = PosteriorFlags {
         exclude_nearest: exclude,
-        observation_noise: false,
     };
     let batch = model
         .batch_posterior(&query.view(), &params, &flags)
         .unwrap();
-    assert!(batch.idx.is_none());
+    assert!(batch.idx().cloned().is_none());
     for (i, p) in params.iter().enumerate() {
         let single = model.posterior(&query.view(), p, &flags).unwrap();
         for (mixed, scalar) in [
-            (&batch.mu, &single.mu),
-            (&batch.se, &single.se),
-            (&batch.se_epi, &single.se_epi),
-            (&batch.se_ale, &single.se_ale),
+            (batch.latent_mean().clone(), single.latent_mean().clone()),
+            (batch.latent_se(ennbo::Uncertainty::Total), single.latent_se(ennbo::Uncertainty::Total)),
+            (batch.latent_se(ennbo::Uncertainty::Epistemic), single.latent_se(ennbo::Uncertainty::Epistemic)),
+            (batch.latent_se(ennbo::Uncertainty::Aleatoric), single.latent_se(ennbo::Uncertainty::Aleatoric)),
         ] {
-            let difference = mixed.index_axis(ndarray::Axis(0), i).to_owned().into_dyn() - scalar;
+            let difference = mixed.index_axis(ndarray::Axis(0), i).to_owned().into_dyn() - &scalar;
             assert!(
                 difference.iter().all(|d| d.abs() < 1e-12),
                 "k={}: {difference:?}",
@@ -169,7 +167,6 @@ fn mixed_batch_light_handles_empty_models_and_queries() {
         if n == 1 {
             let flags = PosteriorFlags {
                 exclude_nearest: true,
-                observation_noise: false,
             };
             assert!(model
                 .batch_posterior(&array![[0.3, 0.7]].view(), &params, &flags)

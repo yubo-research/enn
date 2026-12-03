@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
+from enn import Bernoulli, Binomial, Censored, EpistemicNearestNeighbors, Poisson
+from enn.enn.enn_params import ENNParams
 from evals.harness import bounded_y as mod
 from evals.harness import metric_12d
 from evals.harness.metrics import gaussian_loglik, predictive_loglik
@@ -38,7 +40,7 @@ def test_samples_respect_bounds_and_one_side_is_open(name: str) -> None:
     x, y = mod.make_data_fn(dgp)(500, np.random.default_rng(0))
     assert x.shape == (500, mod.NUM_DIM) and y.shape == (500, 1)
     assert np.all((y >= dgp.lo) & (y <= dgp.hi))
-    assert dgp.y_bounds.shape == (1, 2)
+    assert dgp.censored == Censored(dgp.lo, dgp.hi)
     if name.endswith("_lower"):
         assert np.isfinite(dgp.lo) and dgp.hi == np.inf
     elif name.endswith("_upper"):
@@ -63,19 +65,27 @@ def test_y_depends_on_latent() -> None:
     assert np.corrcoef(u, y[:, 0])[0, 1] > 0.3
 
 
-def test_predictive_loglik_is_gaussian_when_unbounded_and_censored_when_bounded() -> (
-    None
-):
+def _post(y_train: np.ndarray, families) -> object:
+    x = np.linspace(0.0, 1.0, len(y_train)).reshape(-1, 1)
+    with tempfile.TemporaryDirectory() as work_dir:
+        model = EpistemicNearestNeighbors(x, y_train, work_dir=work_dir, families=families)
+        params = ENNParams(
+            k_num_neighbors=3, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
+        )
+        return model.posterior(np.array([[0.1], [0.6]]), params=params)
+
+
+def test_predictive_loglik_is_the_mean_log_prob_of_the_family() -> None:
     y = np.array([[0.0], [0.5]])
-    mu = np.array([[0.1], [0.4]])
-    se = np.array([[0.2], [0.3]])
-    assert predictive_loglik(y, mu, se, None) == pytest.approx(
-        gaussian_loglik(y, mu, se)
+    y_train = np.clip(np.linspace(-0.3, 1.2, 10), 0.0, 1.0).reshape(-1, 1)
+    gauss = _post(y_train, None)
+    assert predictive_loglik(gauss, y) == pytest.approx(
+        gaussian_loglik(y, gauss.mu, gauss.se)
     )
-    bounded = predictive_loglik(y, mu, se, np.array([[0.0, 1.0]]))
-    at_bound = norm.logcdf((0.0 - 0.1) / 0.2)
-    inside = norm.logpdf(0.5, loc=0.4, scale=0.3)
-    assert bounded == pytest.approx((at_bound + inside) / 2)
+    cens = _post(y_train, Censored(0.0, 1.0))
+    at_bound = norm.logcdf((0.0 - cens.mu[0, 0]) / cens.se[0, 0])
+    inside = norm.logpdf(0.5, loc=cens.mu[1, 0], scale=cens.se[1, 0])
+    assert predictive_loglik(cens, y) == pytest.approx((at_bound + inside) / 2)
 
 
 def test_data_dim_reports_data_width() -> None:
@@ -83,16 +93,25 @@ def test_data_dim_reports_data_width() -> None:
     assert metric_12d.data_dim(mod.make_data_fn(mod.DGPS["beta"])) == mod.NUM_DIM
 
 
-def test_streamed_model_forwards_y_bounds() -> None:
+def test_streamed_model_forwards_families() -> None:
     dgp = mod.DGPS["poisson_upper"]
     x, y = mod.make_data_fn(dgp)(12, np.random.default_rng(3))
     with tempfile.TemporaryDirectory() as work_dir:
-        streamed = metric_12d.StreamedModel("bpann_disk", work_dir, TINY, dgp.y_bounds)
+        streamed = metric_12d.StreamedModel("bpann_disk", work_dir, TINY, dgp.censored)
         streamed.advance(x, y, 0, 12)
-        mu, se, _ = streamed.query(x[:3])
-        post = streamed.model.posterior(x[:3], params=streamed.params)
-    assert np.array_equal(post.y_bounds, dgp.y_bounds)
-    assert mu.shape[0] == 3 and np.all(se > 0)
+        post, _ = streamed.query(x[:3])
+    assert post.families == (dgp.censored,)
+    assert post.mu.shape[0] == 3 and np.all(post.se > 0)
+
+
+def test_count_dgps_carry_their_count_family() -> None:
+    assert mod.DGPS["bernoulli"].family("count") == Bernoulli()
+    assert mod.DGPS["binomial"].family("count") == Binomial(mod.BINOMIAL_TRIALS)
+    assert mod.DGPS["poisson_lower"].family("count") == Poisson()
+    with pytest.raises(ValueError):
+        mod.DGPS["poisson_upper"].family("count")
+    with pytest.raises(ValueError):
+        mod.DGPS["beta"].family("count")
 
 
 def test_short_config_sweeps_log_grid_with_1000_oos_points() -> None:
@@ -105,13 +124,15 @@ def test_run_bounded_tiny_prints_eval_lines_from_n_equals_1(
 ) -> None:
     summaries = mod.run_bounded("binomial", TINY)
     out = capsys.readouterr().out
-    assert out.startswith("dgp=binomial y_bounds_[0,10]\n")
+    assert out.startswith("dgp=binomial family=censored_[0,10]\n")
     assert f"num_dim={mod.NUM_DIM} " in out
     assert [s.num_obs for s in summaries] == list(TINY.n_grid)
     for s in summaries:
         assert np.isfinite(s.loglik.mean) and np.isfinite(s.nrmse.mean)
         assert s.add_s.mean > 0 and s.query_s.mean > 0
-    assert out.count("EVAL: problem = binomial model = bpann_disk n = ") == 3
+    assert out.count("EVAL: problem = binomial_censored model = bpann_disk n = ") == 3
+    counts = mod.run_bounded("binomial", TINY, family="count")
+    assert all(np.isfinite(s.loglik.mean) for s in counts)
 
 
 def test_each_eval_module_runs_its_own_dgp(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,3 +143,11 @@ def test_each_eval_module_runs_its_own_dgp(monkeypatch: pytest.MonkeyPatch) -> N
         load_evaluate(eval_id)()
     assert sorted(seen) == sorted(mod.DGPS)
     assert sorted(n.removeprefix("short/ybounds_") for n in names) == sorted(seen)
+
+
+def test_each_count_eval_module_runs_its_count_family(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(mod, "run_bounded", lambda name, family: seen.append((name, family)))
+    for eval_id in list_eval_names("short/counts_"):
+        load_evaluate(eval_id)()
+    assert sorted(seen) == [("bernoulli", "count"), ("binomial", "count"), ("poisson_lower", "count")]

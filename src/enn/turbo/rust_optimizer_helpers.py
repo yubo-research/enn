@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-
+from ..enn.likelihood import resolve_specs
 from .config.acquisition import acquisition_kind
 from .config.candidate_rv import CandidateRV
 from .config.init_strategies import LHDOnlyInit
@@ -106,8 +105,9 @@ def _config_to_rust_overrides(config: OptimizerConfig) -> dict[str, Any] | None:
             )
         overrides["weighting"] = surrogate.weighting
         _metric_overrides(surrogate, overrides)
-        if surrogate.y_bounds is not None:
-            overrides["y_bounds"] = np.asarray(surrogate.y_bounds, dtype=float)
+        if surrogate.families is not None:
+            num_metrics = config.num_metrics or 1
+            overrides["families"] = resolve_specs(surrogate.families, num_metrics)
     return overrides if overrides else None
 
 

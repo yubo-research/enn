@@ -79,19 +79,14 @@ class TestPosteriorFlagsContract:
     def test_default_values(self):
         flags = PosteriorFlags()
         assert flags.exclude_nearest is False
-        assert flags.observation_noise is False
 
     def test_explicit_values(self):
-        flags = PosteriorFlags(
-            exclude_nearest=True,
-            observation_noise=True,
-        )
+        flags = PosteriorFlags(exclude_nearest=True)
         assert flags.exclude_nearest is True
-        assert flags.observation_noise is True
 
     def test_signature_contract(self):
         sig = inspect.signature(PosteriorFlags)
         params = list(sig.parameters.keys())
         assert "exclude_nearest" in params
-        assert "observation_noise" in params
+        assert params == ["exclude_nearest"]
         assert "tie_break_neighbors" not in params

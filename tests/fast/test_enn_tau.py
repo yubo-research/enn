@@ -45,9 +45,9 @@ def test_tau_matches_closed_form_toward_zero(tau):
     p0 = model.posterior(q, params=_params(0.0))
     pt = model.posterior(q, params=_params(tau))
     ys = float(np.std(y))
-    precision = (ys / p0.se) ** 2
+    precision = (ys / p0.se_epi) ** 2
     np.testing.assert_allclose(pt.mu, p0.mu * precision / (precision + tau), rtol=1e-9)
-    np.testing.assert_allclose(1 / pt.se**2, (precision + tau) / ys**2, rtol=1e-9)
+    np.testing.assert_allclose(1 / pt.se_epi**2, (precision + tau) / ys**2, rtol=1e-9)
 
 
 def test_tau_zero_is_default_and_bit_identical():
@@ -63,7 +63,7 @@ def test_tau_zero_is_default_and_bit_identical():
     a = model.posterior(q, params=base)
     b = model.posterior(q, params=_params(0.0))
     np.testing.assert_array_equal(a.mu, b.mu)
-    np.testing.assert_array_equal(a.se, b.se)
+    np.testing.assert_array_equal(a.se_epi, b.se_epi)
 
 
 def test_tau_limits_and_monotonicity():
@@ -71,7 +71,7 @@ def test_tau_limits_and_monotonicity():
     q = np.array([[0.5, 0.5, 0.5]])
     model = _model(x, y)
     mus = [abs(model.posterior(q, params=_params(t)).mu.item()) for t in (0, 0.1, 1, 10, 1e3)]
-    ses = [model.posterior(q, params=_params(t)).se.item() for t in (0, 0.1, 1, 10, 1e3)]
+    ses = [model.posterior(q, params=_params(t)).se_epi.item() for t in (0, 0.1, 1, 10, 1e3)]
     assert all(a > b for a, b in itertools.pairwise(mus))
     assert all(a > b for a, b in itertools.pairwise(ses))
     assert mus[-1] < 0.05 * mus[0]
@@ -82,7 +82,7 @@ def test_tau_far_from_data_shrinks_to_zero():
     q = np.array([[1e3, 1e3, 1e3]])
     model = _model(x, y)
     post = model.posterior(q, params=_params(5.0))
-    assert np.isfinite(post.mu).all() and np.isfinite(post.se).all()
+    assert np.isfinite(post.mu).all() and np.isfinite(post.se_epi).all()
     assert abs(post.mu.item()) < 1e-2
     assert abs(post.mu.item()) < abs(post.mu.item() - float(np.mean(y)))
 
@@ -91,7 +91,7 @@ def test_tau_observation_noise_and_decomposition():
     x, y = _data()
     q = x[:4] + 0.02
     model = _model(x, y)
-    post = model.posterior(q, params=_params(2.0), flags=PosteriorFlags(observation_noise=True))
+    post = model.posterior(q, params=_params(2.0), flags=PosteriorFlags())
     assert np.all(post.se_ale > 0)
     np.testing.assert_allclose(post.se**2, post.se_epi**2 + post.se_ale**2, rtol=1e-9)
 
@@ -104,8 +104,8 @@ def test_tau_sampling_marginal_matches_se():
     post = model.posterior(q, params=params)
     draws, _ = model.posterior_function_draw(q, params=params, function_seeds=list(range(4000)))
     d = np.asarray(draws).reshape(4000, -1)[:, 0]
-    assert abs(d.mean() - post.mu.item()) < 0.06 * post.se.item()
-    assert abs(d.std() / post.se.item() - 1.0) < 0.08
+    assert abs(d.mean() - post.mu.item()) < 0.06 * post.se_epi.item()
+    assert abs(d.std() / post.se_epi.item() - 1.0) < 0.08
 
 
 @pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])
@@ -123,7 +123,7 @@ def test_tau_batch_matches_individual():
     for i, p in enumerate(paramss):
         one = model.posterior(q, params=p)
         np.testing.assert_allclose(np.asarray(batch.mu)[i], one.mu, rtol=1e-12)
-        np.testing.assert_allclose(np.asarray(batch.se)[i], one.se, rtol=1e-12)
+        np.testing.assert_allclose(np.asarray(batch.se_epi)[i], one.se_epi, rtol=1e-12)
 
 
 def test_tau_subsample_loglik_changes_when_tau_changes():
@@ -170,7 +170,7 @@ def test_tau_scales_with_y_and_does_not_follow_a_shift():
     scaled = _model(x, 4.0 * y).posterior(q, params=_params(5.0))
     shifted = _model(x, y + 50.0).posterior(q, params=_params(5.0))
     np.testing.assert_allclose(scaled.mu, 4.0 * base.mu, rtol=1e-8)
-    np.testing.assert_allclose(scaled.se, 4.0 * base.se, rtol=1e-8)
+    np.testing.assert_allclose(scaled.se_epi, 4.0 * base.se_epi, rtol=1e-8)
     assert np.max(np.abs(shifted.mu - (base.mu + 50.0))) > 1.0
 
 
@@ -181,7 +181,7 @@ def test_tau_on_empty_model_is_zero_mean_prior():
     q = np.array([[0.2, 0.3], [0.4, 0.5]])
     zero = model.posterior(q, params=_params(0.0, k=3, ale=0.0))
     np.testing.assert_array_equal(zero.mu, 0.0)
-    np.testing.assert_array_equal(zero.se, 1.0)
+    np.testing.assert_array_equal(zero.se_epi, 1.0)
     prior = model.posterior(q, params=_params(4.0, k=3, ale=0.0))
     np.testing.assert_array_equal(prior.mu, 0.0)
-    np.testing.assert_allclose(prior.se, 0.5)
+    np.testing.assert_allclose(prior.se_epi, 0.5)

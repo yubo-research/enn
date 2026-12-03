@@ -1,7 +1,8 @@
 use ndarray::{Array3, ArrayView2};
 
 use crate::error::ENNError;
-use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
+use crate::distribution::ENNDistribution;
+use crate::params::{ENNParams, PosteriorFlags};
 
 pub trait PosteriorComputation {
     fn posterior(
@@ -9,14 +10,14 @@ pub trait PosteriorComputation {
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError>;
+    ) -> Result<ENNDistribution, ENNError>;
 
     fn batch_posterior(
         &self,
         x: &ArrayView2<f64>,
         paramss: &[ENNParams],
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError>;
+    ) -> Result<ENNDistribution, ENNError>;
 
     fn posterior_function_draw(
         &self,
@@ -33,7 +34,7 @@ pub trait PosteriorComputation {
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError>;
+    ) -> Result<ENNDistribution, ENNError>;
 
     fn conditional_posterior_function_draw(
         &self,

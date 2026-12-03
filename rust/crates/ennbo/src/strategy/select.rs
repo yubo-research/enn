@@ -4,7 +4,9 @@ use rand::Rng;
 
 use crate::acquisition::{ParetoAcquisition, RandomAcquisition, UCBAcquisition};
 use crate::config::AcquisitionConfig;
+use crate::distribution::as_matrix;
 use crate::error::ENNError;
+use crate::likelihood::Uncertainty;
 use crate::optimizer::Optimizer;
 use crate::util::argmax_random_tie;
 
@@ -27,9 +29,13 @@ pub(super) fn select_with_thompson(
     num_arms: usize,
     rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
-    let samples = surrogate.sample(x_cand, num_arms, rng)?;
+    let mut samples = surrogate.sample(x_cand, num_arms, rng)?;
     let n_candidates = x_cand.nrows();
     if optimizer.trust_region().is_morbo() {
+        let families = surrogate.families();
+        if !families.is_empty() {
+            crate::likelihood::latent_draws_to_natural(&mut samples, &families);
+        }
         let num_metrics = samples.shape()[2];
         let mut flat = ndarray::Array2::zeros((num_arms * n_candidates, num_metrics));
         for arm in 0..num_arms {
@@ -89,11 +95,12 @@ pub(super) fn select_with_ucb(
     rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let pred = surrogate.predict(x_cand)?;
+    let (_, upper) = pred.bounds_at_z(beta, Uncertainty::Epistemic);
+    let upper = as_matrix(upper)?;
     if optimizer.trust_region().is_morbo() {
-        let ucb_vals = &pred.mu + &(pred.se * beta);
         let scores = optimizer
             .trust_region()
-            .morbo_scalarize(&ucb_vals.view(), false)
+            .morbo_scalarize(&upper.view(), false)
             .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
         let mut indices: Vec<usize> = (0..scores.len()).collect();
         indices.shuffle(rng);
@@ -101,14 +108,16 @@ pub(super) fn select_with_ucb(
         let selected: Vec<usize> = indices.into_iter().take(num_arms).collect();
         return Ok(select_by_indices(x_cand, &selected));
     }
-    let mu = pred.mu.column(0);
-    let sigma = pred.se.column(0);
+    let (_, latent_upper) = pred.latent_bounds_at_z(beta, Uncertainty::Epistemic);
+    let latent_upper = as_matrix(latent_upper)?;
     let ucb = UCBAcquisition::new(beta);
     let indices = ucb
-        .select(&mu, &sigma, num_arms, rng)
+        .select(&upper.column(0), Some(&latent_upper.column(0)), num_arms, rng)
         .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
     Ok(select_by_indices(x_cand, &indices))
 }
+
+pub(super) const PARETO_LEVEL: f64 = 0.95;
 
 pub(super) fn select_with_pareto(
     surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
@@ -117,9 +126,11 @@ pub(super) fn select_with_pareto(
     rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let pred = surrogate.predict(x_cand)?;
+    let center = as_matrix(pred.mean())?;
+    let width = as_matrix(pred.confidence_width(PARETO_LEVEL, Uncertainty::Epistemic)?)?;
     let pareto = ParetoAcquisition::new();
     let indices = pareto
-        .select(&pred.mu.view(), &pred.se.view(), num_arms, rng)
+        .select(&center.view(), &width.view(), num_arms, rng)
         .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
     Ok(select_by_indices(x_cand, &indices))
 }

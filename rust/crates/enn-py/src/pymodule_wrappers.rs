@@ -49,19 +49,12 @@ pub fn pymodule_util(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::py_ports::fit_affine, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::affine_map_mu, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::affine_map_draws, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_ports::affine_apply, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_ports::sample_normal, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::z_crit, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_ports::confidence_interval, m)?)?;
-    m.add_function(wrap_pyfunction!(
-        crate::py_ports::censored_normal_loglik,
-        m
-    )?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::ackley_core, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::separable_unimodal, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::choose_indices, m)?)?;
     m.add_class::<crate::py_numpy_normal::PyNumpyNormal>()?;
-    m.add_class::<crate::py_ports::PyENNNormal>()?;
+    m.add_class::<crate::py_distribution::PyENNDistribution>()?;
     m.add_class::<crate::py_ports::PyAckley>()?;
     m.add_class::<crate::py_ports::PyDoubleAckley>()?;
     Ok(())

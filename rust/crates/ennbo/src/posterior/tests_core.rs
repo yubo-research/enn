@@ -21,14 +21,12 @@ fn assert_batch_neighbor_fill<F>(
         &mut Array3<f64>,
         &mut Array3<f64>,
         &mut Array3<f64>,
-        &mut Array3<f64>,
     ) -> Result<(), ENNError>,
 {
     let flags = PosteriorFlags::new();
     let query = array![[0.5, 0.5]];
     let (bs, np) = (query.nrows(), paramss.len());
     let mut mu_all = Array3::zeros((np, bs, model.num_metrics()));
-    let mut se_all = Array3::zeros((np, bs, model.num_metrics()));
     let mut se_epi_all = Array3::zeros((np, bs, model.num_metrics()));
     let mut se_ale_all = Array3::zeros((np, bs, model.num_metrics()));
     assert!(run(
@@ -37,13 +35,11 @@ fn assert_batch_neighbor_fill<F>(
         &paramss,
         &flags,
         &mut mu_all,
-        &mut se_all,
         &mut se_epi_all,
         &mut se_ale_all
     )
     .is_ok());
     assert_eq!(mu_all.shape(), &[np, bs, 1]);
-    assert_eq!(se_all.shape(), &[np, bs, 1]);
     assert_eq!(se_epi_all.shape(), &[np, bs, 1]);
     assert_eq!(se_ale_all.shape(), &[np, bs, 1]);
 }
@@ -59,9 +55,9 @@ fn test_posterior_computation() {
     assert!(result.is_ok());
 
     let posterior = result.unwrap();
-    assert_eq!(posterior.mu.len(), 1);
-    assert!(posterior.mu[[0, 0]] > 0.0 && posterior.mu[[0, 0]] < 2.0);
-    assert!(posterior.se[[0, 0]] > 0.0);
+    assert_eq!(posterior.latent_mean().len(), 1);
+    assert!(posterior.latent_mean()[[0, 0]] > 0.0 && posterior.latent_mean()[[0, 0]] < 2.0);
+    assert!(posterior.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]] > 0.0);
 }
 
 #[test]
@@ -77,7 +73,7 @@ fn test_batch_posterior() {
     assert!(result.is_ok());
 
     let posterior = result.unwrap();
-    assert_eq!(posterior.mu.shape(), &[2, 1, 1]);
+    assert_eq!(posterior.latent_mean().shape(), &[2, 1, 1]);
 }
 
 #[test]
@@ -181,7 +177,6 @@ fn test_compute_weighted_stats_impl() {
         &y_neighbors.view(),
         None,
         &params,
-        false,
         &model.y_scale().view(),
     );
     assert!(result.is_ok());
@@ -238,7 +233,6 @@ fn test_compute_weighted_posterior() {
         idx: &neighbor_data.idx,
         y_neighbors: &neighbor_data.y_neighbors.view(),
         params: &params,
-        observation_noise: false,
         yvar_neighbors_override: None,
     };
 
@@ -262,8 +256,8 @@ fn test_compute_batch_with_shared_neighbors_direct() {
     let params1 = ENNParams::new(2, 1.0, 0.1).unwrap();
     let params2 = ENNParams::new(2, 2.0, 0.2).unwrap();
     let paramss = vec![params1, params2];
-    assert_batch_neighbor_fill(&model, paramss, |m, q, p, f, mu, se, se_epi, se_ale| {
-        compute_batch_with_shared_neighbors(m, q, p, f, mu, se, se_epi, se_ale).map(|_| ())
+    assert_batch_neighbor_fill(&model, paramss, |m, q, p, f, mu, se_epi, se_ale| {
+        compute_batch_with_shared_neighbors(m, q, p, f, mu, se_epi, se_ale).map(|_| ())
     });
 }
 
@@ -273,8 +267,8 @@ fn test_compute_batch_separate_neighbors_direct() {
     let params1 = ENNParams::new(2, 1.0, 0.1).unwrap();
     let params2 = ENNParams::new(3, 2.0, 0.2).unwrap();
     let paramss = vec![params1, params2];
-    assert_batch_neighbor_fill(&model, paramss, |m, q, p, f, mu, se, se_epi, se_ale| {
-        compute_batch_separate_neighbors(m, q, p, f, mu, se, se_epi, se_ale)
+    assert_batch_neighbor_fill(&model, paramss, |m, q, p, f, mu, se_epi, se_ale| {
+        compute_batch_separate_neighbors(m, q, p, f, mu, se_epi, se_ale)
     });
 }
 
@@ -288,14 +282,12 @@ fn test_assign_posterior_results_direct() {
     let internals = compute_posterior_internals(&model, &query.view(), &params, &flags).unwrap();
 
     let mut mu_all = Array3::zeros((3, 1, 1));
-    let mut se_all = Array3::zeros((3, 1, 1));
     let mut se_epi_all = Array3::zeros((3, 1, 1));
     let mut se_ale_all = Array3::zeros((3, 1, 1));
 
     assign_posterior_results(
         &internals,
         &mut mu_all,
-        &mut se_all,
         &mut se_epi_all,
         &mut se_ale_all,
         0,
@@ -303,7 +295,6 @@ fn test_assign_posterior_results_direct() {
     assign_posterior_results(
         &internals,
         &mut mu_all,
-        &mut se_all,
         &mut se_epi_all,
         &mut se_ale_all,
         1,
@@ -311,14 +302,12 @@ fn test_assign_posterior_results_direct() {
     assign_posterior_results(
         &internals,
         &mut mu_all,
-        &mut se_all,
         &mut se_epi_all,
         &mut se_ale_all,
         2,
     );
 
     assert!(mu_all[[0, 0, 0]].is_finite());
-    assert!(se_all[[0, 0, 0]].is_finite());
     assert!(se_epi_all[[0, 0, 0]].is_finite());
     assert!(se_ale_all[[0, 0, 0]].is_finite());
 }
@@ -360,7 +349,6 @@ fn test_compute_weighted_stats_with_noise_decomposition() {
         &y_neighbors.view(),
         None,
         &params,
-        true,
         &model.y_scale().view(),
     )
     .unwrap();

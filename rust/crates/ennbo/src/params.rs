@@ -1,4 +1,3 @@
-use ndarray::{Array2, ArrayD, Axis};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -77,7 +76,6 @@ impl ENNParams {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PosteriorFlags {
     pub exclude_nearest: bool,
-    pub observation_noise: bool,
 }
 
 impl PosteriorFlags {
@@ -89,107 +87,12 @@ impl PosteriorFlags {
         self.exclude_nearest = value;
         self
     }
-
-    pub fn with_observation_noise(mut self, value: bool) -> Self {
-        self.observation_noise = value;
-        self
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ENNNormal {
-    pub mu: ArrayD<f64>,
-    pub se: ArrayD<f64>,
-    pub se_epi: ArrayD<f64>,
-    pub se_ale: ArrayD<f64>,
-    pub idx: Option<Array2<i64>>,
-    pub y_bounds: Option<Array2<f64>>,
-}
-
-impl ENNNormal {
-    pub fn new(
-        mu: ArrayD<f64>,
-        se: ArrayD<f64>,
-        se_epi: ArrayD<f64>,
-        se_ale: ArrayD<f64>,
-        idx: Option<Array2<i64>>,
-    ) -> Self {
-        Self {
-            mu,
-            se,
-            se_epi,
-            se_ale,
-            idx,
-            y_bounds: None,
-        }
-    }
-
-    pub fn with_y_bounds(mut self, y_bounds: Array2<f64>) -> Result<Self, crate::error::ENNError> {
-        let num_metrics = self.mu.shape().last().copied().unwrap_or(0);
-        crate::y_bounds::validate_bounds(&y_bounds, num_metrics)?;
-        self.y_bounds = Some(y_bounds);
-        Ok(self)
-    }
-
-    pub fn sample(
-        &self,
-        num_samples: usize,
-        seed: u64,
-        clip: Option<f64>,
-    ) -> Result<ArrayD<f64>, crate::error::ENNError> {
-        crate::normal_sample::sample_normal(
-            &self.mu,
-            &self.se,
-            self.y_bounds.as_ref(),
-            num_samples,
-            seed,
-            clip,
-        )
-    }
-
-    pub fn confidence_interval(
-        &self,
-        level: f64,
-    ) -> Result<(ArrayD<f64>, ArrayD<f64>), crate::error::ENNError> {
-        crate::normal_sample::confidence_interval(&self.mu, &self.se, self.y_bounds.as_ref(), level)
-    }
-
-    pub(crate) fn batch_entry(&self, entry: usize) -> Self {
-        let pick = |a: &ArrayD<f64>| a.index_axis(Axis(0), entry).to_owned();
-        Self {
-            mu: pick(&self.mu),
-            se: pick(&self.se),
-            se_epi: pick(&self.se_epi),
-            se_ale: pick(&self.se_ale),
-            idx: None,
-            y_bounds: None,
-        }
-    }
-
-    pub(crate) fn assign_batch_entry(&mut self, entry: usize, value: &Self) {
-        self.mu.index_axis_mut(Axis(0), entry).assign(&value.mu);
-        self.se.index_axis_mut(Axis(0), entry).assign(&value.se);
-        self.se_epi
-            .index_axis_mut(Axis(0), entry)
-            .assign(&value.se_epi);
-        self.se_ale
-            .index_axis_mut(Axis(0), entry)
-            .assign(&value.se_ale);
-    }
-
-    pub fn len(&self) -> usize {
-        self.mu.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.mu.is_empty()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{array, ArrayD, IxDyn};
+    use ndarray::array;
 
     #[test]
     fn test_enn_params_valid() {
@@ -198,25 +101,6 @@ mod tests {
         assert_eq!(params.epistemic_variance_scale, 1.0);
         assert_eq!(params.aleatoric_variance_scale, 0.1);
         assert_eq!(params.tau, 0.0);
-    }
-
-    #[test]
-    fn with_y_bounds_rejects_invalid_and_accepts_one_sided() {
-        let mk = || {
-            let a = ArrayD::from_elem(IxDyn(&[1, 1]), 0.5);
-            ENNNormal::new(a.clone(), a.clone(), a.clone(), a, None)
-        };
-        for bad in [
-            array![[1.0, 0.0]],
-            array![[f64::NAN, 1.0]],
-            array![[0.5, 0.5]],
-            array![[f64::INFINITY, f64::INFINITY]],
-            array![[0.0, 1.0], [0.0, 1.0]],
-        ] {
-            assert!(mk().with_y_bounds(bad).is_err());
-        }
-        let ok = mk().with_y_bounds(array![[0.0, f64::INFINITY]]).unwrap();
-        assert!(ok.sample(8, 0, None).unwrap().iter().all(|&v| v >= 0.0));
     }
 
     #[test]
@@ -293,53 +177,11 @@ mod tests {
     fn test_posterior_flags_default() {
         let flags = PosteriorFlags::new();
         assert!(!flags.exclude_nearest);
-        assert!(!flags.observation_noise);
     }
 
     #[test]
     fn test_posterior_flags_builder() {
-        let flags = PosteriorFlags::new()
-            .with_exclude_nearest(true)
-            .with_observation_noise(true);
+        let flags = PosteriorFlags::new().with_exclude_nearest(true);
         assert!(flags.exclude_nearest);
-        assert!(flags.observation_noise);
-    }
-
-    #[test]
-    fn test_enn_normal() {
-        let mu = array![[1.0, 2.0], [3.0, 4.0]].into_dyn();
-        let se = array![[0.1, 0.2], [0.3, 0.4]].into_dyn();
-        let se_epi = se.clone();
-        let se_ale = array![[0.0, 0.0], [0.0, 0.0]].into_dyn();
-        let normal = ENNNormal::new(mu.clone(), se.clone(), se_epi, se_ale, None);
-
-        assert_eq!(normal.len(), 4);
-        assert!(!normal.is_empty());
-        assert_eq!(normal.mu, mu);
-        assert_eq!(normal.se, se);
-    }
-
-    #[test]
-    fn test_enn_normal_with_idx() {
-        let mu = array![[1.0], [2.0]].into_dyn();
-        let se = array![[0.1], [0.2]].into_dyn();
-        let se_epi = se.clone();
-        let se_ale = array![[0.0], [0.0]].into_dyn();
-        let idx = Some(array![[0, 1], [1, 2]]);
-        let normal = ENNNormal::new(mu, se, se_epi, se_ale, idx.clone());
-
-        assert_eq!(normal.idx, idx);
-    }
-
-    #[test]
-    fn test_enn_normal_empty() {
-        let mu = ArrayD::<f64>::zeros(IxDyn(&[0, 0]));
-        let se = ArrayD::<f64>::zeros(IxDyn(&[0, 0]));
-        let se_epi = se.clone();
-        let se_ale = se.clone();
-        let normal = ENNNormal::new(mu, se, se_epi, se_ale, None);
-
-        assert!(normal.is_empty());
-        assert_eq!(normal.len(), 0);
     }
 }

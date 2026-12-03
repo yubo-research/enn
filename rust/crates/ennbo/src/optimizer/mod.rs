@@ -316,8 +316,7 @@ impl Optimizer {
             .as_ref()
             .ok_or_else(|| ENNError::InvalidParameter("No surrogate".to_string()))?;
         let x_unit = crate::candidates::to_unit(x_natural, &self.bounds.view());
-        let pred = surrogate.predict(&x_unit.view())?;
-        Ok(pred.mu)
+        crate::distribution::as_matrix(surrogate.predict(&x_unit.view())?.mean())
     }
 
     pub fn telemetry(&self) -> &Telemetry {

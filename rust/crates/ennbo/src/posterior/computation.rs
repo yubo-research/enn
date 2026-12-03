@@ -5,7 +5,8 @@ use super::compute_conditional_posterior_internals;
 use super::draw_compute::draw_from_internals;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
-use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
+use crate::distribution::ENNDistribution;
+use crate::params::{ENNParams, PosteriorFlags};
 use crate::traits::PosteriorComputation;
 
 impl PosteriorComputation for EpistemicNearestNeighbors {
@@ -14,7 +15,7 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
+    ) -> Result<ENNDistribution, ENNError> {
         self.posterior_latent(x, params, flags)
     }
 
@@ -23,7 +24,7 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         paramss: &[ENNParams],
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
+    ) -> Result<ENNDistribution, ENNError> {
         batch_posterior_latent(self, x, paramss, flags)
     }
 
@@ -44,7 +45,7 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
+    ) -> Result<ENNDistribution, ENNError> {
         self.conditional_posterior_latent(x_whatif, y_whatif, x, params, flags)
     }
 
@@ -66,7 +67,7 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
                 flags,
             );
         }
-        crate::y_bounds::validate_y_in_bounds(*y_whatif, self.y_bounds())?;
+        crate::likelihood::check_rows(self.families(), *y_whatif)?;
         let internals =
             compute_conditional_posterior_internals(self, x, x_whatif, y_whatif, params, flags)?;
         let draws = draw_from_internals(self, &internals, function_seeds)?;

@@ -5,7 +5,7 @@ use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 
 use super::neighbor::usable_neighbor_count;
-use super::{empty_posterior_internals, index_search};
+use super::{empty_posterior_internals, index_search, se_from_variance_components};
 
 pub(crate) type PosteriorLightOut = (
     Array2<f64>,
@@ -85,7 +85,10 @@ pub(super) fn fuse_neighbors_to_mu_se(
         let idx_row = idx.row(i);
 
         let inv_norm = fill_neighbor_weights(dist_row, params, &mut w);
-        let se_base = inv_norm.max(EPS_VAR).sqrt();
+        let aleatoric_var: f64 = w
+            .iter()
+            .map(|wj| wj * inv_norm * params.aleatoric_variance_scale)
+            .sum();
 
         for j in 0..k {
             idx_out[[i, j]] = idx_row[j];
@@ -101,11 +104,11 @@ pub(super) fn fuse_neighbors_to_mu_se(
             mu[[i, m]] = mean;
         }
         for m in 0..num_metrics {
-            let y_scale_m = y_scale[m];
-            let se_val = se_base * y_scale_m;
+            let (se_val, se_epi_val, se_ale_val) =
+                se_from_variance_components(inv_norm, aleatoric_var, y_scale[m]);
             se[[i, m]] = se_val;
-            se_epi[[i, m]] = se_val;
-            se_ale[[i, m]] = 0.0;
+            se_epi[[i, m]] = se_epi_val;
+            se_ale[[i, m]] = se_ale_val;
         }
     }
 

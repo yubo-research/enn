@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
-    from .enn_normal import ENNNormal
+    from .enn_distribution import ENNDistribution
 
 
 def _column(arr: np.ndarray) -> np.ndarray:
@@ -52,25 +52,11 @@ class AffineCalibrator:
             c=np.asarray(c, dtype=float),
         )
 
-    def apply(self, normal: ENNNormal) -> ENNNormal:
-        from .enn_normal import ENNNormal
-
-        mu = np.asarray(normal.mu, dtype=float)
-        se_epi = np.asarray(normal.se_epi, dtype=float)
-        se_ale = np.asarray(normal.se_ale, dtype=float)
-
-        from enn._rust import affine_apply
-
-        mu_p, se_p, se_epi_p, se_ale_p = affine_apply(
-            self.a, self.b, self.c, mu, se_epi, se_ale
-        )
-        return ENNNormal(
-            mu=np.asarray(mu_p, dtype=float),
-            se=np.asarray(se_p, dtype=float),
-            se_epi=np.asarray(se_epi_p, dtype=float),
-            se_ale=np.asarray(se_ale_p, dtype=float),
-            idx=normal.idx,
-            y_bounds=normal.y_bounds,
+    def apply(self, dist: ENNDistribution) -> ENNDistribution:
+        return dist._calibrated(
+            np.asarray(self.a, dtype=float),
+            np.asarray(self.b, dtype=float),
+            np.asarray(self.c, dtype=float),
         )
 
     def map_mu(self, mu: np.ndarray) -> np.ndarray:
@@ -96,7 +82,7 @@ def fit_affine_calibrator(
     params: Any,
     num_samples: int,
     seed: int,
-    observation_noise: bool = False,
+    kind: str = "epistemic",
 ) -> AffineCalibrator:
     from enn._rust import fit_model_affine
 
@@ -107,7 +93,7 @@ def fit_affine_calibrator(
         float(params.aleatoric_variance_scale),
         int(num_samples),
         int(seed),
-        bool(observation_noise),
+        str(getattr(kind, "value", kind)),
         float(params.tau),
     )
     return AffineCalibrator(

@@ -17,7 +17,7 @@ _FAST_KWARGS = {
 }
 
 _EVAL_RE = re.compile(
-    r"EVAL: model = (unbounded|y_bounds_\[[^\]]+\]) "
+    r"EVAL: model = (unbounded|censored_\[[^\]]+\]) "
     r"SMALLER\(rmse\) = \d+\.\d{4} SMALLER\(mae\) = \d+\.\d{4} "
     r"SMALLER\(nll\) = -?\d+\.\d{4} "
     r"LARGER\(coverage90\) = \d+\.\d{4} "
@@ -108,7 +108,7 @@ def test_y_bounds_cli_prints_both_models():
     assert _EVAL_RE.fullmatch(lines[1])
     assert _EVAL_RE.fullmatch(lines[2])
     assert "model = unbounded" in lines[1]
-    assert "model = y_bounds_[0,inf]" in lines[2]
+    assert "model = censored_[0,inf]" in lines[2]
 
 
 def test_compare_unbounded_vs_bounded_zero_inf():

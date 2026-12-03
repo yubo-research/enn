@@ -5,10 +5,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from enn.enn.likelihood import Bernoulli, Binomial, Poisson
 from evals.harness import metric_12d
 from evals.harness.metric_12d import Metric12dConfig
 from evals.harness.metric_12d_results import CheckpointSummary
-from ops.qa import bounds_label, y_bounds_array
+from ops.qa import bounds_label, censored_family
 
 N_GRID: tuple[int, ...] = (1, 3, 10, 30, 100, 300, 1000, 3000, 10000)
 SHORT_CONFIG = Metric12dConfig(
@@ -47,10 +48,18 @@ class BoundedDGP:
     sample: Sampler
     lo: float
     hi: float
+    count_family: object = None
 
     @property
-    def y_bounds(self) -> np.ndarray:
-        return y_bounds_array(self.lo, self.hi)
+    def censored(self):
+        return censored_family(self.lo, self.hi)
+
+    def family(self, kind: str):
+        if kind == "censored":
+            return self.censored
+        if kind == "count" and self.count_family is not None:
+            return self.count_family
+        raise ValueError(f"dgp {self.name!r} has no {kind!r} family")
 
     def mirrored(self) -> BoundedDGP:
         sample = self.sample
@@ -129,12 +138,12 @@ TWO_SIDED: tuple[BoundedDGP, ...] = (
     BoundedDGP("uniform", _uniform, 0.0, 1.0),
     BoundedDGP("beta", _beta, 0.0, 1.0),
     BoundedDGP("triangular", _triangular, 0.0, 1.0),
-    BoundedDGP("bernoulli", _bernoulli, 0.0, 1.0),
-    BoundedDGP("binomial", _binomial, 0.0, float(BINOMIAL_TRIALS)),
+    BoundedDGP("bernoulli", _bernoulli, 0.0, 1.0, Bernoulli()),
+    BoundedDGP("binomial", _binomial, 0.0, float(BINOMIAL_TRIALS), Binomial(BINOMIAL_TRIALS)),
     BoundedDGP("truncnorm_two_sided", _truncnorm_two_sided, 0.0, 1.0),
 )
 ONE_SIDED: tuple[BoundedDGP, ...] = (
-    BoundedDGP("poisson", _poisson, 0.0, np.inf),
+    BoundedDGP("poisson", _poisson, 0.0, np.inf, Poisson()),
     BoundedDGP("exponential", _exponential, 0.0, np.inf),
     BoundedDGP("gamma", _gamma, 0.0, np.inf),
     BoundedDGP("lognormal", _lognormal, 0.0, np.inf),
@@ -169,13 +178,16 @@ def run_bounded(
     name: str,
     config: Metric12dConfig = SHORT_CONFIG,
     models: tuple[str, ...] = MODELS,
+    family: str = "censored",
 ) -> list[CheckpointSummary]:
     dgp = DGPS[name]
-    print(f"dgp={name} {bounds_label(dgp.lo, dgp.hi)}", flush=True)
+    fam = dgp.family(family)
+    label = bounds_label(dgp.lo, dgp.hi) if family == "censored" else repr(fam)
+    print(f"dgp={name} family={label}", flush=True)
     return metric_12d.run_eval(
         config,
         models=models,
         data=make_data_fn(dgp),
-        problem=name,
-        y_bounds=dgp.y_bounds,
+        problem=f"{name}_{family}",
+        families=fam,
     )

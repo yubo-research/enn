@@ -7,12 +7,8 @@ def gaussian_loglik(y: np.ndarray, mu: np.ndarray, se: np.ndarray) -> float:
     return float(-gaussian_nll(y, mu, se))
 
 
-def predictive_loglik(
-    y: np.ndarray, mu: np.ndarray, se: np.ndarray, y_bounds: np.ndarray | None
-) -> float:
-    if y_bounds is None:
-        return gaussian_loglik(y, mu, se)
-    return -predictive_nll(y, mu, se, y_bounds)
+def predictive_loglik(post, y: np.ndarray) -> float:
+    return -predictive_nll(post, y)
 
 
 def rmse(y: np.ndarray, mu: np.ndarray) -> float:

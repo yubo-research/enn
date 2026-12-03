@@ -26,8 +26,8 @@ fn test_conditional_posterior_empty_whatif_delegates_to_posterior() {
     )
     .unwrap();
 
-    assert_eq!(post.mu[[0, 0]], cond.mu[[0, 0]]);
-    assert_eq!(post.se[[0, 0]], cond.se[[0, 0]]);
+    assert_eq!(post.latent_mean()[[0, 0]], cond.mu[[0, 0]]);
+    assert_eq!(post.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]], cond.se[[0, 0]]);
 }
 
 #[test]
@@ -278,8 +278,8 @@ fn test_empty_query_posterior_with_yvar_no_panic() {
     );
 
     let posterior = result.unwrap();
-    assert_eq!(posterior.mu.shape()[0], 0);
-    assert_eq!(posterior.se.shape()[0], 0);
+    assert_eq!(posterior.latent_mean().shape()[0], 0);
+    assert_eq!(posterior.latent_se(crate::likelihood::Uncertainty::Total).shape()[0], 0);
 }
 
 #[test]
@@ -305,8 +305,8 @@ fn test_empty_query_conditional_posterior_no_panic() {
     );
 
     let posterior = result.unwrap();
-    assert_eq!(posterior.mu.shape()[0], 0);
-    assert_eq!(posterior.se.shape()[0], 0);
+    assert_eq!(posterior.latent_mean().shape()[0], 0);
+    assert_eq!(posterior.latent_se(crate::likelihood::Uncertainty::Total).shape()[0], 0);
 }
 
 #[test]
@@ -337,8 +337,8 @@ fn test_empty_query_conditional_posterior_with_yvar_no_panic() {
     );
 
     let posterior = result.unwrap();
-    assert_eq!(posterior.mu.shape()[0], 0);
-    assert_eq!(posterior.se.shape()[0], 0);
+    assert_eq!(posterior.latent_mean().shape()[0], 0);
+    assert_eq!(posterior.latent_se(crate::likelihood::Uncertainty::Total).shape()[0], 0);
 }
 
 #[test]
@@ -353,7 +353,6 @@ fn test_compute_weighted_posterior_empty_idx() {
         idx: &empty_idx,
         y_neighbors: &empty_y_neighbors.view(),
         params: &params,
-        observation_noise: false,
         yvar_neighbors_override: None,
     };
 
@@ -377,7 +376,6 @@ fn kiss_posterior_batch_units_are_linked() {
     let flags = PosteriorFlags::new();
     let query = array![[0.5, 0.5]];
     let mut mu_all = Array3::zeros((2, 1, 1));
-    let mut se_all = Array3::zeros((2, 1, 1));
     let mut se_epi_all = Array3::zeros((2, 1, 1));
     let mut se_ale_all = Array3::zeros((2, 1, 1));
     compute_batch_with_shared_neighbors(
@@ -386,7 +384,6 @@ fn kiss_posterior_batch_units_are_linked() {
         &paramss,
         &flags,
         &mut mu_all,
-        &mut se_all,
         &mut se_epi_all,
         &mut se_ale_all,
     )
@@ -395,7 +392,6 @@ fn kiss_posterior_batch_units_are_linked() {
     let params_b = ENNParams::new(3, 1.0, 0.1).unwrap();
     let mixed = vec![params_a, params_b];
     let mut mu2 = Array3::zeros((2, 1, 1));
-    let mut se2 = Array3::zeros((2, 1, 1));
     let mut se_epi2 = Array3::zeros((2, 1, 1));
     let mut se_ale2 = Array3::zeros((2, 1, 1));
     compute_batch_separate_neighbors(
@@ -404,7 +400,6 @@ fn kiss_posterior_batch_units_are_linked() {
         &mixed,
         &flags,
         &mut mu2,
-        &mut se2,
         &mut se_epi2,
         &mut se_ale2,
     )

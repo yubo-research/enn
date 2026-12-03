@@ -17,6 +17,7 @@ pub mod enn_py_build {
 pub mod link_rpath;
 mod py_args;
 pub mod py_cat_encoder;
+pub mod py_distribution;
 pub mod py_config_rules;
 pub mod py_enn_overrides;
 pub mod py_fit;

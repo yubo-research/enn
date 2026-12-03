@@ -3,14 +3,14 @@ use ndarray::Array2;
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tempfile::TempDir;
 
 const ROW_COUNTS: [usize; 5] = [1_000, 3_000, 10_000, 30_000, 100_000];
 const BASELINE_ROWS: usize = ROW_COUNTS[0];
 const NUM_ADDS: usize = 32;
 const MAX_SECS_PER_BASELINE_SEC: f64 = 2.5;
-const TIMING_REPEATS: usize = 1;
+const BLOCKS_PER_ATTEMPT: usize = 3;
 const MAX_MEASUREMENT_ATTEMPTS: usize = 25;
 
 fn row_f64(i: usize) -> f64 {
@@ -86,81 +86,72 @@ fn model_with_rows_and_yvar(dir: &TempDir, n: usize, scale_x: bool) -> Epistemic
     .unwrap()
 }
 
-fn timed_single_row_adds_with_yvar(
-    starting_rows: usize,
-    num_adds: usize,
-    scale_x: bool,
-    with_yvar: bool,
-) -> Duration {
-    let dir = TempDir::new().unwrap();
-    let mut model = if with_yvar {
-        model_with_rows_and_yvar(&dir, starting_rows, scale_x)
-    } else {
-        model_with_rows(&dir, starting_rows, scale_x)
-    };
+struct SizedModel {
+    rows: usize,
+    _dir: TempDir,
+    model: EpistemicNearestNeighbors,
+    next_row: usize,
+}
 
-    let warm_x = deterministic_x(1);
-    let warm_y = deterministic_y(1);
-    let warm_yvar = if with_yvar {
+fn add_one(model: &mut EpistemicNearestNeighbors, i: usize, with_yvar: bool) {
+    let fi = row_f64(i);
+    let x = Array2::from_shape_vec(
+        (1, 2),
+        vec![
+            fi.mul_add(0.001, 10_000.0),
+            fi.mul_add(0.017, 10_000.0).sin(),
+        ],
+    )
+    .unwrap();
+    let y = Array2::from_shape_vec((1, 1), vec![fi.mul_add(0.013, 10_000.0).cos()]).unwrap();
+    let yvar = if with_yvar {
         Some(deterministic_yvar(1))
     } else {
         None
     };
-    match warm_yvar.as_ref() {
-        Some(yv) => model
-            .add(&warm_x.view(), &warm_y.view(), Some(&yv.view()))
-            .unwrap(),
-        None => model.add(&warm_x.view(), &warm_y.view(), None).unwrap(),
+    match yvar.as_ref() {
+        Some(yv) => model.add(&x.view(), &y.view(), Some(&yv.view())).unwrap(),
+        None => model.add(&x.view(), &y.view(), None).unwrap(),
     }
+}
 
+fn build_sized_model(rows: usize, scale_x: bool, with_yvar: bool) -> SizedModel {
+    let dir = TempDir::new().unwrap();
+    let mut model = if with_yvar {
+        model_with_rows_and_yvar(&dir, rows, scale_x)
+    } else {
+        model_with_rows(&dir, rows, scale_x)
+    };
+    add_one(&mut model, 0, with_yvar);
+    SizedModel {
+        rows,
+        _dir: dir,
+        model,
+        next_row: 1,
+    }
+}
+
+fn timed_block_secs(sized: &mut SizedModel, with_yvar: bool) -> f64 {
+    let first = sized.next_row;
     let start = Instant::now();
-    for i in 0..num_adds {
-        let fi = row_f64(i);
-        let x = Array2::from_shape_vec(
-            (1, 2),
-            vec![
-                fi.mul_add(0.001, 10_000.0),
-                fi.mul_add(0.017, 10_000.0).sin(),
-            ],
-        )
-        .unwrap();
-        let y = Array2::from_shape_vec((1, 1), vec![fi.mul_add(0.013, 10_000.0).cos()]).unwrap();
-        let yvar = if with_yvar {
-            Some(deterministic_yvar(1))
-        } else {
-            None
-        };
-        match yvar.as_ref() {
-            Some(yv) => model.add(&x.view(), &y.view(), Some(&yv.view())).unwrap(),
-            None => model.add(&x.view(), &y.view(), None).unwrap(),
-        }
+    for i in first..first + NUM_ADDS {
+        add_one(&mut sized.model, i, with_yvar);
     }
-    let elapsed = start.elapsed();
-
-    black_box(model.len());
+    let elapsed = start.elapsed().as_secs_f64();
+    sized.next_row = first + NUM_ADDS;
+    black_box(sized.model.len());
     elapsed
 }
 
-fn best_of_repeats_secs(
-    starting_rows: usize,
-    num_adds: usize,
-    scale_x: bool,
-    with_yvar: bool,
-) -> f64 {
-    (0..TIMING_REPEATS)
-        .map(|_| {
-            timed_single_row_adds_with_yvar(starting_rows, num_adds, scale_x, with_yvar)
-                .as_secs_f64()
-        })
-        .min_by(|a, b| a.partial_cmp(b).expect("timing samples must be ordered"))
-        .expect("at least one timing repeat")
-}
-
-fn measure_flat_growth(scale_x: bool, with_yvar: bool) -> Vec<(usize, f64)> {
-    ROW_COUNTS
-        .into_iter()
-        .map(|n| (n, best_of_repeats_secs(n, NUM_ADDS, scale_x, with_yvar)))
-        .collect()
+// Load from other processes only ever adds time, so the fastest block is the
+// best estimate of the true cost. Blocks are interleaved across row counts so
+// a burst of load does not penalize one size only.
+fn refine_min_timings(models: &mut [SizedModel], best: &mut [f64], with_yvar: bool) {
+    for _ in 0..BLOCKS_PER_ATTEMPT {
+        for (sized, slot) in models.iter_mut().zip(best.iter_mut()) {
+            *slot = slot.min(timed_block_secs(sized, with_yvar));
+        }
+    }
 }
 
 fn flat_growth_violation(
@@ -202,20 +193,25 @@ fn flat_growth_violation(
 }
 
 fn assert_flat_growth_for_config(scale_x: bool, with_yvar: bool) {
-    let mut last_measurements = Vec::new();
-    for attempt in 0..MAX_MEASUREMENT_ATTEMPTS {
-        let measurements = measure_flat_growth(scale_x, with_yvar);
-        last_measurements.clone_from(&measurements);
-        if let Some(message) = flat_growth_violation(&measurements, scale_x, with_yvar) {
-            assert!(attempt + 1 != MAX_MEASUREMENT_ATTEMPTS, "{message}",);
-            continue;
+    let mut models: Vec<SizedModel> = ROW_COUNTS
+        .into_iter()
+        .map(|n| build_sized_model(n, scale_x, with_yvar))
+        .collect();
+    let mut best = vec![f64::INFINITY; models.len()];
+    let mut last_message = String::new();
+    for _ in 0..MAX_MEASUREMENT_ATTEMPTS {
+        refine_min_timings(&mut models, &mut best, with_yvar);
+        let measurements: Vec<(usize, f64)> = models
+            .iter()
+            .zip(best.iter())
+            .map(|(sized, &secs)| (sized.rows, secs))
+            .collect();
+        match flat_growth_violation(&measurements, scale_x, with_yvar) {
+            Some(message) => last_message = message,
+            None => return,
         }
-        return;
     }
-    panic!(
-        "flat growth check failed after {MAX_MEASUREMENT_ATTEMPTS} attempts \
-         scale_x={scale_x} with_yvar={with_yvar}: {last_measurements:?}",
-    );
+    panic!("flat growth check failed after {MAX_MEASUREMENT_ATTEMPTS} attempts: {last_message}");
 }
 
 #[test]

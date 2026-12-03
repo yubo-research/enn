@@ -7,8 +7,8 @@ import pytest
 
 from enn import AffineCalibrator, EpistemicNearestNeighbors, fit_affine_calibrator
 from enn.enn.enn_fitter import ENNStatefulFitter
-from enn.enn.enn_normal import ENNNormal
 from enn.enn.enn_params import ENNParams, PosteriorFlags
+from enn.enn.likelihood import Censored
 from evals.harness.work_dirs import fresh_work_dir
 
 
@@ -24,12 +24,19 @@ def test_affine_calibrator_ols_recovers_known_map():
     assert abs(float(cal.c[0]) - 0.0) < 1e-9
 
 
+def _raw_posterior(families=None):
+    x = np.linspace(0.0, 1.0, 12).reshape(-1, 1)
+    y = np.clip(np.sin(3.0 * x), 0.0, 1.0)
+    model = EpistemicNearestNeighbors(x, y, work_dir=fresh_work_dir(), families=families)
+    params = ENNParams(
+        k_num_neighbors=3, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
+    )
+    return model.posterior(np.array([[0.05], [0.5], [0.95]]), params=params)
+
+
 def test_affine_calibrator_apply_preserves_hypot_identity():
-    mu = np.array([[1.0], [2.0], [3.0]], dtype=float)
-    se_epi = np.array([[0.4], [0.5], [0.6]], dtype=float)
-    se_ale = np.array([[0.3], [0.2], [0.1]], dtype=float)
-    se = np.sqrt(se_epi**2 + se_ale**2)
-    raw = ENNNormal(mu=mu, se=se, se_epi=se_epi, se_ale=se_ale)
+    raw = _raw_posterior()
+    mu, se_epi, se_ale = raw.mu, raw.se_epi, raw.se_ale
     cal = AffineCalibrator(
         a=np.array([1.0]),
         b=np.array([2.0]),
@@ -130,16 +137,9 @@ def test_default_posterior_unchanged_without_apply():
     assert np.allclose(a.se, b.se)
 
 
-def test_affine_apply_keeps_latent_mu_and_clips_samples_into_y_bounds():
-    mu = np.array([[0.2], [0.5], [0.8]], dtype=float)
-    se = np.ones_like(mu) * 0.1
-    raw = ENNNormal(
-        mu=mu,
-        se=se,
-        se_epi=se.copy(),
-        se_ale=np.zeros_like(se),
-        y_bounds=np.array([[0.0, 1.0]]),
-    )
+def test_affine_apply_keeps_latent_mu_and_clips_censored_samples():
+    raw = _raw_posterior(Censored(0.0, 1.0))
+    mu = raw.mu
     cal = AffineCalibrator(
         a=np.array([-0.5]),
         b=np.array([2.0]),
@@ -147,13 +147,13 @@ def test_affine_apply_keeps_latent_mu_and_clips_samples_into_y_bounds():
     )
     out = cal.apply(raw)
     np.testing.assert_allclose(out.mu, -0.5 + 2.0 * mu)
-    np.testing.assert_array_equal(out.y_bounds, raw.y_bounds)
+    assert out.families == raw.families
     samples = out.sample(8, seed=0)
     assert np.all(np.isfinite(samples))
     assert np.all((samples >= 0.0) & (samples <= 1.0))
-    lower, upper = out.confidence_interval(0.95)
+    lower, upper = out.confidence_bounds(0.95)
     assert np.all((lower >= 0.0) & (upper <= 1.0))
-    assert lower[0, 0] == 0.0 and upper[2, 0] == 1.0
+    assert lower[0, 0] == 0.0, "the shifted interval spills below 0 and is clipped"
 
 
 def test_posterior_applies_calibrator_from_params():
@@ -308,18 +308,15 @@ def test_function_draw_scatter_follows_c_not_b():
 
 
 def test_apply_coeff_length_is_rust_invalid_shape():
-    mu = np.ones((3, 1), dtype=float)
-    se = np.ones_like(mu)
-    raw = ENNNormal(mu=mu, se=se, se_epi=se.copy(), se_ale=np.zeros_like(se))
+    raw = _raw_posterior()
     cal = AffineCalibrator(a=np.zeros(2), b=np.ones(2), c=np.ones(2))
     with pytest.raises(ValueError, match="Invalid shape"):
         cal.apply(raw)
 
 
 def test_affine_unbounded_apply_matches_formula():
-    mu = np.array([[0.2], [0.5], [0.8]], dtype=float)
-    se = np.ones_like(mu) * 0.1
-    raw = ENNNormal(mu=mu, se=se, se_epi=se.copy(), se_ale=np.zeros_like(se))
+    raw = _raw_posterior()
+    mu, _se = raw.mu, raw.se
     cal = AffineCalibrator(
         a=np.array([-0.5]),
         b=np.array([2.0]),

@@ -1,32 +1,13 @@
 use ennbo::traits::PosteriorComputation;
 use numpy::{
-    IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn,
+    IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArrayDyn,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::py_args::{matrix_view, owned_matrix};
+use crate::py_distribution::{families_from_specs, spec_of, FamilySpec, PyENNDistribution};
 use crate::py_params::make_params;
-
-pub(crate) type PosteriorPyOut<'py> = (
-    Bound<'py, PyArrayDyn<f64>>,
-    Bound<'py, PyArrayDyn<f64>>,
-    Bound<'py, PyArrayDyn<f64>>,
-    Bound<'py, PyArrayDyn<f64>>,
-    Option<Bound<'py, PyArrayDyn<i64>>>,
-    Option<Bound<'py, PyArray2<f64>>>,
-);
-
-fn posterior_py_out(py: Python<'_>, out: ennbo::ENNNormal) -> PosteriorPyOut<'_> {
-    (
-        out.mu.into_pyarray(py),
-        out.se.into_pyarray(py),
-        out.se_epi.into_pyarray(py),
-        out.se_ale.into_pyarray(py),
-        out.idx.map(|idx| idx.into_dyn().into_pyarray(py)),
-        out.y_bounds.map(|b| b.into_pyarray(py)),
-    )
-}
 
 pub(crate) type TrainRowsAtPyOut<'py> = (
     Bound<'py, PyArray2<f64>>,
@@ -59,10 +40,8 @@ pub(crate) fn params_list(
         .collect()
 }
 
-fn py_posterior_flags(exclude_nearest: bool, observation_noise: bool) -> ennbo::PosteriorFlags {
-    ennbo::PosteriorFlags::new()
-        .with_exclude_nearest(exclude_nearest)
-        .with_observation_noise(observation_noise)
+fn py_posterior_flags(exclude_nearest: bool) -> ennbo::PosteriorFlags {
+    ennbo::PosteriorFlags::new().with_exclude_nearest(exclude_nearest)
 }
 
 #[pyclass(name = "EpistemicNearestNeighbors")]
@@ -73,21 +52,21 @@ pub struct PyEpistemicNearestNeighbors {
 #[pymethods]
 impl PyEpistemicNearestNeighbors {
     #[new]
-    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, y_bounds=None, tied_dims=None))]
+    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, families=None, tied_dims=None))]
     fn new(
         train_x: PyReadonlyArrayDyn<f64>,
         train_y: PyReadonlyArrayDyn<f64>,
         work_dir: &str,
         train_yvar: Option<PyReadonlyArrayDyn<f64>>,
         weighting: bool,
-        y_bounds: Option<PyReadonlyArray2<f64>>,
+        families: Option<Vec<FamilySpec>>,
         tied_dims: Option<Vec<Vec<usize>>>,
     ) -> PyResult<Self> {
         let train_x = owned_matrix("train_x", &train_x)?;
         let train_y = owned_matrix("train_y", &train_y)?;
         let layout = ennbo::EnnLayout::new(work_dir, weighting)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let y_bounds = y_bounds.map(|v| v.as_array().to_owned());
+        let families = families_from_specs(families)?;
         let train_yvar = train_yvar
             .as_ref()
             .map(|v| owned_matrix("train_yvar", v))
@@ -97,7 +76,7 @@ impl PyEpistemicNearestNeighbors {
             train_y,
             train_yvar,
             layout,
-            y_bounds,
+            families,
             tied_dims.unwrap_or_default(),
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -165,46 +144,42 @@ impl PyEpistemicNearestNeighbors {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (x, params, exclude_nearest=false, observation_noise=false))]
-    fn posterior<'py>(
+    #[pyo3(signature = (x, params, exclude_nearest=false))]
+    fn posterior(
         &self,
-        py: Python<'py>,
         x: PyReadonlyArrayDyn<f64>,
         params: PyENNParams,
         exclude_nearest: bool,
-        observation_noise: bool,
-    ) -> PyResult<PosteriorPyOut<'py>> {
-        let flags = py_posterior_flags(exclude_nearest, observation_noise);
+    ) -> PyResult<PyENNDistribution> {
+        let flags = py_posterior_flags(exclude_nearest);
         let out = self
             .inner
             .posterior(&matrix_view("x", &x)?, &params.inner, &flags)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(posterior_py_out(py, out))
+        Ok(PyENNDistribution::wrap(out))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    #[pyo3(signature = (x, paramss, exclude_nearest=false, observation_noise=false))]
-    fn batch_posterior<'py>(
+    #[pyo3(signature = (x, paramss, exclude_nearest=false))]
+    fn batch_posterior(
         &self,
-        py: Python<'py>,
         x: PyReadonlyArrayDyn<f64>,
         paramss: Vec<PyENNParams>,
         exclude_nearest: bool,
-        observation_noise: bool,
-    ) -> PyResult<PosteriorPyOut<'py>> {
+    ) -> PyResult<PyENNDistribution> {
         let paramss: Vec<ennbo::ENNParams> = paramss.into_iter().map(|p| p.inner).collect();
 
-        let flags = py_posterior_flags(exclude_nearest, observation_noise);
+        let flags = py_posterior_flags(exclude_nearest);
 
         let out = self
             .inner
             .batch_posterior(&matrix_view("x", &x)?, &paramss, &flags)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(posterior_py_out(py, out))
+        Ok(PyENNDistribution::wrap(out))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    #[pyo3(signature = (x, params, function_seeds, exclude_nearest=false, observation_noise=false))]
+    #[pyo3(signature = (x, params, function_seeds, exclude_nearest=false))]
     fn posterior_function_draw<'py>(
         &self,
         py: Python<'py>,
@@ -212,9 +187,8 @@ impl PyEpistemicNearestNeighbors {
         params: PyENNParams,
         function_seeds: Vec<i64>,
         exclude_nearest: bool,
-        observation_noise: bool,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Vec<Vec<usize>>)> {
-        let flags = py_posterior_flags(exclude_nearest, observation_noise);
+        let flags = py_posterior_flags(exclude_nearest);
         let (draws, idx) = self
             .inner
             .posterior_function_draw(
@@ -228,18 +202,16 @@ impl PyEpistemicNearestNeighbors {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (x_whatif, y_whatif, x, params, exclude_nearest=false, observation_noise=false))]
-    fn conditional_posterior<'py>(
+    #[pyo3(signature = (x_whatif, y_whatif, x, params, exclude_nearest=false))]
+    fn conditional_posterior(
         &self,
-        py: Python<'py>,
         x_whatif: PyReadonlyArrayDyn<f64>,
         y_whatif: PyReadonlyArrayDyn<f64>,
         x: PyReadonlyArrayDyn<f64>,
         params: PyENNParams,
         exclude_nearest: bool,
-        observation_noise: bool,
-    ) -> PyResult<PosteriorPyOut<'py>> {
-        let flags = py_posterior_flags(exclude_nearest, observation_noise);
+    ) -> PyResult<PyENNDistribution> {
+        let flags = py_posterior_flags(exclude_nearest);
         let out = self
             .inner
             .conditional_posterior(
@@ -250,11 +222,11 @@ impl PyEpistemicNearestNeighbors {
                 &flags,
             )
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(posterior_py_out(py, out))
+        Ok(PyENNDistribution::wrap(out))
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    #[pyo3(signature = (x_whatif, y_whatif, x, params, function_seeds, exclude_nearest=false, observation_noise=false))]
+    #[pyo3(signature = (x_whatif, y_whatif, x, params, function_seeds, exclude_nearest=false))]
     fn conditional_posterior_function_draw<'py>(
         &self,
         py: Python<'py>,
@@ -264,9 +236,8 @@ impl PyEpistemicNearestNeighbors {
         params: PyENNParams,
         function_seeds: Vec<i64>,
         exclude_nearest: bool,
-        observation_noise: bool,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Vec<Vec<usize>>)> {
-        let flags = py_posterior_flags(exclude_nearest, observation_noise);
+        let flags = py_posterior_flags(exclude_nearest);
         let (draws, idx) = self
             .inner
             .conditional_posterior_function_draw(
@@ -399,8 +370,8 @@ impl PyEpistemicNearestNeighbors {
     }
 
     #[getter]
-    fn y_bounds<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        Ok(self.inner.y_bounds().clone().into_pyarray(py))
+    fn families(&self) -> Vec<FamilySpec> {
+        self.inner.families().iter().map(spec_of).collect()
     }
 
     #[getter]
@@ -422,7 +393,7 @@ mod kiss_coverage_tests {
 
     #[test]
     fn py_model_units_are_linked() {
-        let _ = py_posterior_flags as fn(bool, bool) -> ennbo::PosteriorFlags;
+        let _ = py_posterior_flags as fn(bool) -> ennbo::PosteriorFlags;
         let _ = (
             PyEpistemicNearestNeighbors::new,
             PyEpistemicNearestNeighbors::open,
@@ -447,7 +418,7 @@ mod kiss_coverage_tests {
             PyEpistemicNearestNeighbors::row_y,
             PyEpistemicNearestNeighbors::x_scale_row,
             PyEpistemicNearestNeighbors::y_scale_row,
-            PyEpistemicNearestNeighbors::y_bounds,
+            PyEpistemicNearestNeighbors::families,
             PyENNParams::new,
             PyENNParams::k_num_neighbors,
             PyENNParams::epistemic_variance_scale,

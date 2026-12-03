@@ -17,6 +17,7 @@ pub mod backend;
 pub mod benchmarks;
 #[allow(missing_docs)]
 pub mod calibration;
+pub mod calibration_counts;
 pub mod calibration_shapes;
 #[allow(missing_docs)]
 pub mod candidates;
@@ -27,6 +28,7 @@ pub mod config;
 pub mod config_builder;
 #[allow(missing_docs)]
 pub mod disk_bpann;
+pub mod distribution;
 #[allow(missing_docs)]
 pub mod draw;
 #[allow(missing_docs)]
@@ -55,6 +57,7 @@ pub mod layout;
 
 #[allow(missing_docs)]
 pub mod link_search;
+pub mod likelihood;
 #[allow(missing_docs)]
 pub mod metric_auto;
 #[allow(missing_docs)]
@@ -75,8 +78,6 @@ pub mod ndtri;
 pub mod neighbor_count;
 #[allow(missing_docs)]
 pub mod normal_cdf;
-#[allow(missing_docs)]
-pub mod normal_sample;
 #[allow(missing_docs)]
 pub mod numpy_pcg;
 #[allow(missing_docs)]
@@ -119,8 +120,6 @@ pub mod trust_region;
 pub mod trust_region_config;
 #[allow(missing_docs)]
 pub mod util;
-#[allow(missing_docs)]
-pub mod y_bounds;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;
@@ -195,7 +194,10 @@ pub use optimizer_factory::create_optimizer_enn;
 pub use optimizer_factory::create_optimizer_enn_with_overrides;
 pub use optimizer_factory::create_optimizer_lhd;
 pub use optimizer_factory::create_optimizer_zero;
-pub use params::ENNNormal;
+pub use distribution::ENNDistribution;
+pub use distribution::ENNNormal;
+pub use likelihood::Likelihood;
+pub use likelihood::Uncertainty;
 pub use params::ENNParams;
 pub use params::ParamsError;
 pub use params::PosteriorFlags;
@@ -208,7 +210,6 @@ pub use strategy::Strategy;
 pub use surrogate::ENNSurrogate;
 pub use surrogate::ENNSurrogateConfig;
 pub use surrogate::Surrogate;
-pub use surrogate::SurrogatePrediction;
 pub use traits::PosteriorComputation;
 pub use trust_region::NoTrustRegion;
 pub use trust_region::TRLengthConfig;
@@ -220,9 +221,6 @@ pub use util::argmax_random_tie;
 pub use util::calculate_sobol_indices;
 pub use util::pareto_front_2d_maximize;
 pub use util::standardize_y;
-pub use y_bounds::is_identity_bounds;
-pub use y_bounds::unbounded_bounds;
-pub use y_bounds::validate_bounds;
 
 pub fn leaf_coefficient() -> f64 {
     ennbo_bpann::index::tree_search::leaf_coefficient()

@@ -1,0 +1,190 @@
+//! Parity with the pre-change build (plan-enum.md §12). The fixtures in `fixtures/` were written
+//! by the pre-change code; the data below is regenerated with the same seeds.
+use std::collections::HashMap;
+
+use ndarray::{Array1, Array2, ArrayD, Axis};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+
+use crate::likelihood::{Likelihood, Uncertainty};
+use crate::{ENNParams, EnnLayout, EpistemicNearestNeighbors, PosteriorFlags};
+
+fn fixture(name: &str) -> HashMap<String, Vec<f64>> {
+    let text = match name {
+        "gaussian" => include_str!("fixtures/gaussian.txt"),
+        "censored" => include_str!("fixtures/censored.txt"),
+        "bernoulli" => include_str!("fixtures/bernoulli.txt"),
+        "binomial10" => include_str!("fixtures/binomial10.txt"),
+        _ => include_str!("fixtures/poisson.txt"),
+    };
+    text.lines()
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            let key = parts.next().unwrap().to_string();
+            (key, parts.map(|v| v.parse().unwrap()).collect())
+        })
+        .collect()
+}
+
+fn assert_close(name: &str, got: impl IntoIterator<Item = f64>, want: &[f64], tol: f64) {
+    let got: Vec<f64> = got.into_iter().collect();
+    assert_eq!(got.len(), want.len(), "{name}: length");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!((g - w).abs() <= tol * w.abs().max(1.0), "{name}[{i}]: {g} vs {w}");
+    }
+}
+
+fn uniform(rng: &mut StdRng, rows: usize, cols: usize) -> Array2<f64> {
+    Array2::from_shape_fn((rows, cols), |_| rng.random::<f64>())
+}
+
+struct Built {
+    model: EpistemicNearestNeighbors,
+    q: Array2<f64>,
+    _dir: tempfile::TempDir,
+}
+
+fn gaussian_model(censored: bool) -> Built {
+    let mut rng = StdRng::seed_from_u64(11);
+    let x = uniform(&mut rng, 60, 3);
+    let y = Array2::from_shape_fn((60, 2), |(i, m)| {
+        let s: f64 = x.row(i).sum();
+        if m == 0 {
+            (3.0 * s).sin() + 0.1 * rng.random::<f64>()
+        } else {
+            (s - 1.5).abs() + 0.2 * rng.random::<f64>()
+        }
+    });
+    let q = uniform(&mut rng, 20, 3);
+    let families = censored.then(|| {
+        vec![Likelihood::censored(0.0, 1.0).unwrap(), Likelihood::censored(0.0, f64::INFINITY).unwrap()]
+    });
+    let y = if censored { y.mapv(|v| v.clamp(0.0, 1.0)) } else { y };
+    let dir = tempfile::tempdir().unwrap();
+    let layout = EnnLayout::new(dir.path(), false).unwrap();
+    let model = EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, families).unwrap();
+    Built { model, q, _dir: dir }
+}
+
+fn gaussian_params() -> ENNParams {
+    ENNParams::new(7, 0.7, 0.05).unwrap().with_tau(0.3).unwrap()
+}
+
+fn check_closed_form_numerics(name: &str, censored: bool) {
+    let fx = fixture(name);
+    let b = gaussian_model(censored);
+    let params = gaussian_params();
+    let post = b.model.posterior(&b.q.view(), &params, &PosteriorFlags::new()).unwrap();
+    assert_close("mu", post.latent_mean().iter().copied(), &fx["mu"], 1e-12);
+    assert_close("se", post.latent_se(Uncertainty::Total).iter().copied(), &fx["se"], 1e-12);
+    assert_close("se_epi", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["se_epi"], 1e-12);
+    assert_close("se_ale", post.latent_se(Uncertainty::Aleatoric).iter().copied(), &fx["se_ale"], 1e-12);
+    assert_close("se_quiet", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["se_quiet"], 1e-12);
+    let (draws, _) = b
+        .model
+        .posterior_function_draw(&b.q.view(), &params, &[1, 2, 3], &PosteriorFlags::new())
+        .unwrap();
+    assert_close("draws", draws.iter().copied(), &fx["draws"], 1e-12);
+    let paramss = vec![
+        params.clone(),
+        ENNParams::new(7, 0.1, 0.3).unwrap(),
+        ENNParams::new(7, 3.0, 0.01).unwrap().with_tau(1.0).unwrap(),
+    ];
+    let mut r = StdRng::seed_from_u64(5);
+    let ll = crate::fit::subsample_loglik_model(&b.model, &paramss, 40, &mut r, None).unwrap();
+    assert_close("subsample_loglik", ll, &fx["subsample_loglik"], 1e-10);
+}
+
+#[test]
+fn gaussian_posterior_draws_and_fit_scores_match_the_pre_change_build() {
+    check_closed_form_numerics("gaussian", false);
+}
+
+#[test]
+fn censored_posterior_draws_and_fit_scores_match_the_pre_change_build() {
+    check_closed_form_numerics("censored", true);
+}
+
+#[test]
+fn gaussian_ucb_and_pareto_selections_match_the_pre_change_build() {
+    let fx = fixture("gaussian");
+    let b = gaussian_model(false);
+    let post = b.model.posterior(&b.q.view(), &gaussian_params(), &PosteriorFlags::new()).unwrap();
+    let col0 = |a: ArrayD<f64>| -> Array1<f64> { a.index_axis(Axis(1), 0).to_owned().into_dimensionality().unwrap() };
+    let (_, upper) = post.bounds_at_z(1.7, Uncertainty::Epistemic);
+    let (_, latent) = post.latent_bounds_at_z(1.7, Uncertainty::Epistemic);
+    let mu = col0(post.latent_mean().clone());
+    let se = col0(post.latent_se(Uncertainty::Epistemic));
+    let upper = col0(upper);
+    assert_close("ucb score", upper.iter().copied(), &(&mu + &(&se * 1.7)).to_vec(), 1e-15);
+    let ucb = crate::UCBAcquisition::new(1.7)
+        .select(&upper.view(), Some(&col0(latent).view()), 6, &mut StdRng::seed_from_u64(9))
+        .unwrap();
+    assert_close("ucb", ucb.iter().map(|&i| i as f64), &fx["ucb"], 0.0);
+    let center: Array2<f64> = post.mean().into_dimensionality().unwrap();
+    let width = post.confidence_width(0.95, Uncertainty::Epistemic).unwrap();
+    let (lo, hi) = post.confidence_bounds(0.95, Uncertainty::Epistemic).unwrap();
+    assert!((&hi - &lo - &width).iter().all(|d| d.abs() < 1e-12));
+    let width: Array2<f64> = width.into_dimensionality().unwrap();
+    let pareto = crate::ParetoAcquisition::new()
+        .select(&center.view(), &width.view(), 7, &mut StdRng::seed_from_u64(9))
+        .unwrap();
+    assert_close("pareto", pareto.iter().map(|&i| i as f64), &fx["pareto"], 0.0);
+}
+
+fn count_case(name: &str, family: Likelihood, seed: u64) {
+    let fx = fixture(name);
+    let mut rng = StdRng::seed_from_u64(seed);
+    let n = 80;
+    let x = uniform(&mut rng, n, 1);
+    let draw = |p: f64, rng: &mut StdRng| -> f64 {
+        match family {
+            Likelihood::Binomial { num_trials } => {
+                (0..num_trials).filter(|_| rng.random::<f64>() < p).count() as f64
+            }
+            _ => {
+                let lam = 6.0 * p;
+                let (mut k, mut prod, lim) = (0.0, rng.random::<f64>(), (-lam).exp());
+                while prod > lim {
+                    k += 1.0;
+                    prod *= rng.random::<f64>();
+                }
+                k
+            }
+        }
+    };
+    let y = Array2::from_shape_fn((n, 1), |(i, _)| draw(0.1 + 0.8 * x[[i, 0]], &mut rng));
+    let q = uniform(&mut rng, 25, 1);
+    let yq: Array1<f64> = (0..25).map(|i| draw(0.1 + 0.8 * q[[i, 0]], &mut rng)).collect();
+    assert_close("yq", yq.iter().copied(), &fx["yq"], 0.0);
+    let dir = tempfile::tempdir().unwrap();
+    let layout = EnnLayout::new(dir.path(), false).unwrap();
+    let model = EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, Some(vec![family])).unwrap();
+    assert_close("f0", [model.count_prior_mean(0)], &fx["f0"], 1e-12);
+    let params = ENNParams::new(6, 3.0, 1.0).unwrap().with_tau(0.3).unwrap();
+    let post = model.posterior(&q.view(), &params, &PosteriorFlags::new()).unwrap();
+    assert_close("f", post.latent_mean().iter().copied(), &fx["f"], 1e-12);
+    assert_close("s", post.latent_se(Uncertainty::Epistemic).iter().copied(), &fx["s"], 1e-12);
+    assert!(post.latent_se(Uncertainty::Aleatoric).iter().all(|&v| v == 0.0));
+    assert_close("mean", post.mean().iter().copied(), &fx["mean"], 1e-12);
+    let (lo, hi) = post.confidence_bounds(0.9, Uncertainty::Epistemic).unwrap();
+    assert_close("lo90", lo.iter().copied(), &fx["lo90"], 1e-12);
+    assert_close("hi90", hi.iter().copied(), &fx["hi90"], 1e-12);
+    let y2 = yq.insert_axis(Axis(1)).into_dyn();
+    assert_close("log_pmf", post.log_prob(&y2.view()).unwrap().iter().copied(), &fx["log_pmf"], 1e-12);
+}
+
+#[test]
+fn bernoulli_count_family_matches_pre_change_local_laplace() {
+    count_case("bernoulli", Likelihood::bernoulli(), 21);
+}
+
+#[test]
+fn binomial_count_family_matches_pre_change_local_laplace() {
+    count_case("binomial10", Likelihood::Binomial { num_trials: 10 }, 22);
+}
+
+#[test]
+fn poisson_count_family_matches_pre_change_local_laplace() {
+    count_case("poisson", Likelihood::Poisson, 23);
+}

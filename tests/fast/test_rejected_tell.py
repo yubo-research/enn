@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from enn import (
+    Censored,
     ENNFitConfig,
     ENNSurrogateConfig,
     create_optimizer,
@@ -18,9 +19,9 @@ def _objective(x):
     return -np.linalg.norm(x - 0.3, axis=1, keepdims=True)
 
 
-def _optimizer(path, num_init, y_bounds=None):
+def _optimizer(path, num_init, families=None):
     enn = ENNSurrogateConfig(
-        k=3, fit=ENNFitConfig(num_fit_samples=5), y_bounds=y_bounds
+        k=3, fit=ENNFitConfig(num_fit_samples=5), families=families
     )
     config = turbo_enn_config(enn=enn, num_init=num_init)
     return create_optimizer(bounds=BOUNDS, config=config, seed=1, work_dir=path)
@@ -131,14 +132,14 @@ def test_rejected_noisy_tell_does_not_change_the_search(tmp_path, reject):
 
 @pytest.mark.parametrize("num_steps", [0, 6])
 def test_y_outside_y_bounds_does_not_change_the_search(tmp_path, num_steps):
-    y_bounds = np.array([[-10.0, 10.0]])
-    faulted = _optimizer(tmp_path / "faulted", num_init=4, y_bounds=y_bounds)
-    clean = _optimizer(tmp_path / "clean", num_init=4, y_bounds=y_bounds)
+    families = Censored(-10.0, 10.0)
+    faulted = _optimizer(tmp_path / "faulted", num_init=4, families=families)
+    clean = _optimizer(tmp_path / "clean", num_init=4, families=families)
     _advance(faulted, num_steps)
     _advance(clean, num_steps)
     x = faulted.ask(2)
     assert np.array_equal(x, clean.ask(2))
-    with pytest.raises(ValueError, match="outside y_bounds"):
+    with pytest.raises(ValueError, match="outside the support"):
         faulted.tell(x, _objective(x) + 100.0)
     for optimizer in (faulted, clean):
         optimizer.tell(x, _objective(x))

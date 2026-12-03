@@ -86,7 +86,7 @@ impl Optimizer {
                         }
                     }
 
-                    y_rows = surrogate.predict(&x_cand.view())?.mu;
+                    y_rows = crate::distribution::as_matrix(surrogate.predict(&x_cand.view())?.mean())?;
                 }
             }
             let scores = self

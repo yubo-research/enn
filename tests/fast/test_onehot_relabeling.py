@@ -70,7 +70,7 @@ def test_auto_affine_onehot_predictions_survive_relabeling(tmp_path):
         assert model.metric.uses_learned_metric
         neighbors.append(model.neighbors(q, 10))
         posterior = model.posterior(
-            q, params=params, flags=PosteriorFlags(observation_noise=True)
+            q, params=params, flags=PosteriorFlags()
         )
         results.append((posterior.mu, posterior.se**2))
         permutation = np.random.default_rng(505).permutation(128)

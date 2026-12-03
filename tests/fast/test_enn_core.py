@@ -23,16 +23,17 @@ def _params(
 
 
 def test_ennnormal_sample_shape_and_clip():
-    from enn.enn.enn_normal import ENNNormal
+    import conftest
 
-    np.random.default_rng(0)
-    mu = np.array([[0.0, 1.0]], dtype=float)
-    se = np.array([[1.0, 2.0]], dtype=float)
-    normal = ENNNormal(mu=mu, se=se, se_epi=se.copy(), se_ale=np.zeros_like(se))
+    model, _x, _y, _yvar, rng = conftest.make_enn_model()
+    params = ENNParams(
+        k_num_neighbors=3, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
+    )
+    normal = model.posterior(rng.standard_normal((2, 3)), params=params)
     samples = normal.sample(5, seed=0, clip=1.0)
-    assert samples.shape == (1, 2, 5)
-    assert np.all(samples >= mu.min() - 2.0)
-    assert np.all(samples <= mu.max() + 2.0)
+    assert samples.shape == (2, 1, 5)
+    half = normal.se[..., None]
+    assert np.all(np.abs(samples - normal.mu[..., None]) <= half + 1e-12)
 
 
 def test_epistemic_nearest_neighbors_posterior_and_var_scale():
@@ -201,7 +202,7 @@ def test_batch_posterior_exclude_nearest_mixed_self_novel_k_equals_n():
     post = model.batch_posterior(
         x_query,
         paramss=[params],
-        flags=PosteriorFlags(exclude_nearest=True, observation_noise=True),
+        flags=PosteriorFlags(exclude_nearest=True),
     )
     assert post.mu.shape == (1, 10, 1)
     assert np.all(np.isfinite(post.mu))

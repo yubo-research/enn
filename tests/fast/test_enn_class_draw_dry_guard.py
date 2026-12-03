@@ -34,7 +34,7 @@ def test_posterior_function_draw_repeatable():
     model = _tiny_model()
     x = np.array([[0.25, 0.25], [0.5, 0.1]], dtype=float)
     params = ENNParams(2, 1.0, 0.1)
-    flags = PosteriorFlags(exclude_nearest=True, observation_noise=False)
+    flags = PosteriorFlags(exclude_nearest=True)
     seeds = [1001, 1002]
     a1, ix1 = model.posterior_function_draw(
         x, params=params, function_seeds=seeds, flags=flags
@@ -64,7 +64,7 @@ def test_conditional_function_draw_empty_whatif_matches_posterior_golden():
     model = _tiny_model()
     x = np.array([[0.11, 0.22]], dtype=float)
     params = ENNParams(2, 1.0, 0.05)
-    flags = PosteriorFlags(exclude_nearest=False, observation_noise=True)
+    flags = PosteriorFlags(exclude_nearest=False)
     seeds = np.array([3, 4], dtype=np.int64)
     d_post, i_post = model.posterior_function_draw(
         x, params=params, function_seeds=seeds, flags=flags

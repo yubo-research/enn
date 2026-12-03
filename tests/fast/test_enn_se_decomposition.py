@@ -26,23 +26,23 @@ def _params(k: int = 2, *, aleatoric: float = 0.1) -> ENNParams:
     )
 
 
-def test_se_decomposition_no_observation_noise():
+def test_se_decomposition_without_aleatoric_scale_is_purely_epistemic():
     train_x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=float)
     train_y = np.array([[0.0], [1.0], [1.0], [2.0]], dtype=float)
     query = np.array([[0.5, 0.5]], dtype=float)
-    flags = PosteriorFlags(observation_noise=False)
+    flags = PosteriorFlags()
     model = EpistemicNearestNeighbors(train_x, train_y, work_dir=fresh_work_dir())
-    post = model.posterior(query, params=_params(), flags=flags)
+    post = model.posterior(query, params=_params(aleatoric=0.0), flags=flags)
 
     np.testing.assert_allclose(post.se_epi, post.se, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(post.se_ale, 0.0, rtol=0, atol=1e-15)
 
 
-def test_se_decomposition_observation_noise_hypot():
+def test_se_decomposition_total_is_the_hypot_of_its_parts():
     train_x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=float)
     train_y = np.array([[0.0], [1.0], [1.0], [2.0]], dtype=float)
     query = np.array([[0.5, 0.5]], dtype=float)
-    flags = PosteriorFlags(observation_noise=True)
+    flags = PosteriorFlags()
     model = EpistemicNearestNeighbors(train_x, train_y, work_dir=fresh_work_dir())
     post = model.posterior(query, params=_params(aleatoric=0.1), flags=flags)
 
@@ -51,12 +51,12 @@ def test_se_decomposition_observation_noise_hypot():
     assert np.all(post.se_ale > 0)
 
 
-def test_se_decomposition_yvar_without_observation_noise():
+def test_se_decomposition_yvar_enters_the_aleatoric_part():
     train_x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=float)
     train_y = np.array([[0.0], [1.0], [1.0], [2.0]], dtype=float)
     train_yvar = np.full((4, 1), 0.05, dtype=float)
     query = np.array([[0.5, 0.5]], dtype=float)
-    flags = PosteriorFlags(observation_noise=False)
+    flags = PosteriorFlags()
     params = _params()
 
     model_yvar = EpistemicNearestNeighbors(
@@ -67,16 +67,18 @@ def test_se_decomposition_yvar_without_observation_noise():
     post_yvar = model_yvar.posterior(query, params=params, flags=flags)
     post_plain = model_plain.posterior(query, params=params, flags=flags)
 
-    np.testing.assert_allclose(post_yvar.se_ale, 0.0, rtol=0, atol=1e-15)
-    np.testing.assert_allclose(post_yvar.se_epi, post_yvar.se, rtol=1e-12, atol=1e-12)
-    assert not np.allclose(post_yvar.se, post_plain.se)
+    assert np.all(post_yvar.se_ale > post_plain.se_ale)
+    np.testing.assert_allclose(
+        np.hypot(post_yvar.se_epi, post_yvar.se_ale), post_yvar.se, rtol=1e-12
+    )
+    assert not np.allclose(post_yvar.se_epi, post_plain.se_epi)
 
 
 def test_batch_posterior_se_components_match_posterior():
     train_x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=float)
     train_y = np.array([[0.0], [1.0], [1.0], [2.0]], dtype=float)
     query = np.array([[0.5, 0.5], [0.2, 0.8]], dtype=float)
-    flags = PosteriorFlags(observation_noise=True)
+    flags = PosteriorFlags()
     params = _params(aleatoric=0.1)
     model = EpistemicNearestNeighbors(train_x, train_y, work_dir=fresh_work_dir())
 
@@ -93,7 +95,7 @@ def test_conditional_posterior_se_components_match_posterior_empty_whatif():
     train_x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=float)
     train_y = np.array([[0.0], [1.0], [1.0], [2.0]], dtype=float)
     query = np.array([[0.5, 0.5]], dtype=float)
-    flags = PosteriorFlags(observation_noise=True)
+    flags = PosteriorFlags()
     params = _params(aleatoric=0.1)
     model = EpistemicNearestNeighbors(train_x, train_y, work_dir=fresh_work_dir())
 
@@ -124,19 +126,12 @@ def test_empty_model_se_decomposition():
 
 
 @pytest.mark.skipif(not RUST_AVAILABLE, reason="Rust not available")
-def test_rust_posterior_tuple_contract():
+def test_rust_posterior_returns_a_distribution():
     train_x = np.array([[0.0, 0.0], [1.0, 0.0]], dtype=float)
     train_y = np.array([[0.0], [1.0]], dtype=float)
     query = np.array([[0.5, 0.5]], dtype=float)
     rs_model = RustENN(train_x, train_y, fresh_work_dir(), weighting=False)
-    out = rs_model.posterior(
-        query,
-        params=RustENNParams(2, 1.0, 0.1),
-        exclude_nearest=False,
-        observation_noise=False,
-    )
-    assert len(out) == 6
-    rs_mu, rs_se, rs_se_epi, rs_se_ale, rs_idx, rs_y_bounds = out
-    assert rs_mu.shape == rs_se.shape == rs_se_epi.shape == rs_se_ale.shape
-    assert rs_idx is not None
-    assert rs_y_bounds is None
+    out = rs_model.posterior(query, params=RustENNParams(2, 1.0, 0.1), exclude_nearest=False)
+    assert out.latent_mean().shape == out.latent_se("total").shape == (1, 1)
+    assert out.idx is not None
+    assert out.families == [("gaussian", None, None, None)]

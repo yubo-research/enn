@@ -135,8 +135,13 @@ class YBoundsMetrics:
     frac_oob_samples: float
 
 
-def y_bounds_array(lo: float, hi: float) -> np.ndarray:
-    return np.array([[lo, hi]], dtype=float)
+def censored_family(lo: float, hi: float):
+    """``Censored(lo, hi)``, or ``Gaussian()`` when both sides are open."""
+    from enn.enn.likelihood import Censored, Gaussian
+
+    if np.isinf(lo) and np.isinf(hi):
+        return Gaussian()
+    return Censored(float(lo), float(hi))
 
 
 def bounds_label(lo: float, hi: float) -> str:
@@ -149,7 +154,7 @@ def bounds_label(lo: float, hi: float) -> str:
             return str(int(v))
         return f"{v:g}"
 
-    return f"y_bounds_[{_tok(lo)},{_tok(hi)}]"
+    return f"censored_[{_tok(lo)},{_tok(hi)}]"
 
 
 def make_bounded_1d_xy(
@@ -182,14 +187,10 @@ def gaussian_nll(y: np.ndarray, mu: np.ndarray, se: np.ndarray) -> float:
     return float(0.5 * np.mean(np.log(2.0 * np.pi * var) + (y_arr - mu_arr) ** 2 / var))
 
 
-def predictive_nll(
-    y: np.ndarray, mu: np.ndarray, se: np.ndarray, y_bounds: np.ndarray | None
-) -> float:
-    """Mean negative log-likelihood under the model's own predictive distribution."""
-    from enn._rust import censored_normal_loglik
-
-    col = lambda a: np.asarray(a, dtype=float).reshape(-1, 1)
-    return -float(censored_normal_loglik(col(y), col(mu), col(se), y_bounds))
+def predictive_nll(post, y: np.ndarray) -> float:
+    """Mean negative log-likelihood under the model's own (total) predictive distribution."""
+    y_arr = np.asarray(y, dtype=float).reshape(post.latent_mean().shape)
+    return -float(np.mean(post.log_prob(y_arr)))
 
 
 def frac_outside_interval(values: np.ndarray, lo: float, hi: float) -> float:
@@ -215,18 +216,17 @@ def evaluate_natural_y(
 ) -> YBoundsMetrics:
     post = model.posterior(x_test, params=params)
     lo, hi = interval if interval is not None else (-np.inf, np.inf)
-    mu = np.asarray(post.mu, dtype=float).ravel()
-    se = np.asarray(post.se, dtype=float).ravel()
+    mean = post.mean().ravel()
     y = np.asarray(y_test, dtype=float).ravel()
-    err = np.clip(mu, lo, hi) - y
+    err = np.clip(mean, lo, hi) - y
     draws = post.sample(num_draws, seed=0)
-    lower, upper = post.confidence_interval(0.90)
+    lower, upper = post.confidence_bounds(0.90, "total")
     covered = (lower.ravel() <= y) & (y <= upper.ravel())
     return YBoundsMetrics(
         name=name,
         rmse=float(np.sqrt(np.mean(err**2))),
         mae=float(np.mean(np.abs(err))),
-        nll=predictive_nll(y, mu, se, post.y_bounds),
+        nll=predictive_nll(post, y),
         coverage90=float(np.mean(covered)),
         frac_test_at_bound=frac_at_bound(y, lo, hi),
         frac_samples_at_bound=frac_at_bound(draws, lo, hi),
@@ -241,7 +241,7 @@ def fit_and_eval_y_bounds(
     y_test: np.ndarray,
     *,
     name: str,
-    y_bounds: np.ndarray | None,
+    families,
     k: int,
     num_fit_candidates: int,
     num_fit_samples: int,
@@ -251,7 +251,7 @@ def fit_and_eval_y_bounds(
 ) -> YBoundsMetrics:
     with tempfile.TemporaryDirectory(prefix="qa_y_bounds_") as work_dir:
         model = EpistemicNearestNeighbors(
-            x_train[:0], y_train[:0], y_bounds=y_bounds, work_dir=work_dir
+            x_train[:0], y_train[:0], families=families, work_dir=work_dir
         )
         model.add(x_train, y_train)
         fitter = ENNStatefulFitter(k=k, seed=int(rng.integers(2**63 - 1)))
@@ -302,7 +302,7 @@ def compare_unbounded_vs_bounded(
         x_test,
         y_test,
         name="unbounded",
-        y_bounds=None,
+        families=None,
         k=k,
         num_fit_candidates=num_fit_candidates,
         num_fit_samples=num_fit_samples,
@@ -316,7 +316,7 @@ def compare_unbounded_vs_bounded(
         x_test,
         y_test,
         name=bounds_label(lo, hi),
-        y_bounds=y_bounds_array(lo, hi),
+        families=censored_family(lo, hi),
         k=k,
         num_fit_candidates=num_fit_candidates,
         num_fit_samples=num_fit_samples,
@@ -744,7 +744,7 @@ def evaluate_y_var_fit(
             num_fit_candidates=num_fit_candidates,
             num_fit_samples=num_fit_samples,
         )
-        flags = PosteriorFlags(observation_noise=True)
+        flags = PosteriorFlags()
         post = model.posterior(x_test, params=params, flags=flags)
         mu = np.asarray(post.mu, dtype=float).ravel()
         se = np.asarray(post.se, dtype=float).ravel()

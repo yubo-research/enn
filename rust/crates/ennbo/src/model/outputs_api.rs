@@ -2,6 +2,8 @@ use ndarray::Array1;
 
 use super::EpistemicNearestNeighbors;
 use crate::error::ENNError;
+use crate::likelihood::Likelihood;
+
 
 impl EpistemicNearestNeighbors {
     pub(crate) fn moments(&self) -> (Array1<f64>, Array1<f64>) {
@@ -19,14 +21,18 @@ impl EpistemicNearestNeighbors {
         self.y_sum = y_sum;
         self.y_sumsq = y_sumsq;
         crate::model::accumulate_columns(&mut self.y_sum, &mut self.y_sumsq, y.view());
-        self.y_scale = crate::model::scale_from_moments(
-            self.len(),
-            self.num_metrics,
-            &self.y_sum,
-            &self.y_sumsq,
-            0.0,
-        );
+        self.refresh_y_scale();
         Ok(())
+    }
+
+    pub(crate) fn refresh_y_scale(&mut self) {
+        let scale =
+            crate::model::scale_from_moments(self.num_obs, self.num_metrics, &self.y_sum, &self.y_sumsq, 0.0);
+        self.y_scale = crate::model::family_scale(&self.families, scale);
+    }
+
+    pub fn families(&self) -> &[Likelihood] {
+        &self.families
     }
 
     pub fn layout(&self) -> &crate::layout::EnnLayout {
