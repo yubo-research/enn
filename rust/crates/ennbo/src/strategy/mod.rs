@@ -1,5 +1,5 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rand::RngCore;
+use rand::Rng;
 
 use crate::candidates::{
     generate_candidates, generate_lhd, generate_sobol_masked, generate_uniform,
@@ -39,7 +39,7 @@ impl Strategy {
         optimizer: &mut Optimizer,
         num_arms: usize,
         telemetry: &mut Telemetry,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Array2<f64>, ENNError> {
         if optimizer.reinit_left().is_some() {
             return ask_local_reinit(optimizer, num_arms, rng);
@@ -63,7 +63,7 @@ impl Strategy {
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
         telemetry: &mut Telemetry,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         if optimizer.reinit_left().is_some() {
             return tell_local_reinit(optimizer, x, y, yvar, rng);
@@ -119,7 +119,7 @@ fn ask_init(
     state: &InitStrategyState,
     optimizer: &mut Optimizer,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let num_dim = optimizer.num_dim();
     let lower = Array1::zeros(num_dim);
@@ -142,7 +142,7 @@ fn ask_init(
 fn ask_local_reinit(
     optimizer: &mut Optimizer,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let left = optimizer.reinit_left().unwrap_or(num_arms);
     let n = num_arms.min(left).max(1);
@@ -155,7 +155,7 @@ fn tell_local_reinit(
     x: &ArrayView2<f64>,
     y: &ArrayView2<f64>,
     yvar: Option<&ArrayView2<f64>>,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<(), ENNError> {
     tell_common(optimizer, x, y, yvar, None, rng)?;
     optimizer.consume_reinit(x.nrows());
@@ -166,7 +166,7 @@ fn ask_init_hybrid(
     state: &InitStrategyState,
     optimizer: &mut Optimizer,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     ask_init(state, optimizer, num_arms, rng)
 }
@@ -193,7 +193,7 @@ fn tell_common(
     y: &ArrayView2<f64>,
     yvar: Option<&ArrayView2<f64>>,
     telemetry: Option<&mut Telemetry>,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<(), ENNError> {
     let delta = optimizer.add_observations(x, y)?;
 
@@ -242,7 +242,7 @@ fn tell_init(
     x: &ArrayView2<f64>,
     y: &ArrayView2<f64>,
     yvar: Option<&ArrayView2<f64>>,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<(), ENNError> {
     tell_common(optimizer, x, y, yvar, None, rng)?;
     state.completed += x.nrows();
@@ -255,7 +255,7 @@ fn draw_turbo_candidates(
     lower_1d: &Array1<f64>,
     upper_1d: &Array1<f64>,
     num_candidates: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let raasp_fast = optimizer.config().candidates.raasp_fast;
     let candidate_rv = optimizer.config().candidates.candidate_rv;
@@ -299,7 +299,7 @@ fn ask_turbo(
     optimizer: &mut Optimizer,
     num_arms: usize,
     telemetry: &mut Telemetry,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     optimizer.trust_region_mut().resample_on_propose(rng);
     optimizer.trust_region_mut().set_num_arms(num_arms);
@@ -364,7 +364,7 @@ fn tell_turbo(
     y: &ArrayView2<f64>,
     yvar: Option<&ArrayView2<f64>>,
     telemetry: &mut Telemetry,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<(), ENNError> {
     tell_common(optimizer, x, y, yvar, Some(telemetry), rng)?;
 

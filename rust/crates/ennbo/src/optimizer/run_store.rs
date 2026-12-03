@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
 use ndarray::{concatenate, Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
-use rand_chacha::ChaCha12Rng;
+use rand::rngs::ChaCha12Rng;
 use serde::{Deserialize, Serialize};
 
 use super::durable_sync::sync_dir;

@@ -46,7 +46,7 @@ pub(crate) fn make_params(
     .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-#[pyclass(name = "ENNParams")]
+#[pyclass(name = "ENNParams", from_py_object)]
 #[derive(Clone)]
 pub struct PyENNParams {
     pub(crate) inner: ennbo::ENNParams,
@@ -97,9 +97,9 @@ impl PyENNParams {
     pub(crate) fn calibrator<'py>(&self, py: Python<'py>) -> Option<PyCalibratorCoefficients<'py>> {
         self.inner.calibrator.as_ref().map(|cal| {
             (
-                cal.a.to_pyarray_bound(py),
-                cal.b.to_pyarray_bound(py),
-                cal.c.to_pyarray_bound(py),
+                cal.a.to_pyarray(py),
+                cal.b.to_pyarray(py),
+                cal.c.to_pyarray(py),
             )
         })
     }

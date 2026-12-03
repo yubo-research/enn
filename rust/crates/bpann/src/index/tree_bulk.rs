@@ -228,13 +228,13 @@ pub fn bulk_build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
 
     #[test]
     fn parallel_split_matches_median_split() {
         let (n, dim) = (PARALLEL_SPLIT_MIN_ROWS + 1001, 4usize);
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(5);
-        let vs: Vec<f32> = (0..n * dim).map(|_| rng.gen::<f32>()).collect();
+        let mut rng = rand::rngs::ChaCha8Rng::seed_from_u64(5);
+        let vs: Vec<f32> = (0..n * dim).map(|_| rng.random::<f32>()).collect();
         let mut order: Vec<usize> = (0..n).collect();
         let points: Vec<&[f32]> = vs.chunks_exact(dim).collect();
         let (left, right) = median_split(&points);
@@ -248,8 +248,8 @@ mod tests {
     #[test]
     fn bulk_tree_then_inserts_keep_page_limits_rows_counts_and_radii() {
         let (n, dim) = (10_000usize, 3usize);
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(3);
-        let vs: Vec<f32> = (0..n * dim).map(|_| rng.gen::<f32>()).collect();
+        let mut rng = rand::rngs::ChaCha8Rng::seed_from_u64(3);
+        let vs: Vec<f32> = (0..n * dim).map(|_| rng.random::<f32>()).collect();
         let rows: Vec<u32> = (0..n as u32).collect();
         let dir = tempfile::TempDir::new().unwrap();
         let mut tree = bulk_build(

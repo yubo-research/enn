@@ -172,7 +172,7 @@ impl PyOptimizer {
             .inner
             .ask(num_arms)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(result.into_dyn().into_pyarray_bound(py))
+        Ok(result.into_dyn().into_pyarray(py))
     }
 
     #[pyo3(signature = (train_x, train_y, train_yvar=None))]
@@ -204,7 +204,7 @@ impl PyOptimizer {
             .inner
             .posterior_mu(&matrix_view("x", &x)?)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(mu.into_dyn().into_pyarray_bound(py))
+        Ok(mu.into_dyn().into_pyarray(py))
     }
 
     fn has_surrogate(&self) -> bool {
@@ -237,37 +237,37 @@ impl PyOptimizer {
     fn x_obs<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .x_obs()
-            .map(|x| x.into_dyn().into_pyarray_bound(py))
+            .map(|x| x.into_dyn().into_pyarray(py))
     }
 
     fn y_obs<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .y_obs()
-            .map(|y| y.into_dyn().into_pyarray_bound(py))
+            .map(|y| y.into_dyn().into_pyarray(py))
     }
 
     fn incumbent_x<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .incumbent_x()
-            .map(|x| x.into_dyn().into_pyarray_bound(py))
+            .map(|x| x.into_dyn().into_pyarray(py))
     }
 
     fn lengthscales<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .lengthscales()
-            .map(|ls| ls.into_dyn().into_pyarray_bound(py))
+            .map(|ls| ls.into_dyn().into_pyarray(py))
     }
 
     fn best_x<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .best_x()
-            .map(|x| x.into_dyn().into_pyarray_bound(py))
+            .map(|x| x.into_dyn().into_pyarray(py))
     }
 
     fn best_y<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .best_y()
-            .map(|y| y.clone().into_dyn().into_pyarray_bound(py))
+            .map(|y| y.clone().into_dyn().into_pyarray(py))
     }
 
     fn bounds<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDyn<f64>> {
@@ -276,7 +276,7 @@ impl PyOptimizer {
             .view()
             .to_owned()
             .into_dyn()
-            .into_pyarray_bound(py)
+            .into_pyarray(py)
     }
 }
 

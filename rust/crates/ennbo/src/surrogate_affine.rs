@@ -1,12 +1,12 @@
 use ndarray::{Array2, Array3};
-use rand::Rng;
+use rand::RngExt;
 
 use crate::calibration::AffineCalibrator;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 
-pub fn fit_calibrator<R: Rng>(
+pub fn fit_calibrator<R: RngExt>(
     model: &EpistemicNearestNeighbors,
     params: &ENNParams,
     num_fit_samples: usize,

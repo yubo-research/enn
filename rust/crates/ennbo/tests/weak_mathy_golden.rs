@@ -6,7 +6,7 @@ use ennbo::{
 };
 use ndarray::array;
 use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
+use rand::rngs::ChaCha8Rng;
 
 fn unit_square_model() -> EpistemicNearestNeighbors {
     let train_x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];

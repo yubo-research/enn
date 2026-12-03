@@ -1,5 +1,5 @@
 use ndarray::{Array1, Array2, Array3, ArrayView2};
-use rand::RngCore;
+use rand::Rng;
 
 use crate::error::ENNError;
 use crate::surrogate_state::SurrogateState;
@@ -16,7 +16,7 @@ pub trait Surrogate: Send + Sync {
         x: &ArrayView2<f64>,
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError>;
 
     fn fit_append(
@@ -24,7 +24,7 @@ pub trait Surrogate: Send + Sync {
         x_new: &ArrayView2<f64>,
         y_new: &ArrayView2<f64>,
         yvar_new: Option<&ArrayView2<f64>>,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError>;
 
     fn validate_append(
@@ -42,7 +42,7 @@ pub trait Surrogate: Send + Sync {
         &self,
         x: &ArrayView2<f64>,
         num_samples: usize,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Array3<f64>, ENNError>;
 
     fn lengthscales(&self) -> Option<Array1<f64>>;

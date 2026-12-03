@@ -1,8 +1,8 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rand::distributions::{Bernoulli, Uniform};
+use rand::distr::{Bernoulli, Uniform};
 use rand::rngs::StdRng;
+use rand::RngExt;
 use rand::Rng;
-use rand::RngCore;
 use rand::SeedableRng;
 use sobol::params::JoeKuoD6;
 use sobol::Sobol;
@@ -59,7 +59,7 @@ pub fn to_unit(x: &ArrayView2<f64>, bounds: &ArrayView2<f64>) -> Array2<f64> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn generate_candidates<R: Rng + ?Sized>(
+pub fn generate_candidates<R: RngExt + ?Sized>(
     compute_bounds_1d: impl Fn() -> (Array1<f64>, Array1<f64>),
     x_center: &ArrayView1<f64>,
     lengthscales: Option<&ArrayView1<f64>>,
@@ -102,7 +102,7 @@ pub fn generate_candidates<R: Rng + ?Sized>(
     }
 }
 
-pub fn generate_sobol_masked<R: Rng + ?Sized>(
+pub fn generate_sobol_masked<R: RngExt + ?Sized>(
     x_center: &ArrayView1<f64>,
     lower: &Array1<f64>,
     upper: &Array1<f64>,
@@ -132,7 +132,7 @@ pub fn generate_sobol_masked<R: Rng + ?Sized>(
         }
         let mut dims: Vec<usize> = (0..num_dim).collect();
         for t in 0..k {
-            let j = t + rng.gen_range(0..(num_dim - t));
+            let j = t + rng.random_range(0..(num_dim - t));
             dims.swap(t, j);
             let d = dims[t];
             candidates[[i, d]] = lower[d] + sample[d] * (upper[d] - lower[d]);
@@ -141,7 +141,7 @@ pub fn generate_sobol_masked<R: Rng + ?Sized>(
     Ok(candidates)
 }
 
-pub fn generate_uniform<R: Rng + ?Sized>(
+pub fn generate_uniform<R: RngExt + ?Sized>(
     lower: &Array1<f64>,
     upper: &Array1<f64>,
     num_candidates: usize,
@@ -152,7 +152,8 @@ pub fn generate_uniform<R: Rng + ?Sized>(
 
     for i in 0..num_candidates {
         for j in 0..num_dim {
-            let dist = Uniform::new(lower[j], upper[j]);
+            let dist = Uniform::new(lower[j], upper[j])
+                .map_err(|e| ENNError::InvalidParameter(format!("uniform bounds: {e}")))?;
             candidates[[i, j]] = rng.sample(dist);
         }
     }
@@ -174,7 +175,7 @@ fn raasp_dim_from_cdf(cdf: &Array1<f64>, r: f64, num_dim: usize) -> usize {
     lo
 }
 
-fn generate_raasp<R: Rng + ?Sized>(
+fn generate_raasp<R: RngExt + ?Sized>(
     x_center: &ArrayView1<f64>,
     lengthscales: Option<&ArrayView1<f64>>,
     lower: &Array1<f64>,
@@ -211,9 +212,10 @@ fn generate_raasp<R: Rng + ?Sized>(
             candidates[[i, j]] = x_center[j];
         }
         for _ in 0..num_pert {
-            let r: f64 = rng.gen();
+            let r: f64 = rng.random();
             let dim_to_perturb = raasp_dim_from_cdf(&cdf, r, num_dim);
-            let dist = Uniform::new(lower[dim_to_perturb], upper[dim_to_perturb]);
+            let dist = Uniform::new(lower[dim_to_perturb], upper[dim_to_perturb])
+                .map_err(|e| ENNError::InvalidParameter(format!("uniform bounds: {e}")))?;
             candidates[[i, dim_to_perturb]] = rng.sample(dist);
         }
     }
@@ -259,7 +261,7 @@ impl SobolEngine {
         })
     }
 
-    pub fn sample<R: Rng + ?Sized>(&mut self, _rng: &mut R) -> Result<Vec<f64>, ENNError> {
+    pub fn sample<R: RngExt + ?Sized>(&mut self, _rng: &mut R) -> Result<Vec<f64>, ENNError> {
         let mut sample = self
             .sequence
             .next()
@@ -309,7 +311,7 @@ impl SobolEngine {
         Ok(engine)
     }
 
-    pub fn scramble<R: RngCore + ?Sized>(&mut self, rng: &mut R) {
+    pub fn scramble<R: Rng + ?Sized>(&mut self, rng: &mut R) {
         self.shift = Some(
             (0..self.dimension)
                 .map(|_| {
@@ -323,7 +325,7 @@ impl SobolEngine {
     }
 }
 
-pub fn generate_lhd<R: Rng + ?Sized>(
+pub fn generate_lhd<R: RngExt + ?Sized>(
     num_samples: usize,
     num_dim: usize,
     bounds: &ArrayView2<f64>,
@@ -339,7 +341,7 @@ pub fn generate_lhd<R: Rng + ?Sized>(
         let mut perm: Vec<usize> = (0..num_samples).collect();
 
         for i in (1..num_samples).rev() {
-            let j_idx = rng.gen_range(0..=i);
+            let j_idx = rng.random_range(0..=i);
             perm.swap(i, j_idx);
         }
 
@@ -347,7 +349,7 @@ pub fn generate_lhd<R: Rng + ?Sized>(
             let bin = perm[i];
             let bin_start = bin as f64 / num_samples as f64;
             let bin_end = (bin + 1) as f64 / num_samples as f64;
-            let offset: f64 = rng.gen();
+            let offset: f64 = rng.random();
             let unit = bin_start + offset * (bin_end - bin_start);
             result[[i, j]] = lower + unit * range;
         }

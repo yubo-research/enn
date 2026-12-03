@@ -31,16 +31,13 @@ Source = "https://github.com/yubo-research/enn"
 
 [project.optional-dependencies]
 with-deps = [
-    "numpy>=1.26.4,<2.0.0",
+    "numpy>=1.26.4",
     "scipy>=1.15.3",
 ]
 dev = [
     "pytest>=8.0",
     "pytest-testmon>=2.0",
-    "pytest-xdist>=3.0",
     "ruff>=0.4",
-    "nbmake>=1.5",
-    "nds>=0.4.3",
     "pandas>=2.0",
     "matplotlib>=3.8",
 ]

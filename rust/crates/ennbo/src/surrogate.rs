@@ -1,5 +1,5 @@
 use ndarray::{Array1, Array2, Array3, ArrayView2};
-use rand::RngCore;
+use rand::Rng;
 use rand::SeedableRng;
 
 pub use crate::surrogate_config::ENNSurrogateConfig;
@@ -12,7 +12,7 @@ use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 use crate::surrogate_state::{AppendInput, AppendPlan, FitState, ScaleFit, SurrogateState};
 
-fn next_function_seeds(rng: &mut dyn RngCore, num_samples: usize) -> Vec<i64> {
+fn next_function_seeds(rng: &mut dyn Rng, num_samples: usize) -> Vec<i64> {
     let mut seed_bytes = [0u8; 8];
     rng.fill_bytes(&mut seed_bytes);
     let base_seed = u64::from_le_bytes(seed_bytes) as i64;
@@ -215,7 +215,7 @@ impl Surrogate for ENNSurrogate {
         x: &ArrayView2<f64>,
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         let mut seed_bytes = [0u8; 32];
         rng.fill_bytes(&mut seed_bytes);
@@ -234,7 +234,7 @@ impl Surrogate for ENNSurrogate {
         x_new: &ArrayView2<f64>,
         y_new: &ArrayView2<f64>,
         yvar_new: Option<&ArrayView2<f64>>,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         let mut seed_bytes = [0u8; 32];
         rng.fill_bytes(&mut seed_bytes);
@@ -321,7 +321,7 @@ impl Surrogate for ENNSurrogate {
         &self,
         x: &ArrayView2<f64>,
         num_samples: usize,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Array3<f64>, ENNError> {
         let model = self.fitted_model()?;
         let params = self.params_or_default()?;

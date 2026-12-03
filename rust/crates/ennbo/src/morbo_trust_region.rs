@@ -1,6 +1,6 @@
 use ndarray::{Array1, ArrayView1, ArrayView2};
+use rand::RngExt;
 use rand::Rng;
-use rand::RngCore;
 
 use crate::trust_region::{TRLengthConfig, TrustRegionError, TurboTrustRegion};
 
@@ -56,7 +56,7 @@ impl MorboTrustRegion {
     pub fn new(
         num_dim: usize,
         settings: MorboTRSettings,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, TrustRegionError> {
         if settings.num_metrics < 2 {
             return Err(TrustRegionError::InvalidParameter(format!(
@@ -106,7 +106,7 @@ impl MorboTrustRegion {
         self.rescalarize
     }
 
-    pub fn resample_weights(&mut self, rng: &mut dyn RngCore) {
+    pub fn resample_weights(&mut self, rng: &mut dyn Rng) {
         self.weights = sample_dirichlet_weights(rng, self.num_metrics);
     }
 
@@ -134,7 +134,7 @@ impl MorboTrustRegion {
         Ok(())
     }
 
-    pub fn restart(&mut self, rng: Option<&mut dyn RngCore>) {
+    pub fn restart(&mut self, rng: Option<&mut dyn Rng>) {
         self.y_min = None;
         self.y_max = None;
         self.incumbent_y_raw = None;
@@ -431,11 +431,11 @@ impl MorboTrustRegion {
     }
 }
 
-fn sample_dirichlet_weights(rng: &mut dyn RngCore, n: usize) -> Array1<f64> {
+fn sample_dirichlet_weights(rng: &mut dyn Rng, n: usize) -> Array1<f64> {
     let mut samples = Vec::with_capacity(n);
     let mut sum = 0.0;
     for _ in 0..n {
-        let u: f64 = rng.gen();
+        let u: f64 = rng.random();
         let g = (-u.ln()).max(1e-300);
         samples.push(g);
         sum += g;

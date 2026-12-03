@@ -216,13 +216,13 @@ mod tests {
     use super::*;
     use crate::index::tree::{TREE_FANOUT, TREE_LEAF_CAPACITY};
     use crate::index::BpannIndex;
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
+    use rand::rngs::ChaCha8Rng;
     use tempfile::TempDir;
 
     fn store_with_rows(dir: &TempDir, n: usize, d: usize, seed: u64) -> MmapColumnStore {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.gen::<f64>());
+        let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.random::<f64>());
         let mut store =
             MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
         store.mmap_append(&x.view()).unwrap();
@@ -353,7 +353,7 @@ mod tests {
         };
         let mut rng = ChaCha8Rng::seed_from_u64(11);
         for _ in 0..20 {
-            let q: Vec<f32> = (0..3).map(|_| rng.gen::<f32>()).collect();
+            let q: Vec<f32> = (0..3).map(|_| rng.random::<f32>()).collect();
             let got = search_tree(tree(&idx), &q, 7, usize::MAX, &s).unwrap();
             let mut all: Vec<(u32, f32)> = (0..4000u32)
                 .map(|r| {

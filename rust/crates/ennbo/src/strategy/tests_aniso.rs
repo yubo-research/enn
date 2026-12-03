@@ -9,7 +9,7 @@ use crate::surrogate::ENNSurrogateConfig;
 use crate::trust_region::{TRLengthConfig, TurboTrustRegion};
 use ndarray::{array, Array1, Array2};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 fn turbo_tr(num_dim: usize, length: f64) -> TurboTrustRegion {
     TurboTrustRegion::new(num_dim, TRLengthConfig::new(length, 0.01, 1.6))
@@ -106,7 +106,7 @@ fn raasp_rates_stay_uniform_under_unequal_auto_weights() {
     let mut opt = disk_auto_optimizer(dir.path(), num_dim, 3);
     let mut rng = StdRng::seed_from_u64(4);
     // Stay above AUTO's 100-row learning boundary without fitting extra rows.
-    let x = Array2::from_shape_fn((120, num_dim), |_| rng.gen::<f64>());
+    let x = Array2::from_shape_fn((120, num_dim), |_| rng.random::<f64>());
     let y = Array2::from_shape_fn((120, 1), |(i, _)| (6.0 * x[[i, 0]]).sin());
     opt.tell(&x.view(), &y.view(), None).unwrap();
 

@@ -6,9 +6,9 @@
 //! count) or overfit to a single length.
 
 use ennbo_bpann::distance::l2_sq_f32;
-use rand::Rng;
+use rand::RngExt;
 use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
+use rand::rngs::ChaCha8Rng;
 
 /// Independent, high-precision reference in f64. Deliberately a plain scalar
 /// reduction so it shares no structure with the lane-accumulator kernel.
@@ -24,7 +24,7 @@ fn ref_sq_l2_f64(a: &[f32], b: &[f32]) -> f64 {
 
 fn rand_vec(rng: &mut ChaCha8Rng, len: usize, scale: f32) -> Vec<f32> {
     (0..len)
-        .map(|_| (rng.gen::<f32>() - 0.5) * 2.0 * scale)
+        .map(|_| (rng.random::<f32>() - 0.5) * 2.0 * scale)
         .collect()
 }
 
@@ -61,8 +61,8 @@ fn l2_fuzz_random_lengths() {
     println!("l2_fuzz_random_lengths seed={seed}");
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     for _ in 0..2000 {
-        let len = rng.gen_range(0..300);
-        let scale = rng.gen_range(1e-3f32..1e3);
+        let len = rng.random_range(0..300);
+        let scale = rng.random_range(1e-3f32..1e3);
         let a = rand_vec(&mut rng, len, scale);
         let b = rand_vec(&mut rng, len, scale);
         let got = l2_sq_f32(&a, &b);
@@ -84,7 +84,7 @@ fn l2_metamorphic_properties() {
     println!("l2_metamorphic_properties seed={seed}");
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     for _ in 0..500 {
-        let len = rng.gen_range(1..200);
+        let len = rng.random_range(1..200);
         let a = rand_vec(&mut rng, len, 5.0);
         let b = rand_vec(&mut rng, len, 5.0);
         let base = l2_sq_f32(&a, &b);
@@ -97,7 +97,7 @@ fn l2_metamorphic_properties() {
             "asymmetric distance seed={seed} len={len}"
         );
 
-        let c = (rng.gen::<f32>() - 0.5) * 20.0;
+        let c = (rng.random::<f32>() - 0.5) * 20.0;
         let a_shift: Vec<f32> = a.iter().map(|&v| v + c).collect();
         let b_shift: Vec<f32> = b.iter().map(|&v| v + c).collect();
         let shifted = l2_sq_f32(&a_shift, &b_shift);
@@ -106,7 +106,7 @@ fn l2_metamorphic_properties() {
             "translation changed distance: base={base} shifted={shifted} c={c} seed={seed}"
         );
 
-        let k = rng.gen_range(0.25f32..4.0);
+        let k = rng.random_range(0.25f32..4.0);
         let a_scale: Vec<f32> = a.iter().map(|&v| v * k).collect();
         let b_scale: Vec<f32> = b.iter().map(|&v| v * k).collect();
         let scaled = l2_sq_f32(&a_scale, &b_scale);

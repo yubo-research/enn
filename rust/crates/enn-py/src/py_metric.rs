@@ -90,7 +90,7 @@ pub fn dependence_weights<'py>(
         floor,
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(PyArray1::from_vec_bound(py, w))
+    Ok(PyArray1::from_vec(py, w))
 }
 
 #[pyfunction]
@@ -108,7 +108,7 @@ pub fn auto_weights<'py>(
     let (w, gain) =
         ennbo::metric_auto::auto_weights(&xf, n, d, &yf, m, k, &tied.unwrap_or_default())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((PyArray1::from_vec_bound(py, w), gain))
+    Ok((PyArray1::from_vec(py, w), gain))
 }
 
 #[pyfunction]
@@ -124,7 +124,7 @@ pub fn sobol_index<'py>(
     let xf: Vec<f64> = x.iter().copied().collect();
     let yf: Vec<f64> = y.iter().copied().collect();
     let s = ennbo::metric_sobol::sobol_index(&xf, x.nrows(), x.ncols(), &yf, num_bins);
-    PyArray1::from_vec_bound(py, s)
+    PyArray1::from_vec(py, s)
 }
 
 #[pyfunction]
@@ -269,7 +269,7 @@ impl PyReservoir {
         let dim = self.inner.num_dim();
         Array2::from_shape_vec((len, dim), self.inner.x().to_vec())
             .expect("shape")
-            .into_pyarray_bound(py)
+            .into_pyarray(py)
     }
 
     fn y<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -277,6 +277,6 @@ impl PyReservoir {
         let outputs = self.inner.num_outputs();
         Array2::from_shape_vec((len, outputs), self.inner.y().to_vec())
             .expect("shape")
-            .into_pyarray_bound(py)
+            .into_pyarray(py)
     }
 }

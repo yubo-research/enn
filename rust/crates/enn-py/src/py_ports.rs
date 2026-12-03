@@ -37,9 +37,9 @@ pub fn fit_affine<'py>(
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
-        cal.a.into_pyarray_bound(py),
-        cal.b.into_pyarray_bound(py),
-        cal.c.into_pyarray_bound(py),
+        cal.a.into_pyarray(py),
+        cal.b.into_pyarray(py),
+        cal.c.into_pyarray(py),
     ))
 }
 
@@ -65,7 +65,7 @@ pub fn sample_normal<'py>(
     let flat: Vec<f64> = out.iter().copied().collect();
     let arr = Array2::from_shape_vec((rows, cols * num_samples), flat)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(arr.into_pyarray_bound(py))
+    Ok(arr.into_pyarray(py))
 }
 
 #[pyfunction]
@@ -89,8 +89,8 @@ pub fn confidence_interval<'py>(
     let (lo, hi) = ennbo::normal_sample::confidence_interval(&mu_d, &se_d, bounds.as_ref(), level)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
-        as_2d(&lo).into_pyarray_bound(py),
-        as_2d(&hi).into_pyarray_bound(py),
+        as_2d(&lo).into_pyarray(py),
+        as_2d(&hi).into_pyarray(py),
     ))
 }
 
@@ -103,7 +103,7 @@ pub fn ackley_core<'py>(
     c: f64,
 ) -> Bound<'py, PyArray1<f64>> {
     let y = ennbo::benchmarks::ackley_core(x.as_array().view(), a, b, c);
-    y.into_pyarray_bound(py)
+    y.into_pyarray(py)
 }
 
 fn owned_bounds(bounds: &Option<PyReadonlyArray2<f64>>) -> Option<Array2<f64>> {
@@ -123,7 +123,7 @@ pub fn affine_map_mu<'py>(
 ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
     let out = ennbo::calibration_shapes::map_mu_any_rank(&vec_of(a), &vec_of(b), &mu.as_array())
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(out.into_pyarray_bound(py))
+    Ok(out.into_pyarray(py))
 }
 
 #[pyfunction]
@@ -146,7 +146,7 @@ pub fn affine_map_draws<'py>(
         &mu.as_array(),
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(out.into_pyarray_bound(py))
+    Ok(out.into_pyarray(py))
 }
 
 #[pyfunction]
@@ -214,10 +214,10 @@ pub fn affine_apply<'py>(
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
-        mu_p.into_pyarray_bound(py),
-        se.into_pyarray_bound(py),
-        epi.into_pyarray_bound(py),
-        ale.into_pyarray_bound(py),
+        mu_p.into_pyarray(py),
+        se.into_pyarray(py),
+        epi.into_pyarray(py),
+        ale.into_pyarray(py),
     ))
 }
 
@@ -237,7 +237,7 @@ pub fn separable_unimodal<'py>(
     py: Python<'py>,
     x: PyReadonlyArray2<f64>,
 ) -> Bound<'py, PyArray2<f64>> {
-    ennbo::benchmarks::separable_unimodal(x.as_array().view()).into_pyarray_bound(py)
+    ennbo::benchmarks::separable_unimodal(x.as_array().view()).into_pyarray(py)
 }
 
 #[pyclass(name = "ENNNormal")]
@@ -272,22 +272,22 @@ impl PyENNNormal {
 
     #[getter]
     fn mu<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDyn<f64>> {
-        self.inner.mu.clone().into_pyarray_bound(py)
+        self.inner.mu.clone().into_pyarray(py)
     }
 
     #[getter]
     fn se<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDyn<f64>> {
-        self.inner.se.clone().into_pyarray_bound(py)
+        self.inner.se.clone().into_pyarray(py)
     }
 
     #[getter]
     fn se_epi<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDyn<f64>> {
-        self.inner.se_epi.clone().into_pyarray_bound(py)
+        self.inner.se_epi.clone().into_pyarray(py)
     }
 
     #[getter]
     fn se_ale<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDyn<f64>> {
-        self.inner.se_ale.clone().into_pyarray_bound(py)
+        self.inner.se_ale.clone().into_pyarray(py)
     }
 
     #[getter]
@@ -295,7 +295,7 @@ impl PyENNNormal {
         self.inner
             .idx
             .as_ref()
-            .map(|v| v.clone().into_dyn().into_pyarray_bound(py))
+            .map(|v| v.clone().into_dyn().into_pyarray(py))
     }
 
     #[getter]
@@ -303,7 +303,7 @@ impl PyENNNormal {
         self.inner
             .y_bounds
             .as_ref()
-            .map(|v| v.clone().into_dyn().into_pyarray_bound(py))
+            .map(|v| v.clone().into_dyn().into_pyarray(py))
     }
 
     #[pyo3(signature = (num_samples, seed, clip=None))]
@@ -318,7 +318,7 @@ impl PyENNNormal {
             .inner
             .sample(num_samples, seed, clip)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(draws.into_pyarray_bound(py))
+        Ok(draws.into_pyarray(py))
     }
 
     #[pyo3(signature = (level=0.95))]
@@ -332,7 +332,7 @@ impl PyENNNormal {
             .inner
             .confidence_interval(level)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((lo.into_pyarray_bound(py), hi.into_pyarray_bound(py)))
+        Ok((lo.into_pyarray(py), hi.into_pyarray(py)))
     }
 }
 
@@ -369,7 +369,7 @@ impl PyAckley {
         py: Python<'py>,
         x: PyReadonlyArray2<f64>,
     ) -> Bound<'py, PyArray1<f64>> {
-        self.inner.evaluate(x.as_array()).into_pyarray_bound(py)
+        self.inner.evaluate(x.as_array()).into_pyarray(py)
     }
 }
 
@@ -406,6 +406,6 @@ impl PyDoubleAckley {
             .inner
             .evaluate(x.as_array())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(out.into_pyarray_bound(py))
+        Ok(out.into_pyarray(py))
     }
 }

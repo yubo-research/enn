@@ -1,5 +1,5 @@
 use rand::seq::index::sample;
-use rand::Rng;
+use rand::RngExt;
 use std::sync::Arc;
 
 use crate::error::ENNError;
@@ -25,7 +25,7 @@ impl ENNFitter {
         self.params = Some(params);
     }
 
-    pub(crate) fn build_random_param_candidates<R: Rng>(
+    pub(crate) fn build_random_param_candidates<R: RngExt>(
         &self,
         num_random: usize,
         infer_aleatoric_variance: bool,
@@ -35,18 +35,18 @@ impl ENNFitter {
         let log_min = -3.0;
         let log_max = 3.0;
         let epi: Vec<f64> = (0..num_random)
-            .map(|_| 10f64.powf(rng.gen_range(log_min..=log_max)))
+            .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
             .collect();
         let ale: Vec<f64> = if infer_aleatoric_variance {
             (0..num_random)
-                .map(|_| 10f64.powf(rng.gen_range(log_min..=log_max)))
+                .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
                 .collect()
         } else {
             vec![0.0; num_random]
         };
         let tau: Vec<f64> = if infer_prior_precision {
             (0..num_random)
-                .map(|_| 10f64.powf(rng.gen_range(log_min..=log_max)))
+                .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
                 .collect()
         } else {
             vec![0.0; num_random]
@@ -67,7 +67,7 @@ impl ENNFitter {
         Ok(paramss)
     }
 
-    fn commit_ask<R: Rng>(
+    fn commit_ask<R: RngExt>(
         &mut self,
         model: &EpistemicNearestNeighbors,
         best: ENNParams,
@@ -91,7 +91,7 @@ impl ENNFitter {
         Ok(best)
     }
 
-    pub fn ask<R: Rng>(
+    pub fn ask<R: RngExt>(
         &mut self,
         model: &EpistemicNearestNeighbors,
         search: &ScaleSearch,

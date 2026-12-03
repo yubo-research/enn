@@ -1,5 +1,5 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rand::Rng;
+use rand::RngExt;
 
 use crate::error::ENNError;
 
@@ -152,11 +152,11 @@ pub fn scale_standard_errors(
     Ok((se, epi, ale))
 }
 
-pub fn sample_prefix<R: Rng>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
+pub fn sample_prefix<R: RngExt>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
     let p = p.min(n);
     let mut order: Vec<usize> = (0..n).collect();
     for i in 0..p {
-        let j = i + rng.gen_range(0..(n - i));
+        let j = i + rng.random_range(0..(n - i));
         order.swap(i, j);
     }
     order.truncate(p);

@@ -12,7 +12,7 @@ use crate::trust_region_config::TrustRegionConfig;
 use approx::relative_eq;
 use ndarray::{array, Array1, Array2, Array3, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, SeedableRng};
 
 struct TieSurrogate {
     sample_value: f64,
@@ -26,7 +26,7 @@ impl Surrogate for TieSurrogate {
         _x: &ArrayView2<f64>,
         _y: &ArrayView2<f64>,
         _yvar: Option<&ArrayView2<f64>>,
-        _rng: &mut dyn RngCore,
+        _rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         Ok(())
     }
@@ -44,7 +44,7 @@ impl Surrogate for TieSurrogate {
         &self,
         x: &ArrayView2<f64>,
         num_samples: usize,
-        _rng: &mut dyn RngCore,
+        _rng: &mut dyn Rng,
     ) -> Result<Array3<f64>, ENNError> {
         let n = x.nrows();
         let m = 2usize;
@@ -60,7 +60,7 @@ impl Surrogate for TieSurrogate {
         _x_new: &ArrayView2<f64>,
         _y_new: &ArrayView2<f64>,
         _yvar_new: Option<&ArrayView2<f64>>,
-        _rng: &mut dyn RngCore,
+        _rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         Err(ENNError::InvalidParameter(
             "fit_append not supported".into(),

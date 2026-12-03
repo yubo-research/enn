@@ -91,9 +91,9 @@ pub fn fit_model_affine<'py>(
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((
-        cal.a.into_pyarray_bound(py),
-        cal.b.into_pyarray_bound(py),
-        cal.c.into_pyarray_bound(py),
+        cal.a.into_pyarray(py),
+        cal.b.into_pyarray(py),
+        cal.c.into_pyarray(py),
     ))
 }
 

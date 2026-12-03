@@ -18,7 +18,7 @@ from evals.harness.metric_12d_results import (
     format_seed_line,
     summarize,
 )
-from evals.harness.metrics import gaussian_loglik, rmse
+from evals.harness.metrics import predictive_loglik, rmse
 from ops.stress import DRAW_FLAGS
 
 NUM_DIM = 12
@@ -81,7 +81,11 @@ def make_data(num_obs: int, rng: np.random.Generator) -> tuple[np.ndarray, np.nd
 
 
 def build_model(
-    name: str, x: np.ndarray, y: np.ndarray, work_dir: str
+    name: str,
+    x: np.ndarray,
+    y: np.ndarray,
+    work_dir: str,
+    y_bounds: np.ndarray | None = None,
 ) -> EpistemicNearestNeighbors:
     if name not in BPANN_METRIC_LEARNING:
         raise ValueError(f"unknown model {name!r}")
@@ -92,12 +96,20 @@ def build_model(
         y,
         weighting=name == "bpann_disk_auto",
         work_dir=model_dir,
+        y_bounds=y_bounds,
     )
 
 
 class StreamedModel:
-    def __init__(self, name: str, work_dir: str, config: Metric12dConfig) -> None:
+    def __init__(
+        self,
+        name: str,
+        work_dir: str,
+        config: Metric12dConfig,
+        y_bounds: np.ndarray | None = None,
+    ) -> None:
         self.name = name
+        self.y_bounds = y_bounds
         self.work_dir = work_dir
         self.config = config
         self.model: EpistemicNearestNeighbors | None = None
@@ -109,7 +121,9 @@ class StreamedModel:
 
     def _add_rows(self, x: np.ndarray, y: np.ndarray) -> None:
         if self.model is None:
-            self.model = build_model(self.name, x[:0], y[:0], self.work_dir)
+            self.model = build_model(
+                self.name, x[:0], y[:0], self.work_dir, self.y_bounds
+            )
         self.model.add(x, y)
         self.model.ensure_index_sync()
 
@@ -134,13 +148,17 @@ class StreamedModel:
 
 
 def run_model(
-    name: str, work_dir: str, config: Metric12dConfig, data: DataFn = make_data
+    name: str,
+    work_dir: str,
+    config: Metric12dConfig,
+    data: DataFn = make_data,
+    y_bounds: np.ndarray | None = None,
 ) -> list[CheckpointResult]:
     rng = np.random.default_rng(config.seed)
     x, y = data(config.stream_rows(), rng)
     x_test, y_test = data(config.num_test, rng)
     y_test_std = float(np.std(y_test))
-    streamed = StreamedModel(name, work_dir, config)
+    streamed = StreamedModel(name, work_dir, config, y_bounds)
     results: list[CheckpointResult] = []
     lo = 0
     for hi in config.n_grid:
@@ -149,7 +167,7 @@ def run_model(
         result = CheckpointResult(
             model=name,
             num_obs=hi,
-            loglik=gaussian_loglik(y_test, mu, se),
+            loglik=predictive_loglik(y_test, mu, se, y_bounds),
             nrmse=rmse(y_test, mu) / y_test_std,
             add_s=add_s,
             query_s=query_s,
@@ -160,22 +178,28 @@ def run_model(
     return results
 
 
+def data_dim(data: DataFn) -> int:
+    x, _ = data(1, np.random.default_rng(0))
+    return int(x.shape[1])
+
+
 def run_eval(
     config: Metric12dConfig | None = None,
     models: tuple[str, ...] = MODELS,
     data: DataFn = make_data,
     *,
     problem: str | None = None,
+    y_bounds: np.ndarray | None = None,
 ) -> list[CheckpointSummary]:
     cfg = Metric12dConfig() if config is None else config
-    if list(cfg.n_grid) != sorted(set(cfg.n_grid)) or cfg.n_grid[0] < 2:
-        raise ValueError("n_grid must be strictly increasing and start at >= 2")
+    if list(cfg.n_grid) != sorted(set(cfg.n_grid)) or cfg.n_grid[0] < 1:
+        raise ValueError("n_grid must be strictly increasing and start at >= 1")
     if cfg.num_seeds < 1:
         raise ValueError("num_seeds must be >= 1")
     if cfg.stream_rows() < max(cfg.n_grid):
         raise ValueError("num_rows must be >= max(n_grid)")
     print(
-        f"num_dim={NUM_DIM} num_test={cfg.num_test} batch={cfg.batch} k={cfg.k} "
+        f"num_dim={data_dim(data)} num_test={cfg.num_test} batch={cfg.batch} k={cfg.k} "
         f"seed={cfg.seed} num_seeds={cfg.num_seeds} models={','.join(models)}",
         flush=True,
     )
@@ -184,7 +208,7 @@ def run_eval(
         seed_cfg = replace(cfg, seed=cfg.seed + i)
         with tempfile.TemporaryDirectory(prefix=WORK_DIR_PREFIX) as work_dir:
             for name in models:
-                results.extend(run_model(name, work_dir, seed_cfg, data))
+                results.extend(run_model(name, work_dir, seed_cfg, data, y_bounds))
     summaries = summarize(results)
     for summary in summaries:
         line = format_eval_line(summary)

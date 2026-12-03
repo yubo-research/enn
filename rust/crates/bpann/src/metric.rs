@@ -87,13 +87,13 @@ mod tests {
     use super::*;
     use crate::index::page::Page;
     use ndarray::Array2;
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
+    use rand::rngs::ChaCha8Rng;
     use tempfile::TempDir;
 
     fn random_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        Array2::from_shape_fn((n, d), |_| rng.gen::<f64>())
+        Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
     }
 
     fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {

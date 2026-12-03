@@ -58,12 +58,12 @@ impl EpistemicNearestNeighbors {
 mod tests {
     use crate::EpistemicNearestNeighbors;
     use ndarray::{Array1, Array2};
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
+    use rand::rngs::ChaCha8Rng;
 
     fn rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        Array2::from_shape_fn((n, d), |_| rng.gen::<f64>())
+        Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
     }
 
     fn exact_topk(x: &Array2<f64>, q: &[f64], scale: &Array1<f64>, k: usize) -> Vec<usize> {

@@ -1,6 +1,6 @@
 use ndarray::{Array2, ArrayD};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 use crate::error::ENNError;
 use crate::ndtri::ndtri;
@@ -19,8 +19,8 @@ fn normals(shape_len: usize, seed: u64, clip: Option<f64>) -> Vec<f64> {
     let mut rng = StdRng::seed_from_u64(seed);
     (0..shape_len)
         .map(|_| {
-            let u1 = rng.gen::<f64>().clamp(1e-12, 1.0 - 1e-12);
-            let u2 = rng.gen::<f64>();
+            let u1 = rng.random::<f64>().clamp(1e-12, 1.0 - 1e-12);
+            let u2 = rng.random::<f64>();
             let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
             match clip {
                 Some(c) => z.clamp(-c, c),

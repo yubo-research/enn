@@ -1,6 +1,6 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::seq::index::sample;
-use rand::Rng;
+use rand::RngExt;
 
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
@@ -88,7 +88,7 @@ fn scale_bounds(bounds: &Array2<f64>, y_std: &Array1<f64>) -> Array2<f64> {
     out
 }
 
-pub fn subsample_loglik_model<R: Rng>(
+pub fn subsample_loglik_model<R: RngExt>(
     model: &EpistemicNearestNeighbors,
     paramss: &[ENNParams],
     p: usize,
@@ -112,7 +112,7 @@ pub fn subsample_loglik_model<R: Rng>(
 
 pub const DEFAULT_SUBSAMPLE_P: usize = 10;
 
-pub fn subsample_loglik<R: Rng>(
+pub fn subsample_loglik<R: RngExt>(
     model: &EpistemicNearestNeighbors,
     x: &ArrayView2<f64>,
     y: &ArrayView2<f64>,

@@ -13,8 +13,8 @@ pub use observation_delta::ObservationDelta;
 
 use ndarray::{Array1, Array2, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
-use rand_chacha::ChaCha12Rng;
+use rand::{Rng, SeedableRng};
+use rand::rngs::ChaCha12Rng;
 
 use crate::candidates::SobolEngine;
 use crate::config::{InitStrategy, OptimizerConfig, SurrogateConfig};
@@ -88,7 +88,7 @@ impl Optimizer {
     pub fn new(
         bounds: Array2<f64>,
         config: OptimizerConfig,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, ENNError> {
         Self::new_with_strategy(bounds, config, Strategy::hybrid(InitStrategy::LHD, 10), rng)
     }
@@ -97,7 +97,7 @@ impl Optimizer {
         bounds: Array2<f64>,
         config: OptimizerConfig,
         strategy: Strategy,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, ENNError> {
         let num_dim = bounds.nrows();
         if bounds.ncols() != 2 {
@@ -132,7 +132,7 @@ impl Optimizer {
         rng.fill_bytes(&mut seed_bytes);
         let sobol_seed_base = u64::from_le_bytes(seed_bytes) % (1u64 << 31);
         let owned_rng =
-            ChaCha12Rng::from_rng(rng).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+            ChaCha12Rng::from_rng(rng);
         let num_metrics = tr_state.num_metrics();
         let tracker_m = match &config.surrogate {
             SurrogateConfig::ENN(enn_config) => tracker_m_from_enn_k(enn_config.k),
@@ -179,7 +179,7 @@ impl Optimizer {
             self.begin_local_restart()?;
         }
         let start = std::time::Instant::now();
-        let mut rng = self.rng.clone();
+        let mut rng = self.rng_snapshot();
 
         let strategy = std::mem::replace(&mut self.strategy, Strategy::turbo());
         let mut telemetry = std::mem::take(&mut self.telemetry);
@@ -269,6 +269,10 @@ impl Optimizer {
         }
     }
 
+    pub(crate) fn rng_snapshot(&self) -> ChaCha12Rng {
+        ChaCha12Rng::deserialize_state(&self.rng.serialize_state())
+    }
+
     fn apply_tell(
         &mut self,
         x_unit: &ArrayView2<f64>,
@@ -276,7 +280,7 @@ impl Optimizer {
         train_yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
         let start = std::time::Instant::now();
-        let mut rng = self.rng.clone();
+        let mut rng = self.rng_snapshot();
 
         if let Some(surrogate) = self.surrogate.as_ref() {
             surrogate.wait_for_background_flush()?;

@@ -1,5 +1,5 @@
 use ndarray::{Array1, ArrayView1, ArrayView2};
-use rand::RngCore;
+use rand::Rng;
 
 use crate::error::ENNError;
 use crate::morbo_trust_region::{MorboTrustRegion, Rescalarize};
@@ -26,7 +26,7 @@ impl TrustRegionState {
     pub fn from_config(
         num_dim: usize,
         config: &TrustRegionConfig,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, TrustRegionError> {
         match config {
             TrustRegionConfig::Turbo(cfg) => Ok(TrustRegionState::Turbo(TurboTrustRegion::new(
@@ -123,7 +123,7 @@ impl TrustRegionState {
         }
     }
 
-    pub fn restart(&mut self, rng: Option<&mut dyn RngCore>) {
+    pub fn restart(&mut self, rng: Option<&mut dyn Rng>) {
         match self {
             TrustRegionState::Turbo(t) => t.restart(),
             TrustRegionState::Morbo(m) => m.as_mut().restart(rng),
@@ -131,7 +131,7 @@ impl TrustRegionState {
         }
     }
 
-    pub fn resample_on_propose(&mut self, rng: &mut dyn RngCore) {
+    pub fn resample_on_propose(&mut self, rng: &mut dyn Rng) {
         if let TrustRegionState::Morbo(m) = self {
             if m.as_ref().rescalarize() == Rescalarize::OnPropose {
                 m.as_mut().resample_weights(rng);

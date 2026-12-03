@@ -1,6 +1,6 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::seq::SliceRandom;
-use rand::Rng;
+use rand::RngExt;
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq)]
@@ -22,7 +22,7 @@ impl UCBAcquisition {
         Self { beta }
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
         mu: &ArrayView1<f64>,
         sigma: &ArrayView1<f64>,
@@ -60,7 +60,7 @@ impl ThompsonAcquisition {
         Self
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
         mu: &ArrayView1<f64>,
         sigma: &ArrayView1<f64>,
@@ -75,7 +75,7 @@ impl ThompsonAcquisition {
             return Ok(Vec::new());
         }
 
-        use rand::distributions::{Distribution, Standard};
+        use rand::distr::{Distribution, StandardUniform};
 
         const CLIP_MIN: f64 = 1e-12;
         const CLIP_MAX: f64 = 1.0 - 1e-12;
@@ -85,9 +85,9 @@ impl ThompsonAcquisition {
             let mean = mu[i];
             let std = sigma[i];
 
-            let mut u1: f64 = Standard.sample(rng);
+            let mut u1: f64 = StandardUniform.sample(rng);
             u1 = u1.clamp(CLIP_MIN, CLIP_MAX);
-            let u2: f64 = Standard.sample(rng);
+            let u2: f64 = StandardUniform.sample(rng);
             let z: f64 = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
             samples[i] = mean + std * z;
         }
@@ -113,7 +113,7 @@ impl RandomAcquisition {
         Self
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
         n_candidates: usize,
         num_arms: usize,
@@ -142,7 +142,7 @@ impl ParetoAcquisition {
         Self
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
         mu: &ArrayView2<f64>,
         se: &ArrayView2<f64>,
@@ -331,7 +331,7 @@ impl ParetoAcquisition {
         fronts
     }
 
-    fn arms_from_pareto_fronts_2d<R: Rng + ?Sized>(
+    fn arms_from_pareto_fronts_2d<R: RngExt + ?Sized>(
         mu: &ArrayView1<f64>,
         sigma: &ArrayView1<f64>,
         num_arms: usize,
@@ -344,7 +344,7 @@ impl ParetoAcquisition {
 
         let num_arms = num_arms.min(n);
         let dummy_x = ndarray::Array2::<f64>::zeros((n, 1));
-        let seed = rng.r#gen::<u64>();
+        let seed = rng.random::<u64>();
         crate::util::arms_from_pareto_fronts(&dummy_x.view(), mu, sigma, num_arms, seed)
             .map_err(|e| AcquisitionError::InvalidParameter(e.to_string()))
     }
@@ -361,7 +361,7 @@ mod tests {
     use super::*;
     use ndarray::array;
     use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
+    use rand::rngs::ChaCha8Rng;
 
     #[test]
     fn test_ucb_acquisition() {

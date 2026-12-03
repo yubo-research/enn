@@ -1,14 +1,14 @@
 use ndarray::{Array1, Array2, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 use crate::error::ENNError;
 
 const ACKLEY_BOUND: f64 = 32.768;
 
-fn standard_normal<R: Rng + ?Sized>(rng: &mut R) -> f64 {
-    let u1 = rng.gen::<f64>().clamp(1e-12, 1.0 - 1e-12);
-    let u2 = rng.gen::<f64>();
+fn standard_normal<R: RngExt + ?Sized>(rng: &mut R) -> f64 {
+    let u1 = rng.random::<f64>().clamp(1e-12, 1.0 - 1e-12);
+    let u2 = rng.random::<f64>();
     (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
 }
 

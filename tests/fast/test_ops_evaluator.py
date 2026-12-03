@@ -4,15 +4,20 @@ from click.testing import CliRunner
 
 
 def test_list_eval_names_includes_known_evals() -> None:
+    from evals.harness.bounded_y import DGPS
     from ops.evaluate import list_eval_names
 
     names = list_eval_names()
-    assert names == [
-        "long/prediction",
-        "long/scaling",
-        "short/optimization",
-        "short/prediction",
-    ]
+    ybounds = [f"short/ybounds_{name}" for name in DGPS]
+    assert names == sorted(
+        [
+            "long/prediction",
+            "long/scaling",
+            "short/optimization",
+            "short/prediction",
+            *ybounds,
+        ]
+    )
     assert names == sorted(names)
     assert all("/stress" not in name for name in names)
     assert all(not name.rsplit("/", 1)[-1].startswith("stress") for name in names)

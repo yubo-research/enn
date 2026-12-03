@@ -66,3 +66,43 @@ def test_lockfile_matches_workspace_version(manifest):
         p["name"]: p["version"] for p in _load(lock)["package"] if p["name"] in members
     }
     assert locked == dict.fromkeys(members, version)
+
+
+def _workspace_deps_without_paths(manifest):
+    deps = dict(_load(manifest)["workspace"]["dependencies"])
+    for spec in deps.values():
+        if isinstance(spec, dict):
+            spec.pop("path", None)
+    return deps
+
+
+def test_workspace_roots_declare_identical_dependencies():
+    declared = [_workspace_deps_without_paths(m) for m in WORKSPACE_MANIFESTS]
+    assert all(d == declared[0] for d in declared), declared
+
+
+@pytest.mark.parametrize("manifest", WORKSPACE_MANIFESTS, ids=str)
+def test_members_take_every_dependency_from_workspace(manifest):
+    for name, path in _members(manifest).items():
+        for table in _dep_tables(_load(path)):
+            for dep, spec in table.items():
+                assert isinstance(spec, dict) and spec.get("workspace") is True, (
+                    name,
+                    dep,
+                    spec,
+                )
+
+
+def _locked_packages(lock):
+    return {(p["name"], p["version"]) for p in _load(lock)["package"]}
+
+
+def test_workspace_lockfiles_resolve_identical_packages():
+    locks = [m.with_name("Cargo.lock") for m in WORKSPACE_MANIFESTS]
+    locks = [lock for lock in locks if lock.exists()]
+    if len(locks) < 2:
+        pytest.skip("fewer than two Cargo.lock files generated")
+    resolved = [_locked_packages(lock) for lock in locks]
+    assert all(r == resolved[0] for r in resolved), [
+        sorted(r ^ resolved[0]) for r in resolved
+    ]

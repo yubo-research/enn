@@ -1,6 +1,6 @@
 use ndarray::{Array2, ArrayView2};
 use rand::seq::SliceRandom;
-use rand::RngCore;
+use rand::Rng;
 
 use crate::acquisition::{ParetoAcquisition, RandomAcquisition, UCBAcquisition};
 use crate::config::AcquisitionConfig;
@@ -11,7 +11,7 @@ use crate::util::argmax_random_tie;
 pub(super) fn select_with_random(
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let random_acq = RandomAcquisition;
     let indices = random_acq
@@ -25,7 +25,7 @@ pub(super) fn select_with_thompson(
     surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let samples = surrogate.sample(x_cand, num_arms, rng)?;
     let n_candidates = x_cand.nrows();
@@ -86,7 +86,7 @@ pub(super) fn select_with_ucb(
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
     beta: f64,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let pred = surrogate.predict(x_cand)?;
     if optimizer.trust_region().is_morbo() {
@@ -114,7 +114,7 @@ pub(super) fn select_with_pareto(
     surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let pred = surrogate.predict(x_cand)?;
     let pareto = ParetoAcquisition::new();
@@ -128,7 +128,7 @@ pub(super) fn select_arms(
     optimizer: &Optimizer,
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
-    rng: &mut dyn RngCore,
+    rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
     let config = optimizer.config().acquisition;
 
