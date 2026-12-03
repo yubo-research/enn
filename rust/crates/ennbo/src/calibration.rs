@@ -1,5 +1,6 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::RngExt;
+use std::collections::HashMap;
 
 use crate::error::ENNError;
 
@@ -154,12 +155,17 @@ pub fn scale_standard_errors(
 
 pub fn sample_prefix<R: RngExt>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
     let p = p.min(n);
-    let mut order: Vec<usize> = (0..n).collect();
+    let mut displaced: HashMap<usize, usize> = HashMap::with_capacity(p);
+    let mut order = Vec::with_capacity(p);
     for i in 0..p {
         let j = i + rng.random_range(0..(n - i));
-        order.swap(i, j);
+        let at_j = displaced.get(&j).copied().unwrap_or(j);
+        let at_i = displaced.remove(&i).unwrap_or(i);
+        if j != i {
+            displaced.insert(j, at_i);
+        }
+        order.push(at_j);
     }
-    order.truncate(p);
     order
 }
 
@@ -290,5 +296,60 @@ mod se_tests {
             (total, epi, ale),
             (array![[10.0]], array![[6.0]], array![[8.0]])
         );
+    }
+}
+
+#[cfg(test)]
+mod sample_prefix_tests {
+    use super::sample_prefix;
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
+    use std::collections::HashSet;
+
+    fn dense_reference(n: usize, p: usize, rng: &mut StdRng) -> Vec<usize> {
+        let p = p.min(n);
+        let mut order: Vec<usize> = (0..n).collect();
+        for i in 0..p {
+            let j = i + rng.random_range(0..(n - i));
+            order.swap(i, j);
+        }
+        order.truncate(p);
+        order
+    }
+
+    #[test]
+    fn sparse_matches_dense_fisher_yates_for_same_seed() {
+        for seed in 0..30 {
+            for (n, p) in [(1, 1), (5, 2), (10, 10), (100, 3), (100, 100), (7, 20)] {
+                let sparse = sample_prefix(n, p, &mut StdRng::seed_from_u64(seed));
+                let dense = dense_reference(n, p, &mut StdRng::seed_from_u64(seed));
+                assert_eq!(sparse, dense, "seed={seed} n={n} p={p}");
+            }
+        }
+    }
+
+    #[test]
+    fn result_is_distinct_in_range_and_clamped_to_n() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let out = sample_prefix(10, 30, &mut rng);
+        let unique: HashSet<usize> = out.iter().copied().collect();
+        assert_eq!((out.len(), unique.len()), (10, 10));
+        assert!(out.iter().all(|&k| k < 10));
+    }
+
+    #[test]
+    fn empty_cases_return_empty() {
+        let mut rng = StdRng::seed_from_u64(1);
+        assert!(sample_prefix(0, 5, &mut rng).is_empty());
+        assert!(sample_prefix(5, 0, &mut rng).is_empty());
+    }
+
+    #[test]
+    fn huge_n_small_p_does_not_allocate_n() {
+        let n = 1usize << 40;
+        let out = sample_prefix(n, 100, &mut StdRng::seed_from_u64(10));
+        let unique: HashSet<usize> = out.iter().copied().collect();
+        assert_eq!(unique.len(), 100);
+        assert!(out.iter().all(|&k| k < n));
     }
 }
