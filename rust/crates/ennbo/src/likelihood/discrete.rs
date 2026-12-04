@@ -1,5 +1,5 @@
 use super::family::Likelihood;
-use super::latent::GaussHermite;
+use super::quadrature::{predictive_log_pmf, GaussHermite};
 
 const TAIL: f64 = 1e-18;
 const MAX_WALK: usize = 100_000;
@@ -89,30 +89,28 @@ impl CountPmf {
         Self::normalized(lo, pmf)
     }
 
-    pub fn mixture(family: &Likelihood, f: f64, s: f64) -> Self {
+    pub fn mixture(family: &Likelihood, f: f64, s: f64, q_max: f64) -> Self {
         if s <= 0.0 {
             return Self::at(family, f);
         }
         let gh = GaussHermite::shared();
-        let nodes: Vec<f64> = gh.z.iter().map(|z| f + s * z).collect();
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &node in &nodes {
-            let (a, b) = walk_bounds(family, node);
+        for z in &gh.z {
+            let (a, b) = walk_bounds(family, f + s * z);
             lo = lo.min(a);
             hi = hi.max(b);
         }
         let len = ((hi - lo) as usize).min(2 * MAX_WALK) + 1;
-        let pmf = (0..len)
-            .map(|i| {
-                let y = lo + i as f64;
-                nodes
-                    .iter()
-                    .zip(&gh.log_w)
-                    .map(|(&node, lw)| (family.log_pmf(y, node) + lw).exp())
-                    .sum()
-            })
-            .collect();
-        Self::normalized(lo, pmf)
+        let (mut pmf, mut cum) = (Vec::new(), 0.0);
+        for i in 0..len {
+            let p = predictive_log_pmf(family, lo + i as f64, f, s).exp();
+            pmf.push(p);
+            cum += p;
+            if cum >= q_max {
+                break;
+            }
+        }
+        Self { start: lo, pmf }
     }
 
     pub fn quantile(&self, q: f64) -> f64 {
@@ -192,13 +190,26 @@ mod tests {
     fn mixture_is_wider_than_the_plug_in_and_collapses_when_certain() {
         let fam = Likelihood::Poisson;
         let plug = CountPmf::at(&fam, 1.5);
-        let mix = CountPmf::mixture(&fam, 1.5, 0.6);
+        let mix = CountPmf::mixture(&fam, 1.5, 0.6, 0.975);
         assert!(mix.quantile(0.975) > plug.quantile(0.975));
         assert!(mix.quantile(0.025) <= plug.quantile(0.025));
-        let sharp = CountPmf::mixture(&fam, 1.5, 1e-9);
+        let sharp = CountPmf::mixture(&fam, 1.5, 1e-9, 1.0);
         for y in 0..10 {
             assert!((sharp.prob(y as f64) - plug.prob(y as f64)).abs() < 1e-8);
         }
-        assert_eq!(CountPmf::mixture(&fam, 1.5, 0.0), plug);
+        assert_eq!(CountPmf::mixture(&fam, 1.5, 0.0, 1.0), plug);
+    }
+
+    #[test]
+    fn mixture_quantiles_match_the_latent_quantiles_when_the_latent_se_is_large() {
+        // With s = 10 the latent spread dominates the Poisson noise, so the predictive
+        // quantiles sit near exp(f ± 1.96 s); the old 15-node mixture put them elsewhere.
+        let (fam, f, s) = (Likelihood::Poisson, -13.8, 10.0);
+        let mix = CountPmf::mixture(&fam, f, s, 0.975);
+        assert_eq!(mix.quantile(0.025), 0.0);
+        let hi = mix.quantile(0.975);
+        let latent_hi = (f + 1.96 * s).exp();
+        assert!(hi > 0.5 * latent_hi && hi < 2.0 * latent_hi, "hi {hi} vs {latent_hi}");
+        assert!(mix.pmf.len() < 1000, "tabulated {} values", mix.pmf.len());
     }
 }

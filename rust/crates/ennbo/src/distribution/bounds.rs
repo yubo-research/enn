@@ -93,7 +93,7 @@ fn element_bounds(
         Uncertainty::Aleatoric => count_quantiles(&CountPmf::at(fam, f), level),
         Uncertainty::Total => {
             let ale = count_quantiles(&CountPmf::at(fam, f), level);
-            let mix = count_quantiles(&CountPmf::mixture(fam, f, s_epi), level);
+            let mix = count_quantiles(&CountPmf::mixture(fam, f, s_epi, 0.5 * (1.0 + level)), level);
             (
                 mix.0.min(ale.0).min(epi.0.floor()),
                 mix.1.max(ale.1).max(epi.1.ceil()),

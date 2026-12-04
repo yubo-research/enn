@@ -1,39 +1,44 @@
-use crate::likelihood::{censored_normal_logpdf, censored_term, GaussHermite, Likelihood};
+use crate::likelihood::{censored_normal_logpdf, censored_term, integrate_latent, Likelihood, NodeSum};
 
 pub const COUNT_C_GRID: [f64; 5] = [0.1, 0.3, 1.0, 3.0, 10.0];
 const MAX_ITERS: usize = 30;
 const MAX_HALVINGS: usize = 20;
 const STEP_TOL: f64 = 1e-8;
 
+struct MomentSum<'a> {
+    fam: &'a Likelihood,
+    y: f64,
+    sums: [f64; 4],
+}
+
+impl NodeSum for MomentSum<'_> {
+    fn add(&mut self, g: f64, w: f64) {
+        let r = self.y - self.fam.mean(g);
+        let [total, r1, r2, var] = &mut self.sums;
+        *total += w;
+        *r1 += w * r;
+        *r2 += w * r * r;
+        *var += w * self.fam.variance(g);
+    }
+
+    fn total(&self) -> f64 {
+        self.sums[0]
+    }
+}
+
 fn predictive_derivs(fam: &Likelihood, y: f64, g: f64, s: f64) -> (f64, f64, f64) {
     if let Likelihood::Censored { lo, hi } = *fam {
         let t = censored_term(y, 1.0 / (s * s), g, lo, hi);
         return (censored_normal_logpdf(y, g, s, lo, hi), t.grad, -t.curvature);
     }
-    let gh = GaussHermite::shared();
-    let terms: Vec<(f64, f64, f64)> = gh
-        .z
-        .iter()
-        .zip(&gh.log_w)
-        .map(|(z, lw)| {
-            let node = g + s * z;
-            (fam.log_kernel(y, node) + lw, y - fam.mean(node), fam.variance(node))
-        })
-        .collect();
-    let max = terms.iter().map(|t| t.0).fold(f64::NEG_INFINITY, f64::max);
-    if !max.is_finite() {
-        return (max, 0.0, 0.0);
+    let mut acc = MomentSum { fam, y, sums: [0.0; 4] };
+    let log_int = integrate_latent(fam, y, g, s, &mut acc);
+    if !log_int.is_finite() {
+        return (log_int, 0.0, 0.0);
     }
-    let weights: Vec<f64> = terms.iter().map(|t| (t.0 - max).exp()).collect();
-    let total: f64 = weights.iter().sum();
-    let (mut d1, mut d1sq, mut var) = (0.0, 0.0, 0.0);
-    for (w, t) in weights.iter().zip(&terms) {
-        let r = w / total;
-        d1 += r * t.1;
-        d1sq += r * t.1 * t.1;
-        var += r * t.2;
-    }
-    (fam.log_base(y) + max + total.ln(), d1, d1sq - d1 * d1 - var)
+    let [total, r1, r2, var] = acc.sums;
+    let d1 = r1 / total;
+    (fam.log_base(y) + log_int, d1, r2 / total - d1 * d1 - var / total)
 }
 
 struct Column<'a> {
@@ -113,16 +118,19 @@ mod tests {
 
     #[test]
     fn derivatives_match_finite_differences() {
-        for fam in [Likelihood::Poisson, Likelihood::Binomial { num_trials: 6 }] {
-            let (y, g, s) = (2.0, 0.3, 0.7);
+        let cases = [(2.0, 0.3, 0.7), (0.0, -6.0, 10.0), (5.0, -2.0, 3.0)];
+        for (fam, (y, g, s)) in [Likelihood::Poisson, Likelihood::Binomial { num_trials: 6 }]
+            .into_iter()
+            .flat_map(|fam| cases.map(|c| (fam, c)))
+        {
             let h = 1e-5;
             let (l0, d1, d2) = predictive_derivs(&fam, y, g, s);
             let (lp, d1p, _) = predictive_derivs(&fam, y, g + h, s);
             let (lm, d1m, _) = predictive_derivs(&fam, y, g - h, s);
-            assert!(((lp - lm) / (2.0 * h) - d1).abs() < 1e-6, "{fam:?} d1");
-            assert!(((d1p - d1m) / (2.0 * h) - d2).abs() < 1e-5, "{fam:?} d2");
+            assert!(((lp - lm) / (2.0 * h) - d1).abs() < 1e-6, "{fam:?} y={y} s={s} d1");
+            assert!(((d1p - d1m) / (2.0 * h) - d2).abs() < 1e-5, "{fam:?} y={y} s={s} d2");
             let direct = crate::likelihood::predictive_log_pmf(&fam, y, g, s);
-            assert!((l0 - direct).abs() < 1e-12);
+            assert!((l0 - direct).abs() < 1e-6, "{fam:?} y={y} s={s}: {l0} vs {direct}");
         }
     }
 

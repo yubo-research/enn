@@ -1,4 +1,4 @@
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_SQRT_PI, PI};
 
 const SERIES_LIMIT: f64 = 2.5;
 const SERIES_TERMS: usize = 200;
@@ -40,8 +40,93 @@ pub fn log_ndtr(x: f64) -> f64 {
     (0.5 * (1.0 - erf_series(z))).ln()
 }
 
+const CENTRAL_LIMIT: f64 = 0.674_489_75;
+const RATIONAL_LIMIT: f64 = 5.656_854_249_492_381;
+const CODY_A: [f64; 5] = [
+    2.235_252_035_460_683_9,
+    161.028_231_068_555_88,
+    1_067.689_485_460_371,
+    18_154.981_253_343_56,
+    0.065_682_337_918_207_45,
+];
+const CODY_B: [f64; 4] = [47.202_581_904_688_24, 976.098_551_737_776_7, 10_260.932_208_618_978, 45_507.789_335_026_73];
+const CODY_C: [f64; 9] = [
+    0.398_941_512_088_134_66,
+    8.883_149_794_388_376,
+    93.506_656_132_177_86,
+    597.270_276_394_800_3,
+    2_494.537_585_290_372_6,
+    6_848.190_450_536_283,
+    11_602.651_437_647_35,
+    9_842.714_838_383_978,
+    1.076_557_677_372_019_2e-8,
+];
+const CODY_D: [f64; 8] = [
+    22.266_688_044_328_116,
+    235.387_901_782_625,
+    1_519.377_599_407_554_8,
+    6_485.558_298_266_761,
+    18_615.571_640_885_1,
+    34_900.952_721_145_98,
+    38_912.003_286_093_27,
+    19_685.429_676_859_99,
+];
+const CODY_P: [f64; 6] = [
+    0.215_898_534_057_957,
+    0.127_401_161_160_247_36,
+    0.022_235_277_870_649_807,
+    0.001_421_619_193_227_893_5,
+    2.911_287_495_116_879_2e-5,
+    0.023_073_441_764_940_173,
+];
+const CODY_Q: [f64; 5] = [
+    1.284_260_096_144_911,
+    0.468_238_212_480_865_1,
+    0.065_988_137_868_928_55,
+    0.003_782_396_332_027_582_4,
+    7.297_515_550_839_662e-5,
+];
+
+fn upper_tail(y: f64) -> f64 {
+    let ratio = if y <= RATIONAL_LIMIT {
+        let (mut num, mut den) = (CODY_C[8] * y, y);
+        for i in 0..7 {
+            num = (num + CODY_C[i]) * y;
+            den = (den + CODY_D[i]) * y;
+        }
+        (num + CODY_C[7]) / (den + CODY_D[7])
+    } else {
+        let inv = 1.0 / (y * y);
+        let (mut num, mut den) = (CODY_P[5] * inv, inv);
+        for i in 0..4 {
+            num = (num + CODY_P[i]) * inv;
+            den = (den + CODY_Q[i]) * inv;
+        }
+        (0.5 * FRAC_2_SQRT_PI * FRAC_1_SQRT_2 - inv * (num + CODY_P[4]) / (den + CODY_Q[4])) / y
+    };
+    (-0.5 * y * y).exp() * ratio
+}
+
 pub fn ndtr(x: f64) -> f64 {
-    log_ndtr(x).exp()
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    let y = x.abs();
+    if y <= CENTRAL_LIMIT {
+        let sq = x * x;
+        let (mut num, mut den) = (CODY_A[4] * sq, sq);
+        for i in 0..3 {
+            num = (num + CODY_A[i]) * sq;
+            den = (den + CODY_B[i]) * sq;
+        }
+        return 0.5 + x * (num + CODY_A[3]) / (den + CODY_B[3]);
+    }
+    let tail = upper_tail(y);
+    if x > 0.0 {
+        1.0 - tail
+    } else {
+        tail
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +170,14 @@ mod tests {
         for p in [1e-12, 1e-6, 0.01, 0.2, 0.5, 0.8, 0.99, 1.0 - 1e-9] {
             let x = crate::ndtri::ndtri(p);
             close_rel(ndtr(x), p, 1e-11);
+        }
+    }
+
+    #[test]
+    fn ndtr_agrees_with_log_ndtr_across_all_three_branches() {
+        for i in -370..=80 {
+            let x = i as f64 * 0.1;
+            close_rel(ndtr(x), log_ndtr(x).exp(), 1e-12);
         }
     }
 

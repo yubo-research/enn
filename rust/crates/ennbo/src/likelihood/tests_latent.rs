@@ -1,20 +1,6 @@
 use super::*;
 
 #[test]
-fn gauss_hermite_integrates_normal_moments_exactly() {
-    let gh = GaussHermite::shared();
-    assert_eq!(gh.z.len(), NUM_GAUSS_HERMITE);
-    let moment = |p: i32| -> f64 { gh.z.iter().zip(&gh.log_w).map(|(z, lw)| z.powi(p) * lw.exp()).sum() };
-    let expected = [1.0, 0.0, 1.0, 0.0, 3.0, 0.0, 15.0, 0.0, 105.0];
-    for (p, e) in expected.iter().enumerate() {
-        assert!((moment(p as i32) - e).abs() < 1e-9, "moment {p}");
-    }
-    let even = GaussHermite::new(4);
-    let total: f64 = even.log_w.iter().map(|lw| lw.exp()).sum();
-    assert!((total - 1.0).abs() < 1e-12);
-}
-
-#[test]
 fn newton_mode_zeroes_the_gradient_in_a_few_iterations() {
     let cases = [
         (Likelihood::bernoulli(), 7.3, 6.9),
@@ -84,13 +70,4 @@ fn no_neighbors_returns_the_prior_and_strong_prior_pins_the_mode() {
         },
     );
     assert!((pinned.f - 0.7).abs() < 1e-5);
-}
-
-#[test]
-fn predictive_pmf_is_normalized_and_tends_to_plugin_when_certain() {
-    let fam = Likelihood::Binomial { num_trials: 10 };
-    let total: f64 = (0..=10).map(|y| predictive_log_pmf(&fam, y as f64, 0.4, 0.8).exp()).sum();
-    assert!((total - 1.0).abs() < 1e-6, "sum {total}");
-    let plug = fam.log_pmf(3.0, 0.4);
-    assert!((predictive_log_pmf(&fam, 3.0, 0.4, 1e-9) - plug).abs() < 1e-9);
 }

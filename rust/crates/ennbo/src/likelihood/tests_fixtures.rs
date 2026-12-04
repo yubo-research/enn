@@ -16,6 +16,11 @@ use crate::{ENNParams, EnnLayout, EpistemicNearestNeighbors, PosteriorFlags};
 /// fixtures were written when they floored the variance at `EPS_VAR` instead. That moves count
 /// posteriors by about `EPS_VAR` (1e-9) relative, so they are compared at a matching tolerance.
 const COUNT_WEIGHT_TOL: f64 = 1e-8;
+/// The fixtures' `log_pmf` came from a fixed 15-node Gauss-Hermite rule. Where that rule is not
+/// accurate enough, `log_prob` now integrates around the integrand's mode instead; for example,
+/// Bernoulli element 0 (f = 2.272, s = 1.113, y = 0) is -2.0147546822 by a dense 2e6-point grid,
+/// -2.0147546815 now and -2.0147546195 in the fixture. So `log_pmf` is compared more loosely.
+const COUNT_QUADRATURE_TOL: f64 = 1e-7;
 
 fn fixture(name: &str) -> HashMap<String, Vec<f64>> {
     let text = match name {
@@ -285,7 +290,7 @@ fn count_case(name: &str, family: Likelihood, seed: u64) {
     assert_close("lo90", lo.iter().copied(), &fx["lo90"], COUNT_WEIGHT_TOL);
     assert_close("hi90", hi.iter().copied(), &fx["hi90"], COUNT_WEIGHT_TOL);
     let y2 = yq.insert_axis(Axis(1)).into_dyn();
-    assert_close("log_pmf", post.log_prob(&y2.view()).unwrap().iter().copied(), &fx["log_pmf"], COUNT_WEIGHT_TOL);
+    assert_close("log_pmf", post.log_prob(&y2.view()).unwrap().iter().copied(), &fx["log_pmf"], COUNT_QUADRATURE_TOL);
 }
 
 #[test]
