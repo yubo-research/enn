@@ -77,6 +77,28 @@ def cgroup_stat_mib(field: str, cgroup_dir: Path | None = None) -> float:
     return math.nan
 
 
+PRESSURE_RESOURCES = ("io", "cpu", "memory")
+
+
+def cgroup_stall_seconds(cgroup_dir: Path | None = None) -> dict[str, float]:
+    """Seconds this cgroup has had some task stalled on each resource (PSI ``some total``).
+
+    The I/O figure counts time waiting for the block layer (reads and dirty-page
+    throttling), the CPU figure time runnable but not running, the memory figure
+    time in reclaim. Each is NaN where pressure accounting is unavailable.
+    """
+    out = {}
+    for res in PRESSURE_RESOURCES:
+        text = read_cgroup_file(f"{res}.pressure", cgroup_dir)
+        total = math.nan
+        for line in text.splitlines():
+            fields = dict(f.split("=", 1) for f in line.split()[1:] if "=" in f)
+            if line.startswith("some") and "total" in fields:
+                total = int(fields["total"]) / 1e6
+        out[res] = total
+    return out
+
+
 def cgroup_limits(cgroup_dir: Path | None = None) -> dict[str, str]:
     """Report the limits actually in force, so output shows the envelope it ran in."""
     return {

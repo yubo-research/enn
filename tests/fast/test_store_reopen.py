@@ -1,6 +1,8 @@
+import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,6 +14,12 @@ from enn.enn.mbpann import MBPANNMetric
 PARAMS = ENNParams(
     k_num_neighbors=5, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
 )
+SRC = Path(__file__).resolve().parents[2] / "src"
+
+
+def _child_env() -> dict[str, str]:
+    paths = [str(SRC), os.environ.get("PYTHONPATH", "")]
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in paths if p)}
 
 
 def _sparse_rows(n, seed=0, num_dim=8):
@@ -168,6 +176,7 @@ def test_store_open_in_another_process_is_rejected(tmp_path):
         capture_output=True,
         text=True,
         check=False,
+        env=_child_env(),
     )
     assert result.returncode != 0
     assert "already open" in result.stderr
@@ -206,7 +215,9 @@ def test_killed_owner_releases_the_store(tmp_path):
         """
     )
     result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path / "w")], check=False
+        [sys.executable, "-c", script, str(tmp_path / "w")],
+        check=False,
+        env=_child_env(),
     )
     assert result.returncode == -9
     assert len(EpistemicNearestNeighbors.open(tmp_path / "w")) == 0

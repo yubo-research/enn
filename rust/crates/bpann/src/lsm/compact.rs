@@ -1,55 +1,47 @@
-use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
-use crate::lsm::bucket_io::{self, OutputWriter};
-use crate::lsm::build::{build_in_mem_rec, build_unsplittable, split_failed, SampleTree};
+use crate::lsm::bucket_io;
+use crate::lsm::build::build_in_mem_rec;
+use crate::lsm::build_stack::{advance_build_stack, BuildFrame};
+use crate::lsm::cell_dir::DirWriter;
+use crate::lsm::cell_merge::{CellMerge, CellOutcome};
+use crate::lsm::cell_plan;
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
-use crate::lsm::profile::LsmProfile;
-use crate::lsm::run::{self, fadvise_dontneed, io_err, run_paths, LsmRun};
+use crate::lsm::output::OutputWriter;
+use crate::lsm::profile::{LsmProfile, STEP_ROWS};
+use crate::lsm::run::{self, LsmRun};
+use crate::lsm::sample_tree::SampleTree;
+use crate::lsm::scan;
+use crate::lsm::temp_rows;
 
-pub(crate) const STEP_ROWS: usize = 2_048;
 
 pub(crate) enum StepOutcome {
     Progressed,
     Done(Box<LsmRun>),
 }
 
-struct SubSplit {
-    src_path: PathBuf,
-    reader: BufReader<File>,
-    remaining: usize,
-    stree: SampleTree,
-    buckets: Vec<(PathBuf, BufWriter<File>)>,
-    counts: Vec<usize>,
-    depth: usize,
-    split_depth: usize,
-}
-
-struct BuildFrame {
-    stree: SampleTree,
-    paths: Vec<PathBuf>,
-    counts: Vec<usize>,
-    roots: Vec<u32>,
-    next_b: usize,
-    depth: usize,
-    split: Option<SubSplit>,
-}
-
 enum JobPhase {
     Small,
+    Scan {
+        merge: Box<scan::ScanMerge>,
+        part_depth: usize,
+    },
     Partition {
         stree: SampleTree,
-        buckets: Vec<(PathBuf, BufWriter<File>)>,
+        buckets: temp_rows::BucketFiles,
         counts: Vec<usize>,
         part_depth: usize,
         run_idx: usize,
         leaf_idx: usize,
-        reader: Option<BufReader<File>>,
+        reader: Option<run::LeafStream>,
     },
     Build {
         stack: Vec<BuildFrame>,
+    },
+    Cells {
+        merge: Box<CellMerge>,
     },
     Finished,
 }
@@ -66,6 +58,8 @@ pub(crate) struct CompactionJob {
     inv_scale: Vec<f64>,
     total_rows: usize,
     out: Option<OutputWriter>,
+    cells_out: Option<DirWriter>,
+    writes_cells: bool,
     phase: JobPhase,
 }
 
@@ -79,39 +73,17 @@ impl CompactionJob {
         inv_scale: Vec<f64>,
         profile: LsmProfile,
     ) -> Result<Self, BpannError> {
-        fs::create_dir_all(&dir).map_err(io_err)?;
+        fs::create_dir_all(&dir).map_err(run::io_err)?;
         let total_rows: usize = in_runs.iter().map(|r| r.num_rows).sum();
-        let (path_nodes, path_leaves) = run_paths(&dir, gen_id);
-        let out = OutputWriter::new(&path_nodes, &path_leaves, layout)?;
-        let phase = if total_rows <= profile.sub_build_max() {
-            JobPhase::Small
-        } else {
-            let part_depth = profile.adaptive_compact_depth(total_rows);
-            let n_buckets = 1usize << part_depth;
-            let empty = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, 0);
-            let refs: Vec<&LsmRun> = in_runs.iter().collect();
-            let sample = bucket_io::sample_sources(
-                &empty,
-                &refs,
-                total_rows,
-                profile.sample_cap_for(n_buckets),
-            )?;
-            let stree = SampleTree::build(&sample, &inv_scale, part_depth);
-            let buckets = bucket_io::create_bucket_files_buf(
-                &dir,
-                n_buckets,
-                profile.compact_io_buf_for(n_buckets),
-            )?;
-            JobPhase::Partition {
-                stree,
-                buckets,
-                counts: vec![0; n_buckets],
-                part_depth,
-                run_idx: 0,
-                leaf_idx: 0,
-                reader: None,
-            }
-        };
+        let (path_nodes, path_leaves) = run::run_paths(&dir, gen_id);
+        let out = OutputWriter::with_format(
+            &path_nodes,
+            &path_leaves,
+            layout,
+            profile.run_format(total_rows),
+        )?;
+        let (phase, cells_out) = choose_phase(&in_runs, &out, &dir, total_rows, &inv_scale, profile)?;
+        let writes_cells = cells_out.is_some() || matches!(phase, JobPhase::Cells { .. });
         Ok(Self {
             level,
             in_runs,
@@ -124,6 +96,8 @@ impl CompactionJob {
             inv_scale,
             total_rows,
             out: Some(out),
+            cells_out,
+            writes_cells,
             phase,
         })
     }
@@ -131,27 +105,20 @@ impl CompactionJob {
     pub(crate) fn step(&mut self) -> Result<(StepOutcome, usize), BpannError> {
         match &mut self.phase {
             JobPhase::Small => self.step_small(),
+            JobPhase::Scan { .. } => self.step_scan(),
             JobPhase::Partition { .. } => self.step_partition(),
             JobPhase::Build { .. } => self.step_build(),
+            JobPhase::Cells { .. } => self.step_cells(),
             JobPhase::Finished => Ok((StepOutcome::Progressed, 0)),
         }
     }
 
     fn finish_run(&mut self, root: u32, work: usize) -> Result<(StepOutcome, usize), BpannError> {
         let out = self.out.take().expect("output writer");
-        let (num_nodes, num_leaves, bbox_min, bbox_max) = out.finish()?;
+        self.cells_out.take().map(DirWriter::finish).transpose()?;
+        let mut run = out.into_run(self.total_rows, root)?;
+        run.has_cells = self.writes_cells;
         self.phase = JobPhase::Finished;
-        let run = LsmRun::open(
-            self.path_nodes.clone(),
-            self.path_leaves.clone(),
-            self.layout,
-            self.total_rows,
-            num_nodes,
-            num_leaves,
-            root,
-            bbox_min,
-            bbox_max,
-        )?;
         for old in self.in_runs.drain(..) {
             old.delete_files();
         }
@@ -177,6 +144,40 @@ impl CompactionJob {
         self.finish_run(root, work)
     }
 
+    fn step_scan(&mut self) -> Result<(StepOutcome, usize), BpannError> {
+        let JobPhase::Scan { merge, .. } = &mut self.phase else {
+            return Ok((StepOutcome::Progressed, 0));
+        };
+        let out = self.out.as_mut().expect("output writer");
+        match merge.step(&self.in_runs, &self.inv_scale, out, STEP_ROWS, self.cells_out.as_mut())? {
+            scan::ScanOutcome::Progressed(work) => Ok((StepOutcome::Progressed, work)),
+            scan::ScanOutcome::Built(root) => self.finish_run(root, 512),
+            scan::ScanOutcome::TooSkewed => {
+                self.scan_to_partition()?;
+                Ok((StepOutcome::Progressed, 512))
+            }
+        }
+    }
+
+    fn step_cells(&mut self) -> Result<(StepOutcome, usize), BpannError> {
+        let JobPhase::Cells { merge } = &mut self.phase else {
+            return Ok((StepOutcome::Progressed, 0));
+        };
+        let out = self.out.as_mut().expect("output writer");
+        match merge.step(&self.in_runs, &self.inv_scale, out)? {
+            CellOutcome::Progressed(work) => Ok((StepOutcome::Progressed, work)),
+            CellOutcome::Built(root) if merge.rows_out() == self.total_rows => self.finish_run(root, 512),
+            CellOutcome::Built(_) => Err(BpannError::InvalidParameter("cell merge lost rows".into())),
+        }
+    }
+
+    fn scan_to_partition(&mut self) -> Result<(), BpannError> {
+        if let JobPhase::Scan { merge, part_depth } = std::mem::replace(&mut self.phase, JobPhase::Finished) {
+            self.phase = partition_phase(&self.dir, merge.into_tree(), part_depth, self.profile)?;
+        }
+        Ok(())
+    }
+
     fn step_partition(&mut self) -> Result<(StepOutcome, usize), BpannError> {
         let JobPhase::Partition {
             stree,
@@ -193,6 +194,8 @@ impl CompactionJob {
         let mut buf = vec![0u8; self.layout.page_bytes];
         let mut tmp =
             RowBatch::with_capacity(self.layout.num_dim, self.layout.num_metrics, self.layout.capacity);
+        let mut dest = Vec::with_capacity(self.layout.capacity);
+        let mut groups = temp_rows::Groups::default();
         let mut done_rows = 0usize;
         while *run_idx < self.in_runs.len() && done_rows < STEP_ROWS {
             let run = &self.in_runs[*run_idx];
@@ -204,25 +207,20 @@ impl CompactionJob {
                 continue;
             }
             if reader.is_none() {
-                let f = File::open(&run.path_leaves).map_err(io_err)?;
-                *reader = Some(BufReader::with_capacity(256 * 1024, f));
+                *reader = Some(run.leaf_stream()?);
             }
-            reader.as_mut().unwrap().read_exact(&mut buf).map_err(io_err)?;
+            reader.as_mut().unwrap().next_leaf(run, &mut buf)?;
             tmp.clear();
             unpack_leaf(&run.layout, &buf, &mut tmp);
-            for i in 0..tmp.len() {
-                let x = tmp.x_row(i);
-                let b = stree.route(x, tmp.ids[i]);
-                bucket_io::write_raw_row(&mut buckets[b].1, tmp.ids[i], x, tmp.y_row(i))?;
-                counts[b] += 1;
-            }
+            dest.clear();
+            dest.extend((0..tmp.len()).map(|i| stree.route(tmp.x_row(i), tmp.ids[i])));
+            groups.write_leaf(buckets, counts, &run.layout, &buf, &tmp, &dest)?;
             done_rows += tmp.len();
             *leaf_idx += 1;
             if (*leaf_idx).is_multiple_of(2048) {
                 bucket_io::flush_bucket_writeback(buckets)?;
                 if let Some(r) = reader.as_ref() {
-                    let done_bytes = (*leaf_idx as u64) * (run.layout.page_bytes as u64);
-                    fadvise_dontneed(r.get_ref(), 0, done_bytes);
+                    r.release_consumed(run, *leaf_idx);
                 }
             }
         }
@@ -236,17 +234,8 @@ impl CompactionJob {
                 ..
             } = prev
             {
-                let n_buckets = counts.len();
                 let paths = bucket_io::flush_buckets(buckets)?;
-                let frame = BuildFrame {
-                    stree,
-                    paths,
-                    counts,
-                    roots: vec![0; n_buckets],
-                    next_b: 0,
-                    depth: part_depth,
-                    split: None,
-                };
+                let frame = BuildFrame::new(stree, paths, counts, part_depth);
                 self.phase = JobPhase::Build { stack: vec![frame] };
             }
         }
@@ -262,12 +251,25 @@ impl CompactionJob {
                 return Ok((StepOutcome::Progressed, 0));
             };
             let out = self.out.as_mut().expect("output writer");
-            advance_build_stack(stack, &self.dir, d, m, &self.inv_scale, profile, out)?
+            let cells = self.cells_out.as_mut();
+            advance_build_stack(stack, &self.dir, d, m, &self.inv_scale, profile, out, cells)?
         };
         if let Some(root) = finished_root {
             return self.finish_run(root, work);
         }
         Ok((StepOutcome::Progressed, work))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn phase_name(&self) -> &'static str {
+        match self.phase {
+            JobPhase::Small => "small",
+            JobPhase::Scan { .. } => "scan",
+            JobPhase::Partition { .. } => "partition",
+            JobPhase::Build { .. } => "build",
+            JobPhase::Cells { .. } => "cells",
+            JobPhase::Finished => "finished",
+        }
     }
 
     pub(crate) fn abort_into_runs(mut self) -> Vec<LsmRun> {
@@ -286,22 +288,11 @@ impl CompactionJob {
                     let _ = fs::remove_file(p);
                 }
             }
-            JobPhase::Build { stack } => {
-                for frame in stack {
-                    for p in frame.paths {
-                        let _ = fs::remove_file(p);
-                    }
-                    if let Some(sub) = frame.split {
-                        let _ = fs::remove_file(sub.src_path);
-                        for (p, _) in sub.buckets {
-                            let _ = fs::remove_file(p);
-                        }
-                    }
-                }
-            }
-            JobPhase::Small | JobPhase::Finished => {}
+            JobPhase::Build { stack } => stack.into_iter().for_each(BuildFrame::remove_temp_files),
+            JobPhase::Small | JobPhase::Scan { .. } | JobPhase::Cells { .. } | JobPhase::Finished => {}
         }
         self.out.take();
+        self.cells_out.take();
         run::remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
     }
@@ -313,124 +304,137 @@ impl Drop for CompactionJob {
     }
 }
 
-fn step_sub_split(sub: &mut SubSplit, d: usize, m: usize) -> Result<(bool, usize), BpannError> {
-    let take = sub.remaining.min(STEP_ROWS);
-    let mut x = vec![0.0f64; d];
-    let mut y = vec![0.0f64; m];
-    for _ in 0..take {
-        let id = bucket_io::read_raw_row(&mut sub.reader, &mut x, &mut y)?;
-        let b = sub.stree.route(&x, id);
-        bucket_io::write_raw_row(&mut sub.buckets[b].1, id, &x, &y)?;
-        sub.counts[b] += 1;
-    }
-    sub.remaining -= take;
-    if sub.remaining > 0 && sub.remaining % 32_768 < STEP_ROWS {
-        bucket_io::flush_bucket_writeback(&mut sub.buckets)?;
-    }
-    Ok((sub.remaining == 0, take.max(512)))
-}
-
-fn finish_sub_split(
-    sub: SubSplit,
-    inv_scale: &[f64],
-    out: &mut OutputWriter,
-) -> Result<Result<BuildFrame, u32>, BpannError> {
-    let n_buckets = sub.counts.len();
-    let paths = bucket_io::flush_buckets(sub.buckets)?;
-    let total: usize = sub.counts.iter().sum();
-    let max_c = sub.counts.iter().copied().max().unwrap_or(0);
-    if split_failed(max_c, total) || sub.depth >= 24 {
-        for p in &paths {
-            let _ = fs::remove_file(p);
-        }
-        return Ok(Err(build_unsplittable(&sub.src_path, total, inv_scale, out)?));
-    }
-    let _ = fs::remove_file(&sub.src_path);
-    Ok(Ok(BuildFrame {
-        stree: sub.stree,
-        paths,
-        counts: sub.counts,
-        roots: vec![0; n_buckets],
-        next_b: 0,
-        depth: sub.depth + sub.split_depth,
-        split: None,
-    }))
-}
-
-fn advance_build_stack(
-    stack: &mut Vec<BuildFrame>,
+fn choose_phase(
+    in_runs: &[LsmRun],
+    out: &OutputWriter,
     dir: &Path,
-    d: usize,
-    m: usize,
+    total_rows: usize,
     inv_scale: &[f64],
     profile: LsmProfile,
-    out: &mut OutputWriter,
-) -> Result<(Option<u32>, usize), BpannError> {
-    let Some(frame) = stack.last_mut() else {
-        return Ok((None, 0));
+) -> Result<(JobPhase, Option<DirWriter>), BpannError> {
+    if total_rows <= profile.sub_build_max() {
+        return Ok((JobPhase::Small, None));
+    }
+    if let Some(merge) = cell_plan::cell_merge(profile, in_runs, out, inv_scale)? {
+        return Ok((JobPhase::Cells { merge: Box::new(merge) }, None));
+    }
+    let part_depth = profile.adaptive_compact_depth(total_rows);
+    let n_buckets = 1usize << part_depth;
+    let empty = RowBatch::with_capacity(out.layout.num_dim, out.layout.num_metrics, 0);
+    let refs: Vec<&LsmRun> = in_runs.iter().collect();
+    let sample = bucket_io::sample_sources(&empty, &refs, total_rows, profile.sample_cap_for(n_buckets))?;
+    let scan = scan::scan_beats_temp_files(in_runs, n_buckets);
+    let dyadic = cell_plan::dyadic_tree(profile, in_runs, &sample, total_rows, inv_scale)
+        .filter(|t| !scan || t.num_buckets() <= scan::SCAN_MAX_BUCKETS);
+    let cells_out = match dyadic.as_ref().and_then(|t| t.grid.as_ref()) {
+        Some(grid) => Some(DirWriter::create(&run::cells_path(out.path_nodes()), grid)?),
+        None => None,
     };
-    if let Some(sub) = frame.split.as_mut() {
-        let (done, work) = step_sub_split(sub, d, m)?;
-        if done {
-            let sub = frame.split.take().unwrap();
-            match finish_sub_split(sub, inv_scale, out)? {
-                Ok(child) => stack.push(child),
-                Err(root) => {
-                    let b = frame.next_b;
-                    frame.roots[b] = root;
-                    frame.next_b += 1;
-                }
-            }
-        }
-        return Ok((None, work));
-    }
-    let frame_buckets = frame.counts.len();
-    while frame.next_b < frame_buckets && frame.counts[frame.next_b] == 0 {
-        let b = frame.next_b;
-        let _ = fs::remove_file(&frame.paths[b]);
-        let empty = RowBatch::with_capacity(d, m, 0);
-        frame.roots[b] = out.emit_leaf(&empty, &[])?;
-        frame.next_b += 1;
-    }
-    if frame.next_b >= frame_buckets {
-        let done = stack.pop().unwrap();
-        let root = done.stree.stitch(done.stree.root, &done.roots, out)?;
-        if let Some(parent) = stack.last_mut() {
-            let pb = parent.next_b;
-            parent.roots[pb] = root;
-            parent.next_b += 1;
-            return Ok((None, 512));
-        }
-        return Ok((Some(root), 512));
-    }
-    let b = frame.next_b;
-    let count = frame.counts[b];
-    if count <= profile.sub_build_max() {
-        let batch = bucket_io::read_raw_batch(&frame.paths[b], d, m, count)?;
-        let _ = fs::remove_file(&frame.paths[b]);
-        let mut idx: Vec<usize> = (0..batch.len()).collect();
-        frame.roots[b] = build_in_mem_rec(&batch, &mut idx, inv_scale, out)?;
-        frame.next_b += 1;
-        return Ok((None, count.max(512)));
-    }
-    let path = frame.paths[b].clone();
-    let split_depth = profile.adaptive_compact_depth(count);
-    let n_buckets = 1usize << split_depth;
-    let sample =
-        bucket_io::sample_raw_file(&path, d, m, count, profile.sample_cap_for(n_buckets))?;
-    let stree = SampleTree::build(&sample, inv_scale, split_depth);
-    let io_buf = profile.compact_io_buf_for(n_buckets);
-    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, io_buf)?;
-    let f = File::open(&path).map_err(io_err)?;
-    frame.split = Some(SubSplit {
-        src_path: path,
-        reader: BufReader::with_capacity(io_buf * 4, f),
-        remaining: count,
+    let stree = dyadic.unwrap_or_else(|| SampleTree::build(&sample, inv_scale, part_depth));
+    let phase = if scan {
+        let n = if stree.is_dyadic() { stree.num_buckets() } else { n_buckets };
+        JobPhase::Scan { merge: Box::new(scan::ScanMerge::new(stree, n, profile.sub_build_max())), part_depth }
+    } else {
+        partition_phase(dir, stree, part_depth, profile)?
+    };
+    Ok((phase, cells_out))
+}
+
+fn partition_phase(
+    dir: &Path,
+    stree: SampleTree,
+    part_depth: usize,
+    profile: LsmProfile,
+) -> Result<JobPhase, BpannError> {
+    let n_buckets = if stree.is_dyadic() { stree.num_buckets() } else { 1usize << part_depth };
+    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, profile.compact_io_buf_for(n_buckets))?;
+    Ok(JobPhase::Partition {
         stree,
         buckets,
         counts: vec![0; n_buckets],
-        depth: frame.depth,
-        split_depth,
-    });
-    Ok((None, 1024))
+        part_depth,
+        run_idx: 0,
+        leaf_idx: 0,
+        reader: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat, RunMedium};
+    use crate::lsm::build::build_run;
+    use tempfile::TempDir;
+
+    fn uniform(seed: u64, rows: usize, id0: usize) -> RowBatch {
+        let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut batch = RowBatch::with_capacity(4, 1, rows);
+        for i in 0..rows {
+            let x = [next(), next() * 3.0, next(), next()];
+            batch.push((id0 + i) as u32, &x, &[next()]);
+        }
+        batch
+    }
+
+    fn merged_files(force_partition: bool) -> Vec<(String, Vec<u8>)> {
+        let dir = TempDir::new().unwrap();
+        let layout = LeafLayout::new(4, 1);
+        let inv = vec![1.0, 0.5, 1.0, 2.0];
+        let disk = RunFormat {
+            medium: RunMedium::Disk,
+            fill: LeafFill::Full,
+            nodes: NodeLayout::Blocked,
+        };
+        let per = 32_768;
+        let runs: Vec<LsmRun> = (0..8u64)
+            .map(|r| {
+                let rows = uniform(r + 1, per, r as usize * per);
+                build_run(dir.path(), r, layout, &rows, &[], &inv, disk).unwrap()
+            })
+            .collect();
+        let mut job =
+            CompactionJob::start(1, runs, dir.path().to_path_buf(), 99, layout, inv, LsmProfile::Lnn)
+                .unwrap();
+        assert!(matches!(job.phase, JobPhase::Scan { .. }));
+        if force_partition {
+            job.scan_to_partition().unwrap();
+            assert!(matches!(job.phase, JobPhase::Partition { .. }));
+        }
+        let run = loop {
+            if let (StepOutcome::Done(run), _) = job.step().unwrap() {
+                break run;
+            }
+        };
+        assert_eq!(run.num_rows, 8 * per);
+        drop(run);
+        let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), fs::read(&p).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn scanning_cached_inputs_writes_the_same_run_as_partitioning_through_temp_files() {
+        let scanned = merged_files(false);
+        let partitioned = merged_files(true);
+        assert!(!scanned.is_empty());
+        assert!(scanned.iter().all(|(name, _)| !name.starts_with("lsm_tmp_")));
+        assert_eq!(scanned.len(), partitioned.len());
+        for (a, b) in scanned.iter().zip(&partitioned) {
+            assert_eq!(a.0, b.0);
+            if a.1 != b.1 {
+                let first = a.1.iter().zip(&b.1).position(|(x, y)| x != y);
+                panic!("{} differs: len {} vs {}, first diff at {:?}", a.0, a.1.len(), b.1.len(), first);
+            }
+        }
+    }
 }

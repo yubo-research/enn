@@ -1,260 +1,45 @@
-use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::BpannError;
-use crate::lsm::leaf::{pack_leaf, unpack_leaf, LeafLayout, RowBatch};
-use crate::lsm::run::{self, io_err, KdNode, LsmRun, LEAF_BIT};
+pub(crate) use crate::lsm::page_sink::RunMedium;
+use crate::lsm::leaf::{unpack_leaf, RowBatch};
+use crate::lsm::run::{self, io_err, LsmRun};
 
 pub(crate) const SAMPLE_CAP: usize = 4_096;
 pub(crate) const IO_BUF_BYTES: usize = 32 * 1024;
+const SAMPLE_PREFETCH_LEAVES: usize = 1024;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct OutputWriter {
-    pub(crate) layout: LeafLayout,
-    path_nodes: PathBuf,
-    band_writers: Vec<BufWriter<File>>,
-    band_counts: Vec<u32>,
-    pending_heights: HashMap<u32, u32>,
-    leaves_writer: BufWriter<File>,
-    num_leaves: u32,
-    leaf_buf: Vec<u8>,
-    bbox_min: Vec<f64>,
-    bbox_max: Vec<f64>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeafFill {
+    Median,
+    Full,
 }
 
-impl OutputWriter {
-    pub(crate) fn new(
-        path_nodes: &Path,
-        path_leaves: &Path,
-        layout: LeafLayout,
-    ) -> Result<Self, BpannError> {
-        run::remove_node_files(path_nodes);
-        let nf = create_truncated(path_nodes)?;
-        let lf = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(path_leaves)
-            .map_err(io_err)?;
-        Ok(Self {
-            layout,
-            path_nodes: path_nodes.to_path_buf(),
-            band_writers: vec![BufWriter::with_capacity(32 * 1024, nf)],
-            band_counts: vec![0],
-            pending_heights: HashMap::new(),
-            leaves_writer: BufWriter::with_capacity(32 * 1024, lf),
-            num_leaves: 0,
-            leaf_buf: vec![0u8; layout.page_bytes],
-            bbox_min: vec![f64::INFINITY; layout.num_dim],
-            bbox_max: vec![f64::NEG_INFINITY; layout.num_dim],
-        })
-    }
-
-    pub(crate) fn emit_leaf(&mut self, batch: &RowBatch, indices: &[usize]) -> Result<u32, BpannError> {
-        let d = self.layout.num_dim;
-        for &idx in indices {
-            let x = batch.x_row(idx);
-            for (j, &xj) in x.iter().enumerate().take(d) {
-                if xj < self.bbox_min[j] {
-                    self.bbox_min[j] = xj;
-                }
-                if xj > self.bbox_max[j] {
-                    self.bbox_max[j] = xj;
-                }
-            }
-        }
-        pack_leaf(&self.layout, batch, indices, &mut self.leaf_buf);
-        self.leaves_writer.write_all(&self.leaf_buf).map_err(io_err)?;
-        let id = self.num_leaves;
-        self.num_leaves += 1;
-        if self.num_leaves.is_multiple_of(1024) {
-            self.leaves_writer.flush().map_err(io_err)?;
-            let f = self.leaves_writer.get_ref();
-            run::advise_writeback(f);
-            let written = (self.num_leaves as usize) * self.layout.page_bytes;
-            if written > run::COLD_RUN_BYTES {
-                let release_end = ((self.num_leaves - 1024) as u64) * (self.layout.page_bytes as u64);
-                run::fadvise_dontneed(f, 0, release_end);
-            }
-        }
-        Ok(id | LEAF_BIT)
-    }
-
-    fn take_height(&mut self, child: u32) -> u32 {
-        if child & LEAF_BIT != 0 {
-            0
-        } else {
-            self.pending_heights.remove(&child).unwrap_or(0)
-        }
-    }
-
-    fn band_writer(&mut self, band: usize) -> Result<&mut BufWriter<File>, BpannError> {
-        while self.band_writers.len() <= band {
-            let path = run::band_path(&self.path_nodes, self.band_writers.len());
-            let f = create_truncated(&path)?;
-            self.band_writers.push(BufWriter::with_capacity(8 * 1024, f));
-            self.band_counts.push(0);
-        }
-        Ok(&mut self.band_writers[band])
-    }
-
-    pub(crate) fn push_node(&mut self, node: KdNode) -> Result<u32, BpannError> {
-        let height = 1 + self.take_height(node.left).max(self.take_height(node.right));
-        let band = (((height - 1) / run::BAND_LEVELS) as usize).min(run::MAX_BANDS - 1);
-        let bytes = unsafe {
-            std::slice::from_raw_parts(&node as *const KdNode as *const u8, run::NODE_BYTES)
-        };
-        self.band_writer(band)?.write_all(bytes).map_err(io_err)?;
-        let id = run::band_node_id(band, self.band_counts[band]);
-        self.band_counts[band] += 1;
-        self.pending_heights.insert(id, height);
-        Ok(id)
-    }
-
-    pub(crate) fn finish(mut self) -> Result<(usize, usize, Vec<f64>, Vec<f64>), BpannError> {
-        self.leaves_writer.flush().map_err(io_err)?;
-        let leaves_bytes = (self.num_leaves as usize) * self.layout.page_bytes;
-        if leaves_bytes > run::COLD_RUN_BYTES {
-            if let Ok(f) = self.leaves_writer.into_inner() {
-                run::advise_writeback(&f);
-                run::fadvise_dontneed(&f, 0, 0);
-            }
-        }
-        for w in &mut self.band_writers {
-            w.flush().map_err(io_err)?;
-        }
-        let num_nodes: usize = self.band_counts.iter().map(|&c| c as usize).sum();
-        Ok((
-            num_nodes,
-            self.num_leaves as usize,
-            self.bbox_min,
-            self.bbox_max,
-        ))
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeLayout {
+    Banded,
+    Blocked,
 }
 
-fn create_truncated(path: &Path) -> Result<File, BpannError> {
-    OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(path)
-        .map_err(io_err)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RunFormat {
+    pub(crate) medium: RunMedium,
+    pub(crate) fill: LeafFill,
+    pub(crate) nodes: NodeLayout,
 }
 
-pub(crate) const fn raw_row_bytes(num_dim: usize, num_metrics: usize) -> usize {
-    4 + 4 * num_dim + 8 * num_metrics
-}
-
-const RAW_STACK_BYTES: usize = 4 + 4 * 64 + 8 * 8;
-
-fn encode_raw_row(buf: &mut [u8], id: u32, x: &[f64], y: &[f64]) {
-    buf[0..4].copy_from_slice(&id.to_le_bytes());
-    let mut off = 4;
-    for &xj in x {
-        buf[off..off + 4].copy_from_slice(&(xj as f32).to_le_bytes());
-        off += 4;
-    }
-    for &yj in y {
-        buf[off..off + 8].copy_from_slice(&yj.to_le_bytes());
-        off += 8;
-    }
-}
-
-fn decode_raw_row(raw: &[u8], x: &mut [f64], y: &mut [f64]) -> u32 {
-    let d = x.len();
-    for (j, slot) in x.iter_mut().enumerate() {
-        let off = 4 + j * 4;
-        *slot = f64::from(f32::from_le_bytes(raw[off..off + 4].try_into().unwrap()));
-    }
-    for (j, slot) in y.iter_mut().enumerate() {
-        let off = 4 + d * 4 + j * 8;
-        *slot = f64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-    }
-    u32::from_le_bytes(raw[0..4].try_into().unwrap())
-}
-
-pub(crate) fn write_raw_row(
-    w: &mut BufWriter<File>,
-    id: u32,
-    x: &[f64],
-    y: &[f64],
-) -> Result<(), BpannError> {
-    let n = raw_row_bytes(x.len(), y.len());
-    if n <= RAW_STACK_BYTES {
-        let mut raw = [0u8; RAW_STACK_BYTES];
-        encode_raw_row(&mut raw[..n], id, x, y);
-        return w.write_all(&raw[..n]).map_err(io_err);
-    }
-    let mut big = vec![0u8; n];
-    encode_raw_row(&mut big, id, x, y);
-    w.write_all(&big).map_err(io_err)
-}
-
-pub(crate) fn read_raw_row(
-    r: &mut BufReader<File>,
-    x: &mut [f64],
-    y: &mut [f64],
-) -> Result<u32, BpannError> {
-    let mut raw = [0u8; RAW_STACK_BYTES];
-    let n = raw_row_bytes(x.len(), y.len());
-    if n <= RAW_STACK_BYTES {
-        r.read_exact(&mut raw[..n]).map_err(io_err)?;
-        return Ok(decode_raw_row(&raw[..n], x, y));
-    }
-    let mut big = vec![0u8; n];
-    r.read_exact(&mut big).map_err(io_err)?;
-    Ok(decode_raw_row(&big, x, y))
-}
-
-pub(crate) fn read_raw_batch(
-    path: &Path,
-    num_dim: usize,
-    num_metrics: usize,
-    count: usize,
-) -> Result<RowBatch, BpannError> {
-    let f = File::open(path).map_err(io_err)?;
-    let mut r = BufReader::with_capacity(IO_BUF_BYTES, f);
-    let mut batch = RowBatch::with_capacity(num_dim, num_metrics, count);
-    let mut x = vec![0.0f64; num_dim];
-    let mut y = vec![0.0f64; num_metrics];
-    for _ in 0..count {
-        let id = read_raw_row(&mut r, &mut x, &mut y)?;
-        batch.push(id, &x, &y);
-    }
-    Ok(batch)
-}
-
-pub(crate) fn sample_raw_file(
-    path: &Path,
-    num_dim: usize,
-    num_metrics: usize,
-    count: usize,
-    sample_cap: usize,
-) -> Result<RowBatch, BpannError> {
-    let mut f = File::open(path).map_err(io_err)?;
-    let row_bytes = raw_row_bytes(num_dim, num_metrics) as u64;
-    let stride = (count / sample_cap).max(1);
-    let want = sample_cap.min(count);
-    let mut batch = RowBatch::with_capacity(num_dim, num_metrics, want);
-    let mut raw = vec![0u8; row_bytes as usize];
-    let mut x = vec![0.0f64; num_dim];
-    let mut y = vec![0.0f64; num_metrics];
-    for k in 0..want {
-        let idx = k * stride;
-        if idx >= count {
-            break;
-        }
-        f.seek(SeekFrom::Start((idx as u64) * row_bytes)).map_err(io_err)?;
-        f.read_exact(&mut raw).map_err(io_err)?;
-        let id = decode_raw_row(&raw, &mut x, &mut y);
-        batch.push(id, &x, &y);
-    }
-    Ok(batch)
+#[cfg(test)]
+impl RunFormat {
+    pub(crate) const DISK_MEDIAN: Self = Self {
+        medium: RunMedium::Disk,
+        fill: LeafFill::Median,
+        nodes: NodeLayout::Banded,
+    };
 }
 
 pub(crate) fn create_bucket_files(
@@ -290,8 +75,10 @@ pub(crate) fn flush_bucket_writeback(
 ) -> Result<(), BpannError> {
     for (_, w) in buckets.iter_mut() {
         w.flush().map_err(io_err)?;
-        run::advise_writeback(w.get_ref());
-        run::fadvise_dontneed(w.get_ref(), 0, 0);
+        let len = w.get_ref().metadata().map_err(io_err)?.len();
+        let whole_pages = len - len % run::WRITEBACK_PAGE;
+        run::advise_writeback_range(w.get_ref(), whole_pages);
+        run::fadvise_dontneed(w.get_ref(), 0, whole_pages);
     }
     Ok(())
 }
@@ -337,9 +124,15 @@ pub(crate) fn sample_sources(
             .clamp(1, run.num_leaves);
         let per_leaf = quota.div_ceil(n_read);
         buf.resize(run.layout.page_bytes, 0);
+        let leaf_of = |j: usize| (j * run.num_leaves / n_read) as u32;
+        let mut ahead = 0;
         for j in 0..n_read {
-            let leaf_id = j * run.num_leaves / n_read;
-            run.read_leaf(leaf_id as u32, &mut buf)?;
+            while ahead < n_read && ahead < j + SAMPLE_PREFETCH_LEAVES {
+                run.prefetch_range(run.leaf_range(leaf_of(ahead)));
+                ahead += 1;
+            }
+            let leaf_id = leaf_of(j);
+            run.read_leaf(leaf_id, &mut buf)?;
             tmp.clear();
             unpack_leaf(&run.layout, &buf, &mut tmp);
             let take = per_leaf.min(tmp.len());
@@ -355,7 +148,11 @@ pub(crate) fn sample_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsm::build::{build_run, SampleTree};
+    use crate::lsm::leaf::LeafLayout;
+    use crate::lsm::output::OutputWriter;
+    use crate::lsm::run::{KdNode, LEAF_BIT};
+    use crate::lsm::build::build_run;
+    use crate::lsm::sample_tree::SampleTree;
     use tempfile::TempDir;
 
     fn push_complete(out: &mut OutputWriter, height: u32, next_leaf: &mut u32) -> u32 {
@@ -397,22 +194,57 @@ mod tests {
         let height = 2 * run::BAND_LEVELS + 2;
         let mut next_leaf = 0;
         let root = push_complete(&mut out, height, &mut next_leaf);
-        let (num_nodes, _, _, _) = out.finish().unwrap();
-        assert_eq!(num_nodes, (1usize << height) - 1);
+        let opened = out.into_run(0, root).unwrap();
+        assert_eq!(opened.num_nodes, (1usize << height) - 1);
         assert_eq!(run::node_band(root), 2);
         let bottom = (1usize << height) - (1usize << (height - run::BAND_LEVELS));
         let band0 = std::fs::metadata(&pn).unwrap().len() as usize;
         assert_eq!(band0, bottom * run::NODE_BYTES);
         assert!(run::band_path(&pn, 2).exists() && !run::band_path(&pn, 3).exists());
-        let opened = LsmRun::open(
-            pn.clone(), pl, layout, 0, num_nodes, 0, root, vec![], vec![],
-        )
-        .unwrap();
         let mut leaves = 0;
         check_subtree(&opened, root, height, &mut leaves);
         assert_eq!(leaves, next_leaf);
         opened.delete_files();
         assert!(!run::band_path(&pn, 1).exists() && !pn.exists());
+    }
+
+    fn leaf_pages(run: &LsmRun) -> Vec<Vec<u8>> {
+        (0..run.num_leaves as u32)
+            .map(|leaf| {
+                let mut buf = vec![0u8; run.layout.page_bytes];
+                run.read_leaf(leaf, &mut buf).unwrap();
+                buf
+            })
+            .collect()
+    }
+
+    #[test]
+    fn memory_run_matches_disk_run_writes_no_file_and_persists() {
+        let dir = TempDir::new().unwrap();
+        let layout = LeafLayout::new(2, 1);
+        let batch = uniform_batch(3, 5_000);
+        let inv_scale = [1.0, 1.0];
+        let disk = build_run(dir.path(), 1, layout, &batch, &[], &inv_scale, RunFormat::DISK_MEDIAN).unwrap();
+        let mem = build_run(dir.path(), 2, layout, &batch, &[], &inv_scale, RunFormat { medium: RunMedium::Memory, fill: LeafFill::Median, nodes: NodeLayout::Banded }).unwrap();
+        assert!(mem.is_in_memory() && !disk.is_in_memory());
+        assert!(!mem.path_leaves.exists() && !mem.path_nodes.exists());
+        assert!(mem.memory_page_bytes() >= mem.num_leaves * layout.page_bytes);
+        assert_eq!((mem.num_nodes, mem.num_leaves, mem.root), (disk.num_nodes, disk.num_leaves, disk.root));
+        assert_eq!(leaf_pages(&mem), leaf_pages(&disk));
+        for id in 0..mem.num_nodes as u32 {
+            let (a, b) = (mem.node(id), disk.node(id));
+            assert_eq!((a.split_val, a.left, a.right, a.dim), (b.split_val, b.left, b.right, b.dim));
+        }
+        let mut stream = mem.leaf_stream().unwrap();
+        let mut buf = vec![0u8; layout.page_bytes];
+        stream.next_leaf(&mem, &mut buf).unwrap();
+        assert_eq!(buf, leaf_pages(&disk)[0]);
+        mem.delete_files();
+        let mut persisted = mem;
+        persisted.persist_to_disk().unwrap();
+        assert!(!persisted.is_in_memory() && persisted.path_leaves.exists());
+        assert_eq!(leaf_pages(&persisted), leaf_pages(&disk));
+        assert_eq!(persisted.node(persisted.root).split_val, disk.node(disk.root).split_val);
     }
 
     fn uniform_batch(seed: u64, rows: usize) -> RowBatch {
@@ -439,7 +271,7 @@ mod tests {
         let runs: Vec<LsmRun> = batches
             .iter()
             .enumerate()
-            .map(|(g, b)| build_run(dir.path(), g as u64, layout, b, &[], &inv_scale).unwrap())
+            .map(|(g, b)| build_run(dir.path(), g as u64, layout, b, &[], &inv_scale, RunFormat::DISK_MEDIAN).unwrap())
             .collect();
         let refs: Vec<&LsmRun> = runs.iter().collect();
         let empty = RowBatch::with_capacity(2, 1, 0);

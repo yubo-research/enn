@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import resource
 import time
 from dataclasses import asdict, dataclass
 from typing import TextIO
@@ -25,7 +26,7 @@ from evals.harness.o1_measure import (
 from evals.harness.o1_workloads import Workload, queries, rows
 from evals.harness.scaling_fit import ShapeFit, shape_fit
 from evals.harness.work_dirs import scoped_work_dir
-from ops.cgroup import cgroup_limits, cgroup_mib, cgroup_stat_mib
+from ops.cgroup import cgroup_limits, cgroup_mib, cgroup_stall_seconds, cgroup_stat_mib
 from ops.stress import DRAW_FLAGS, STRESS_QUERY_N
 
 MODEL = "bpann_disk_auto"
@@ -33,8 +34,10 @@ STORES = tuple(s.value for s in ENNStore)
 O1_KINDS = ("", "graph", "lsm", "hlsm")
 O1_KIND_ENV = "ENN_O1_KIND"
 PATTERN_KINDS = {"uniform": "uniform", "optimizer": "trajectory"}
+GRID_MAX_N = 10**9
+DEFAULT_MAX_N = 10**8
 N_GRID: tuple[int, ...] = tuple(
-    m * 10**e for e in range(9) for m in (1, 3) if m * 10**e <= 10**8
+    m * 10**e for e in range(10) for m in (1, 3) if m * 10**e <= GRID_MAX_N
 )
 DEFAULT_NUM_DIM = 10
 DEFAULT_NUM_DRAWS = 10
@@ -57,6 +60,9 @@ LINEAR_SHAPES: dict[str, tuple[str, ...]] = {
 LARGER_METRICS = frozenset({"loglik"})
 DECADE_METRICS = (
     "add_row_s",
+    "add_row_user_s",
+    "add_row_sys_s",
+    "add_row_io_stall_s",
     "post_s",
     "draw_s",
     "add_per_row_read_bytes",
@@ -70,7 +76,7 @@ TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
 @dataclass(frozen=True)
 class LnNConfig:
     pattern: str = "uniform"
-    max_n: int = N_GRID[-1]
+    max_n: int = DEFAULT_MAX_N
     num_dim: int = DEFAULT_NUM_DIM
     num_test: int = STRESS_QUERY_N
     num_draws: int = DEFAULT_NUM_DRAWS
@@ -129,6 +135,12 @@ def _scoped_o1_kind(o1_kind: str):
         _set_o1_kind_env(prev)
 
 
+def time_counters() -> dict[str, float]:
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    stalls = {f"{k}_stall_s": v for k, v in cgroup_stall_seconds().items()}
+    return {"user_s": usage.ru_utime, "sys_s": usage.ru_stime, **stalls}
+
+
 class LnNRun:
     def __init__(self, config: LnNConfig, work_dir: str) -> None:
         self.config = config
@@ -158,20 +170,25 @@ class LnNRun:
     def num_rows(self) -> int:
         return 0 if self.model is None else len(self.model)
 
-    def add_to(self, n: int) -> float:
-        elapsed = 0.0
-        for _, x, y in rows(self.config.workload, self.num_rows(), n):
-            t0 = time.perf_counter()
-            if self.model is None:
-                self.model = self.build(x, y)
-            else:
-                self.model.add(x, y)
+    def add_to(self, n: int) -> tuple[float, dict[str, float]]:
+        elapsed, spent = 0.0, dict.fromkeys(time_counters(), 0.0)
+
+        def timed(step) -> None:
+            nonlocal elapsed
+            c0, t0 = time_counters(), time.perf_counter()
+            step()
             elapsed += time.perf_counter() - t0
-        t0 = time.perf_counter()
-        self.model.ensure_index_sync()
-        elapsed += time.perf_counter() - t0
+            for k, v in time_counters().items():
+                spent[k] += v - c0[k]
+
+        for _, x, y in rows(self.config.workload, self.num_rows(), n):
+            if self.model is None:
+                timed(lambda x=x, y=y: setattr(self, "model", self.build(x, y)))
+            else:
+                timed(lambda x=x, y=y: self.model.add(x, y))
+        timed(lambda: self.model.ensure_index_sync())
         self.add_cum_s += elapsed
-        return elapsed
+        return elapsed, spent
 
     def fit(self):
         t0 = time.perf_counter()
@@ -254,9 +271,11 @@ class LnNRun:
 
     def checkpoint(self, n: int) -> dict[str, float]:
         n_before, io0 = self.num_rows(), io_counters()
-        add_s = self.add_to(n)
-        add_io = io_delta(io0, io_counters(), n - n_before, "add_per_row")
-        add_io["add_row_s"] = add_s / max(n - n_before, 1)
+        add_s, add_spent = self.add_to(n)
+        added = max(n - n_before, 1)
+        add_io = io_delta(io0, io_counters(), added, "add_per_row")
+        add_io["add_row_s"] = add_s / added
+        add_io.update({f"add_row_{k}": v / added for k, v in add_spent.items()})
         params, fit_s = self.fit()
         return {
             "n": float(n),

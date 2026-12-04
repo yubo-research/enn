@@ -1,10 +1,35 @@
+pub mod advise;
+pub mod block;
+pub mod block_build;
 pub mod bucket_io;
 pub mod build;
+pub mod build_stack;
+pub mod cell_dir;
+pub mod cell_emit;
+pub mod cell_merge;
+#[cfg(test)]
+mod cell_merge_tests;
+pub mod cell_plan;
 pub mod compact;
+pub mod dyadic;
+#[cfg(test)]
+mod merge_probe;
+#[cfg(test)]
+mod path_probe;
 pub mod leaf;
+pub mod node_id;
+pub mod node_ref;
+pub mod output;
+pub mod page_range;
+pub mod page_sink;
+pub mod prefetch;
 pub mod profile;
+pub mod quant;
 pub mod query;
 pub mod run;
+pub mod sample_tree;
+pub mod scan;
+pub mod temp_rows;
 
 pub use profile::LsmProfile;
 
@@ -16,10 +41,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::BpannError;
 use crate::lsm::build::build_run;
-use crate::lsm::compact::{CompactionJob, StepOutcome, STEP_ROWS};
+use crate::lsm::compact::{CompactionJob, StepOutcome};
+use crate::lsm::profile::STEP_ROWS;
 use crate::lsm::leaf::{LeafLayout, RowBatch};
 use crate::lsm::query::{search_batch, LsmSearchResult};
-use crate::lsm::run::{io_err, LsmRun};
+use crate::lsm::run::{io_err, LsmRun, RunShape};
 use crate::mmap_store::MmapColumnStore;
 
 const BULK_CHUNK: usize = 16_384;
@@ -32,11 +58,15 @@ struct RunMeta {
     num_rows: usize,
     num_nodes: usize,
     num_leaves: usize,
+    #[serde(default)]
+    block_bytes: usize,
     root: u32,
     #[serde(default)]
     bbox_min: Vec<f64>,
     #[serde(default)]
     bbox_max: Vec<f64>,
+    #[serde(default)]
+    has_cells: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -100,8 +130,12 @@ impl LsmKdIndex {
     pub fn memory_bytes(&self) -> usize {
         let l0_bytes =
             self.l0.len() * (4 + 8 * self.layout.num_dim + 8 * self.layout.num_metrics);
-        let nodes_bytes: usize = self.all_runs().iter().map(|r| r.nodes_bytes()).sum();
-        l0_bytes + nodes_bytes
+        let runs_bytes: usize = self
+            .all_runs()
+            .iter()
+            .map(|r| r.nodes_bytes() + r.memory_page_bytes())
+            .sum();
+        l0_bytes + runs_bytes
     }
 
     pub fn reset(&mut self) {
@@ -138,20 +172,23 @@ impl LsmKdIndex {
             for rm in lvl {
                 let pn = self.index_dir.join(&rm.nodes_name);
                 let pl = self.index_dir.join(&rm.leaves_name);
-                if !pl.exists() || (rm.num_nodes > 0 && !pn.exists()) {
+                let blocks_missing = rm.block_bytes > 0 && !run::blocks_path(&pn).exists();
+                if !pl.exists() || (rm.num_nodes > 0 && !pn.exists()) || blocks_missing {
                     return Ok(false);
                 }
-                runs.push(LsmRun::open(
-                    pn,
-                    pl,
-                    self.layout,
-                    rm.num_rows,
-                    rm.num_nodes,
-                    rm.num_leaves,
-                    rm.root,
-                    rm.bbox_min,
-                    rm.bbox_max,
-                )?);
+                let shape = RunShape {
+                    num_rows: rm.num_rows,
+                    num_nodes: rm.num_nodes,
+                    num_leaves: rm.num_leaves,
+                    block_bytes: rm.block_bytes,
+                    root: rm.root,
+                    bbox_min: rm.bbox_min,
+                    bbox_max: rm.bbox_max,
+                };
+                let has_cells = rm.has_cells && run::cells_path(&pn).exists();
+                let mut run = LsmRun::open_shape(pn, pl, self.layout, shape)?;
+                run.has_cells = has_cells;
+                runs.push(run);
             }
             levels.push(runs);
         }
@@ -180,7 +217,16 @@ impl LsmKdIndex {
         let level = (self.l0.len() / l0_cap).max(1).ilog(fan_in) as usize;
         let gen_id = self.next_gen;
         self.next_gen += 1;
-        let run = build_run(&self.index_dir, gen_id, self.layout, &self.l0, &[], inv_scale)?;
+        let format = self.profile.run_format(self.l0.len());
+        let run = build_run(
+            &self.index_dir,
+            gen_id,
+            self.layout,
+            &self.l0,
+            &[],
+            inv_scale,
+            format,
+        )?;
         self.l0.clear();
         self.push_run(level, run);
         Ok(())
@@ -313,6 +359,9 @@ impl LsmKdIndex {
                 self.levels[lvl].push(run);
             }
         }
+        for run in self.levels.iter_mut().flatten() {
+            run.persist_to_disk()?;
+        }
         let persisted_rows: usize = self
             .levels
             .iter()
@@ -331,9 +380,11 @@ impl LsmKdIndex {
                         num_rows: r.num_rows,
                         num_nodes: r.num_nodes,
                         num_leaves: r.num_leaves,
+                        block_bytes: r.block_bytes,
                         root: r.root,
                         bbox_min: r.bbox_min.clone(),
                         bbox_max: r.bbox_max.clone(),
+                        has_cells: r.has_cells,
                     })
                     .collect()
             })

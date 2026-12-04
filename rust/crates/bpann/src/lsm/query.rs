@@ -5,7 +5,9 @@ use ndarray::{Array2, ArrayView2};
 
 use crate::error::BpannError;
 use crate::lsm::leaf::{score_leaf, LeafLayout, RowBatch, TopK};
-use crate::lsm::run::{LsmRun, LEAF_BIT};
+use crate::lsm::node_ref::{size_ranks, NodeRef};
+use crate::lsm::prefetch::{merge_adjacent, prefetch_coalesced};
+use crate::lsm::run::LsmRun;
 use crate::mmap_store::MmapColumnStore;
 use crate::ordered::OrderedFloat;
 
@@ -88,7 +90,9 @@ fn score_l0(l0: &RowBatch, query: &[f64], scale_x: bool, x_scale: &[f64], top: &
     }
 }
 
-type RouteEntry = Reverse<(OrderedFloat<f64>, Reverse<usize>, u16, u32)>;
+type RouteEntry = Reverse<(OrderedFloat<f64>, u16, u16, NodeRef)>;
+const _: () = assert!(std::mem::size_of::<RouteEntry>() == 24);
+
 
 struct Route {
     q_idx: u32,
@@ -102,6 +106,7 @@ struct Route {
 impl Route {
     fn new(
         runs: &[&LsmRun],
+        ranks: &[u16],
         query: &[f64],
         inv_scale: &[f64],
         max_lb: f64,
@@ -115,9 +120,9 @@ impl Route {
                 if run_lb <= max_lb {
                     heap.push(Reverse((
                         OrderedFloat(run_lb),
-                        Reverse(run.num_rows),
+                        ranks[r_idx],
                         r_idx as u16,
-                        run.root,
+                        NodeRef::id(run.root),
                     )));
                 }
             }
@@ -137,36 +142,33 @@ impl Route {
     }
 
     fn next_node_page(&self) -> Option<(u16, usize)> {
-        let Reverse((lb, _, r_idx, node_id)) = *self.heap.peek()?;
-        (lb.0 <= self.max_lb && node_id & LEAF_BIT == 0)
-            .then(|| (r_idx, LsmRun::node_page(node_id)))
+        let Reverse((lb, _, r_idx, node)) = *self.heap.peek()?;
+        if lb.0 > self.max_lb {
+            return None;
+        }
+        node.page().map(|page| (r_idx, page))
     }
 
     fn step(&mut self, ctx: &RouteCtx<'_, '_, '_>, requests: &mut Vec<(u16, u32, u32)>) -> bool {
         if !self.can_continue() {
             return false;
         }
-        let Some(Reverse((lb, rev_rows, r_idx, node_id))) = self.heap.pop() else {
+        let Some(Reverse((lb, rank, r_idx, node))) = self.heap.pop() else {
             return false;
         };
         let q_idx = self.q_idx;
-        if node_id & LEAF_BIT != 0 {
-            requests.push((r_idx, node_id & !LEAF_BIT, q_idx));
+        if let Some(leaf) = node.leaf() {
+            requests.push((r_idx, leaf, q_idx));
             self.collected += 1;
             return self.collected < self.limit;
         }
-        let node = ctx.runs[r_idx as usize].node(node_id);
-        let dim = node.dim as usize;
-        let diff = (ctx.queries[[q_idx as usize, dim]] - node.split_val) * ctx.inv_scale[dim];
-        let (near, far) = if diff < 0.0 {
-            (node.left, node.right)
-        } else {
-            (node.right, node.left)
-        };
-        self.heap.push(Reverse((lb, rev_rows, r_idx, near)));
-        let far_lb = lb.0 + diff * diff;
+        let split = node.split(ctx.runs[r_idx as usize]);
+        let dim = split.dim;
+        let [(near, _), (far, far_lb)] =
+            split.children(ctx.queries[[q_idx as usize, dim]], ctx.inv_scale[dim], lb.0);
+        self.heap.push(Reverse((lb, rank, r_idx, near)));
         if far_lb <= self.max_lb {
-            self.heap.push(Reverse((OrderedFloat(far_lb), rev_rows, r_idx, far)));
+            self.heap.push(Reverse((OrderedFloat(far_lb), rank, r_idx, far)));
         }
         true
     }
@@ -180,12 +182,13 @@ struct RouteCtx<'a, 'r, 'v> {
 
 fn new_routes(ctx: &RouteCtx<'_, '_, '_>, max_lbs: &[f64], limit: usize) -> Vec<Route> {
     let mut q_row = vec![0.0f64; ctx.queries.ncols()];
+    let ranks = size_ranks(ctx.runs);
     max_lbs
         .iter()
         .enumerate()
         .map(|(q, &max_lb)| {
             let q_slice = copy_query_row(ctx.queries.row(q), &mut q_row);
-            Route::new(ctx.runs, q_slice, ctx.inv_scale, max_lb, q as u32, limit)
+            Route::new(ctx.runs, &ranks, q_slice, ctx.inv_scale, max_lb, q as u32, limit)
         })
         .collect()
 }
@@ -198,13 +201,15 @@ fn advance_routes(
     let mut active: Vec<usize> = (0..routes.len()).filter(|&i| !routes[i].done).collect();
     let mut issued: HashSet<(u16, usize)> = HashSet::new();
     while !active.is_empty() {
+        let mut fresh = Vec::new();
         for &i in &active {
             if let Some((r_idx, page)) = routes[i].next_node_page() {
                 if issued.insert((r_idx, page)) {
-                    ctx.runs[r_idx as usize].prefetch_node_page(page);
+                    fresh.push((r_idx, LsmRun::node_page_range(page)));
                 }
             }
         }
+        prefetch_coalesced(ctx.runs, fresh);
         active.retain(|&i| {
             let more = routes[i].step(ctx, requests);
             routes[i].done = !more;
@@ -301,13 +306,15 @@ fn execute_batched_reads(
     let max_page = runs.iter().map(|r| r.layout.page_bytes).max().unwrap_or(4096);
     let mut buf = vec![0u8; max_page];
     let mut q_row = vec![0.0f64; queries.ncols()];
-    let init_win = PREFETCH_WINDOW.min(unique_pages.len());
-    for &(pr, pl, _, _) in &unique_pages[..init_win] {
-        runs[pr as usize].prefetch_leaf(pl);
-    }
+    let groups = merge_adjacent(unique_pages.iter().map(|&(r, l, _, _)| (r, runs[r as usize].leaf_range(l))));
+    let mut next_group = 0;
     for (p_idx, &(r_idx, leaf_id, start, end)) in unique_pages.iter().enumerate() {
-        if let Some(&(pr, pl, _, _)) = unique_pages.get(p_idx + PREFETCH_WINDOW) {
-            runs[pr as usize].prefetch_leaf(pl);
+        while let Some(&(first, r, range)) = groups.get(next_group) {
+            if first >= p_idx + PREFETCH_WINDOW {
+                break;
+            }
+            runs[r as usize].prefetch_range(range);
+            next_group += 1;
         }
         let run = runs[r_idx as usize];
         run.read_leaf(leaf_id, &mut buf)?;
@@ -532,6 +539,48 @@ mod tests {
     }
 
     #[test]
+    fn lnn_memory_runs_survive_persist_and_reopen() {
+        let dir = TempDir::new().unwrap();
+        let (d, m) = (3, 1);
+        let mut train_x =
+            MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+        let mut train_y =
+            MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+        let mut idx =
+            LsmKdIndex::new_with_profile(dir.path().join("idx"), d, m, crate::lsm::LsmProfile::Lnn);
+        let scale = [1.0; 3];
+        let mut state = 777u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..70 {
+            let x = Array2::from_shape_fn((1000, d), |_| next());
+            let y = Array2::from_shape_fn((1000, m), |_| next());
+            train_x.mmap_append(&x.view()).unwrap();
+            train_y.mmap_append(&y.view()).unwrap();
+            idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+                .unwrap();
+        }
+        let runs = idx.all_runs();
+        assert!(runs.iter().any(|r| r.is_in_memory()) && runs.iter().any(|r| !r.is_in_memory()));
+        assert!(runs.iter().all(|r| r.is_in_memory() == (r.num_rows <= crate::lsm::profile::LNN_MEMORY_RUN_ROWS)));
+        let q = Array2::from_shape_fn((40, d), |_| next());
+        let before = idx
+            .search(&train_x, &train_y, &q.view(), 5, false, false, &scale)
+            .unwrap();
+        idx.persist(false, &scale).unwrap();
+        let mut reopened =
+            LsmKdIndex::new_with_profile(dir.path().join("idx"), d, m, crate::lsm::LsmProfile::Lnn);
+        assert!(reopened.adopt_persisted().unwrap());
+        assert!(reopened.all_runs().iter().all(|r| !r.is_in_memory()));
+        let after = reopened
+            .search(&train_x, &train_y, &q.view(), 5, false, false, &scale)
+            .unwrap();
+        assert_eq!(before.indices, after.indices);
+    }
+
+    #[test]
     fn batched_routing_answers_each_query_as_a_smaller_batch_would() {
         let dir = TempDir::new().unwrap();
         let (d, m) = (3, 1);
@@ -573,7 +622,7 @@ mod tests {
 
     #[test]
     fn query_landing_in_an_empty_leaf_still_gets_k_neighbours() {
-        use crate::lsm::bucket_io::OutputWriter;
+        use crate::lsm::output::OutputWriter;
         use crate::lsm::run::KdNode;
         let dir = TempDir::new().unwrap();
         let (d, m) = (2, 1);
@@ -597,8 +646,7 @@ mod tests {
         let root = out
             .push_node(KdNode { split_val: 0.5, left: full, right: empty, dim: 0, _pad: 0 })
             .unwrap();
-        let (num_nodes, num_leaves, bmin, bmax) = out.finish().unwrap();
-        let run = LsmRun::open(pn, pl, layout, 50, num_nodes, num_leaves, root, bmin, bmax).unwrap();
+        let run = out.into_run(50, root).unwrap();
         let runs = [&run];
         let l0 = RowBatch::with_capacity(d, m, 0);
         let ctx = LsmSearchCtx {

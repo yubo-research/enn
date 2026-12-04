@@ -8,7 +8,7 @@ import numpy as np
 from evals.harness.o1_workloads import Workload, rows
 
 EXACT_BLOCK_BYTES = 8 << 20
-IO_KEYS = ("read_bytes", "write_bytes", "syscr", "syscw")
+IO_KEYS = ("read_bytes", "write_bytes", "cancelled_write_bytes", "syscr", "syscw")
 PERCENTILES = (("p50", 50.0), ("p95", 95.0), ("p99", 99.0))
 WORK_PARENT_ENV = "ENN_EVAL_WORK_PARENT"
 DEFAULT_WORK_PARENT = Path.home() / ".cache" / "enn_evals"

@@ -1,10 +1,10 @@
 use std::collections::BinaryHeap;
 
+use crate::lsm::quant;
 use crate::ordered::OrderedFloat;
 
 pub const PAGE_SIZE: usize = 4096;
 const MIN_LEAF_ROWS: usize = 32;
-const Q_MAX: f64 = 32767.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeafLayout {
@@ -41,6 +41,14 @@ impl LeafLayout {
             capacity,
         }
     }
+}
+
+pub(crate) fn full_leaf_split(n: usize, capacity: usize) -> usize {
+    let leaves = n.div_ceil(capacity);
+    if leaves <= 2 {
+        return n / 2;
+    }
+    (leaves / 2) * capacity
 }
 
 #[derive(Clone, Debug)]
@@ -152,26 +160,34 @@ impl TopK {
 
     #[inline]
     pub fn offer(&mut self, row_id: u32, dist: f64, y: &[f64]) {
-        if self.heap.iter().any(|it| it.row_id == row_id) {
-            return;
-        }
         let key = (OrderedFloat(dist), row_id);
         if self.heap.len() < self.k {
-            self.heap.push(TopKItem {
-                dist: key.0,
-                row_id,
-                y: y.to_vec(),
-            });
-        } else if let Some(worst) = self.heap.peek() {
-            if key < (worst.dist, worst.row_id) {
-                self.heap.pop();
+            if !self.contains(row_id) {
                 self.heap.push(TopKItem {
                     dist: key.0,
                     row_id,
                     y: y.to_vec(),
                 });
             }
+            return;
         }
+        let beats_worst = self
+            .heap
+            .peek()
+            .is_some_and(|worst| key < (worst.dist, worst.row_id));
+        if !beats_worst || self.contains(row_id) {
+            return;
+        }
+        if let Some(mut worst) = self.heap.peek_mut() {
+            worst.dist = key.0;
+            worst.row_id = row_id;
+            worst.y.clear();
+            worst.y.extend_from_slice(y);
+        }
+    }
+
+    fn contains(&self, row_id: u32) -> bool {
+        self.heap.iter().any(|it| it.row_id == row_id)
     }
 
     pub fn into_sorted(self) -> Vec<(u32, f64, Vec<f64>)> {
@@ -200,11 +216,6 @@ fn put_f64(buf: &mut [u8], off: usize, v: f64) {
 }
 
 #[inline]
-fn put_i16(buf: &mut [u8], off: usize, v: i16) {
-    buf[off..off + 2].copy_from_slice(&v.to_le_bytes());
-}
-
-#[inline]
 fn get_u32(buf: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
 }
@@ -221,6 +232,20 @@ fn get_i16(buf: &[u8], off: usize) -> i16 {
 
 pub fn pack_leaf(layout: &LeafLayout, batch: &RowBatch, indices: &[usize], buf: &mut [u8]) {
     let d = layout.num_dim;
+    let mut mins = vec![f64::INFINITY; d];
+    let mut maxs = vec![f64::NEG_INFINITY; d];
+    pack_leaf_into_bbox(layout, batch, indices, buf, &mut mins, &mut maxs);
+}
+
+pub(crate) fn pack_leaf_into_bbox(
+    layout: &LeafLayout,
+    batch: &RowBatch,
+    indices: &[usize],
+    buf: &mut [u8],
+    run_mins: &mut [f64],
+    run_maxs: &mut [f64],
+) {
+    let d = layout.num_dim;
     let m = layout.num_metrics;
     let count = indices.len();
     debug_assert!(count <= layout.capacity && buf.len() >= layout.page_bytes);
@@ -231,16 +256,10 @@ pub fn pack_leaf(layout: &LeafLayout, batch: &RowBatch, indices: &[usize], buf: 
     }
     let mut mins = vec![f64::INFINITY; d];
     let mut maxs = vec![f64::NEG_INFINITY; d];
-    for &idx in indices {
-        let x = batch.x_row(idx);
-        for j in 0..d {
-            if x[j] < mins[j] {
-                mins[j] = x[j];
-            }
-            if x[j] > maxs[j] {
-                maxs[j] = x[j];
-            }
-        }
+    extend_bbox(batch, indices, &mut mins, &mut maxs);
+    for (((lo, hi), &a), &b) in run_mins.iter_mut().zip(run_maxs.iter_mut()).zip(&mins).zip(&maxs) {
+        *lo = if a < *lo { a } else { *lo };
+        *hi = if b > *hi { b } else { *hi };
     }
     let mut center = vec![0.0f64; d];
     let mut half = vec![0.0f64; d];
@@ -250,28 +269,32 @@ pub fn pack_leaf(layout: &LeafLayout, batch: &RowBatch, indices: &[usize], buf: 
         put_f64(buf, 4 + j * 8, center[j]);
         put_f64(buf, 4 + d * 8 + j * 8, half[j]);
     }
-    let mut off = layout.header_bytes;
-    for &idx in indices {
-        put_u32(buf, off, batch.ids[idx]);
-        off += 4;
+    let rows = &mut buf[layout.header_bytes..layout.header_bytes + count * layout.row_bytes];
+    for (row, &idx) in rows.chunks_exact_mut(layout.row_bytes).zip(indices) {
+        row[0..4].copy_from_slice(&batch.ids[idx].to_le_bytes());
         let x = batch.x_row(idx);
-        for j in 0..d {
-            let q = if half[j] > 0.0 {
-                (((x[j] - center[j]) / half[j]) * Q_MAX)
-                    .round()
-                    .clamp(-Q_MAX, Q_MAX) as i16
-            } else {
-                0
-            };
-            put_i16(buf, off, q);
-            off += 2;
+        let qs = &mut row[4..4 + 2 * d];
+        for (((q, &xj), &c), &h) in qs.chunks_exact_mut(2).zip(x).zip(&center).zip(&half) {
+            let v = quant::quantize(xj, c, h);
+            q.copy_from_slice(&v.to_le_bytes());
         }
         if layout.inline_y {
-            let y = batch.y_row(idx);
-            for &yv in y.iter().take(m) {
-                put_f64(buf, off, yv);
-                off += 8;
+            let ys = &mut row[4 + 2 * d..4 + 2 * d + 8 * m];
+            for (dst, &yv) in ys.chunks_exact_mut(8).zip(batch.y_row(idx)) {
+                dst.copy_from_slice(&yv.to_le_bytes());
             }
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn extend_bbox(batch: &RowBatch, indices: &[usize], mins: &mut [f64], maxs: &mut [f64]) {
+    let d = batch.num_dim;
+    for &idx in indices {
+        let x = &batch.xs[idx * d..idx * d + d];
+        for ((lo, hi), &v) in mins.iter_mut().zip(maxs.iter_mut()).zip(x) {
+            *lo = if v < *lo { v } else { *lo };
+            *hi = if v > *hi { v } else { *hi };
         }
     }
 }
@@ -287,7 +310,7 @@ pub fn unpack_leaf(layout: &LeafLayout, buf: &[u8], out: &mut RowBatch) {
     let mut step = vec![0.0f64; d];
     for j in 0..d {
         center[j] = get_f64(buf, 4 + j * 8);
-        step[j] = get_f64(buf, 4 + d * 8 + j * 8) / Q_MAX;
+        step[j] = quant::step(get_f64(buf, 4 + d * 8 + j * 8));
     }
     let mut x = vec![0.0f64; d];
     let mut y = vec![0.0f64; m];
@@ -296,8 +319,7 @@ pub fn unpack_leaf(layout: &LeafLayout, buf: &[u8], out: &mut RowBatch) {
         let id = get_u32(buf, off);
         off += 4;
         for j in 0..d {
-            let q = get_i16(buf, off) as f64;
-            x[j] = center[j] + q * step[j];
+            x[j] = quant::dequantize(center[j], step[j], get_i16(buf, off));
             off += 2;
         }
         if layout.inline_y {
@@ -310,6 +332,18 @@ pub fn unpack_leaf(layout: &LeafLayout, buf: &[u8], out: &mut RowBatch) {
     }
 }
 
+#[inline]
+fn coded_sq_dist(coded: &[u8], rel_query: &[f64], step: &[f64]) -> f64 {
+    let mut dist = 0.0f64;
+    for ((pair, &rel), &st) in coded.chunks_exact(2).zip(rel_query).zip(step) {
+        let q = f64::from(i16::from_le_bytes([pair[0], pair[1]]));
+        let delta = rel - q * st;
+        dist += delta * delta;
+    }
+    dist
+}
+
+#[inline(never)]
 pub fn score_leaf(
     layout: &LeafLayout,
     buf: &[u8],
@@ -344,7 +378,7 @@ pub fn score_leaf(
         let gap = (rel.abs() - h * s).max(0.0);
         box_lb += gap * gap;
         qr[j] = rel;
-        st[j] = (h / Q_MAX) * s;
+        st[j] = quant::step(h) * s;
     }
     if box_lb > limit {
         return;
@@ -356,12 +390,7 @@ pub fn score_leaf(
         let row_id = get_u32(buf, off);
         let x_off = off + 4;
         let limit = top.limit();
-        let mut dist = 0.0f64;
-        for j in 0..d {
-            let q = get_i16(buf, x_off + j * 2) as f64;
-            let delta = qr[j] - q * st[j];
-            dist += delta * delta;
-        }
+        let dist = coded_sq_dist(&buf[x_off..x_off + 2 * d], qr, st);
         if dist <= limit {
             if layout.inline_y {
                 let y_off = x_off + 2 * d;
@@ -380,5 +409,34 @@ pub fn score_leaf(
             }
         }
         off += layout.row_bytes;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::full_leaf_split;
+
+    fn leaf_sizes(n: usize, capacity: usize, out: &mut Vec<usize>) {
+        if n <= capacity {
+            out.push(n);
+            return;
+        }
+        let mid = full_leaf_split(n, capacity);
+        leaf_sizes(mid, capacity, out);
+        leaf_sizes(n - mid, capacity, out);
+    }
+
+    #[test]
+    fn full_leaf_split_fills_all_but_two_leaves_and_none_below_half() {
+        let capacity = 122;
+        for n in (capacity + 1..20 * capacity).chain([131_072, 100_003]) {
+            let mut sizes = Vec::new();
+            leaf_sizes(n, capacity, &mut sizes);
+            assert_eq!(sizes.iter().sum::<usize>(), n);
+            assert_eq!(sizes.len(), n.div_ceil(capacity), "n = {n}: {sizes:?}");
+            assert!(sizes.iter().all(|&s| 2 * s >= capacity), "n = {n}: {sizes:?}");
+            let partial = sizes.iter().filter(|&&s| s < capacity).count();
+            assert!(partial <= 2, "n = {n}: {partial} partial leaves");
+        }
     }
 }
