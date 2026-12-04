@@ -5,8 +5,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .uncertainty import Uncertainty, kind_name
+
 if TYPE_CHECKING:
-    from .enn_normal import ENNNormal
+    from .enn_distribution import ENNDistribution
 
 
 def _column(arr: np.ndarray) -> np.ndarray:
@@ -14,16 +16,6 @@ def _column(arr: np.ndarray) -> np.ndarray:
     if out.ndim == 1:
         return out.reshape(-1, 1)
     return out
-
-
-def _bounds(y_bounds: np.ndarray | None) -> np.ndarray | None:
-    if y_bounds is None:
-        return None
-    return np.asarray(y_bounds, dtype=float)
-
-
-def _array(arr: np.ndarray | None) -> np.ndarray | None:
-    return None if arr is None else np.asarray(arr, dtype=float)
 
 
 @dataclass
@@ -62,46 +54,19 @@ class AffineCalibrator:
             c=np.asarray(c, dtype=float),
         )
 
-    def apply(self, normal: ENNNormal) -> ENNNormal:
-        from .enn_normal import ENNNormal
-
-        mu = np.asarray(normal.mu, dtype=float)
-        se_epi = np.asarray(normal.se_epi, dtype=float)
-        se_ale = np.asarray(normal.se_ale, dtype=float)
-
-        from enn._rust import affine_apply
-
-        mu_p, se_p, se_epi_p, se_ale_p = affine_apply(
-            self.a, self.b, self.c, mu, se_epi, se_ale, _bounds(normal.y_bounds)
-        )
-        return ENNNormal(
-            mu=np.asarray(mu_p, dtype=float),
-            se=np.asarray(se_p, dtype=float),
-            se_epi=np.asarray(se_epi_p, dtype=float),
-            se_ale=np.asarray(se_ale_p, dtype=float),
-            idx=normal.idx,
-            y_bounds=normal.y_bounds,
+    def apply(self, dist: ENNDistribution) -> ENNDistribution:
+        return dist._calibrated(
+            np.asarray(self.a, dtype=float),
+            np.asarray(self.b, dtype=float),
+            np.asarray(self.c, dtype=float),
         )
 
-    def map_mu(
-        self,
-        mu: np.ndarray,
-        y_bounds: np.ndarray | None = None,
-        se: np.ndarray | None = None,
-    ) -> np.ndarray:
+    def map_mu(self, mu: np.ndarray) -> np.ndarray:
         from enn._rust import affine_map_mu
 
-        return affine_map_mu(
-            self.a, self.b, np.asarray(mu, dtype=float), _bounds(y_bounds), _array(se)
-        )
+        return affine_map_mu(self.a, self.b, np.asarray(mu, dtype=float))
 
-    def map_draws(
-        self,
-        draws: np.ndarray,
-        mu: np.ndarray,
-        y_bounds: np.ndarray | None = None,
-        se: np.ndarray | None = None,
-    ) -> np.ndarray:
+    def map_draws(self, draws: np.ndarray, mu: np.ndarray) -> np.ndarray:
         from enn._rust import affine_map_draws
 
         return affine_map_draws(
@@ -110,8 +75,6 @@ class AffineCalibrator:
             self.c,
             np.asarray(draws, dtype=float),
             np.asarray(mu, dtype=float),
-            _bounds(y_bounds),
-            _array(se),
         )
 
 
@@ -121,7 +84,7 @@ def fit_affine_calibrator(
     params: Any,
     num_samples: int,
     seed: int,
-    observation_noise: bool = False,
+    kind: Uncertainty | str | None = None,
 ) -> AffineCalibrator:
     from enn._rust import fit_model_affine
 
@@ -132,7 +95,8 @@ def fit_affine_calibrator(
         float(params.aleatoric_variance_scale),
         int(num_samples),
         int(seed),
-        bool(observation_noise),
+        kind_name(kind),
+        float(params.tau),
     )
     return AffineCalibrator(
         a=np.asarray(a, dtype=float),

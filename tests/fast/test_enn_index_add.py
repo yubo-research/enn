@@ -9,6 +9,13 @@ from enn.enn.enn_params import ENNParams
 from evals.harness.work_dirs import fresh_work_dir
 
 
+def _assert_added_row_dominates(enn, mu) -> None:
+    """k=1 query on the added row (y=30): mu = (w 30 + t c) / (w + t), w = 1/(1e-9 + 0.1), t = 0.01."""
+    _, y_all, _ = enn_all_train_rows(enn)
+    w, t, c = 1.0 / (1e-9 + 0.1), 0.01, float(np.mean(y_all))
+    np.testing.assert_allclose(mu, [[(w * 30.0 + t * c) / (w + t)]], rtol=1e-12)
+
+
 @pytest.mark.parametrize("weighting", [False, True])
 def test_add_rejects_wrong_output_width_without_mutating_model(weighting):
     train_x = np.array([[0.0, 0.0], [10.0, 0.0]], dtype=float)
@@ -40,7 +47,7 @@ def test_add_rejects_wrong_output_width_without_mutating_model(weighting):
             aleatoric_variance_scale=0.1,
         )
         out = enn.posterior(np.array([[30.0, 0.0]], dtype=float), params=params)
-        np.testing.assert_allclose(out.mu, [[30.0]])
+        _assert_added_row_dominates(enn, out.mu)
         return
 
     enn.add(np.array([[30.0, 0.0]], dtype=float), np.array([[30.0]], dtype=float))
@@ -54,7 +61,7 @@ def test_add_rejects_wrong_output_width_without_mutating_model(weighting):
         aleatoric_variance_scale=0.1,
     )
     out = enn.posterior(np.array([[30.0, 0.0]], dtype=float), params=params)
-    np.testing.assert_allclose(out.mu, [[30.0]])
+    _assert_added_row_dominates(enn, out.mu)
 
 
 @pytest.mark.parametrize("weighting", [False, True])

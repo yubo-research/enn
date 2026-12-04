@@ -1,6 +1,6 @@
 use ndarray::{Array1, ArrayView1, ArrayView2};
 use ndarray_linalg::Norm;
-use rand::Rng;
+use rand::RngExt;
 
 use crate::error::ENNError;
 
@@ -13,7 +13,7 @@ pub(crate) fn check_finite_query(x: &ArrayView2<f64>) -> Result<(), ENNError> {
     Ok(())
 }
 
-pub fn argmax_random_tie(values: &[f64], rng: &mut dyn rand::RngCore) -> usize {
+pub fn argmax_random_tie(values: &[f64], rng: &mut dyn rand::Rng) -> usize {
     if values.is_empty() {
         return 0;
     }
@@ -27,7 +27,7 @@ pub fn argmax_random_tie(values: &[f64], rng: &mut dyn rand::RngCore) -> usize {
     if ties.len() == 1 {
         return ties[0];
     }
-    ties[rng.gen_range(0..ties.len())]
+    ties[rng.random_range(0..ties.len())]
 }
 
 pub fn standardize_y(y: &ArrayView1<f64>) -> (f64, f64) {

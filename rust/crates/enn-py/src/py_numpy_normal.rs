@@ -24,6 +24,6 @@ impl PyNumpyNormal {
         for _ in 0..n {
             out.push(self.rng.standard_normal());
         }
-        ndarray::Array1::from(out).to_pyarray_bound(py)
+        ndarray::Array1::from(out).to_pyarray(py)
     }
 }

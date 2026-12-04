@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 
-use crate::distance::l2_sq_f32;
+use crate::distance::{dist, l2_sq_f32};
 use crate::error::BpannError;
-use crate::index::build::{IndexHeader, DEFAULT_SKIP_NEIGHBORS};
+use crate::index::build::DEFAULT_SKIP_NEIGHBORS;
+use crate::index::header::IndexHeader;
 use crate::index::split::{median_split, two_means_split, weighted_mean};
-use crate::index::tree_counts::dist;
+pub use crate::index::tree_store::TREE_LEAF_CAPACITY;
 use crate::index::tree_store::{Kind, TreeStore};
 
-pub const TREE_LEAF_CAPACITY: usize = 64;
 pub const TREE_FANOUT: usize = 16;
 
 fn mean_update(centroid: &mut [f32], v: &[f32], n: usize) {

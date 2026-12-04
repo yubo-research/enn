@@ -1,7 +1,8 @@
 use ndarray::ArrayView2;
 
+use crate::metric_weights::variance_or_unit;
+
 const EPS: f64 = 1e-9;
-const MIN_VAR: f64 = 1e-24;
 const SCALE_GRID: [f64; 13] = [
     0.01,
     0.031_622_776_601_683_79,
@@ -18,17 +19,6 @@ const SCALE_GRID: [f64; 13] = [
     10_000.0,
 ];
 const NOISE_GRID: [f64; 7] = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0];
-
-fn variance(col: &[f64]) -> f64 {
-    let n = col.len() as f64;
-    let mean = col.iter().sum::<f64>() / n;
-    let var = col.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n;
-    if var > MIN_VAR {
-        var
-    } else {
-        1.0
-    }
-}
 
 fn loo_neighbors(
     z: &[f64],
@@ -118,7 +108,7 @@ pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64],
     for j in 0..d {
         let col: Vec<f64> = (0..n).map(|i| x[i * d + j]).collect();
         mean[j] = col.iter().sum::<f64>() / n as f64;
-        spr[j] = variance(&col);
+        spr[j] = variance_or_unit(col.iter().copied());
     }
     let mut z = vec![0.0; n * d];
     for i in 0..n {
@@ -131,7 +121,7 @@ pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64],
     let mut columns = Vec::with_capacity(m);
     for col in 0..m {
         let raw: Vec<f64> = (0..n).map(|i| y[i * m + col]).collect();
-        let yvar = variance(&raw);
+        let yvar = variance_or_unit(raw.iter().copied());
         let ymean = raw.iter().sum::<f64>() / n as f64;
         let yz: Vec<f64> = raw.iter().map(|v| (v - ymean) / yvar.sqrt()).collect();
         columns.push(yz);

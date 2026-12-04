@@ -1,8 +1,7 @@
-use ndarray::Array2;
-
 use crate::error::ENNError;
 use crate::fit_samples::FitSamples;
 use crate::layout::EnnLayout;
+use crate::likelihood::Likelihood;
 use crate::neighbor_count::NeighborCount;
 use crate::params::ENNParams;
 
@@ -11,7 +10,7 @@ pub struct ENNSurrogateConfig {
     pub k: NeighborCount,
     pub fit_samples: FitSamples,
     pub layout: EnnLayout,
-    pub y_bounds: Option<Array2<f64>>,
+    pub families: Option<Vec<Likelihood>>,
     pub tied_dims: Vec<Vec<usize>>,
 }
 
@@ -21,7 +20,7 @@ impl ENNSurrogateConfig {
             k: NeighborCount::default(),
             fit_samples: FitSamples::default(),
             layout,
-            y_bounds: None,
+            families: None,
             tied_dims: Vec::new(),
         }
     }

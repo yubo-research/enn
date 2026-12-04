@@ -84,22 +84,14 @@ def test_dependence_weights_share_one_unscaled_weight_per_group() -> None:
 def test_encoded_categoricals_share_one_weight_per_variable() -> None:
     encoder, x, y = _encoded_mixed(800)
     assert encoder.styles == ("onehot", "code")
-    assert x.tied_dims == encoder.tied_dims()
-    assert x[:4].tied_dims == encoder.tied_dims()
-    assert x[:, :1].tied_dims == ()
-    w = ms.dependence_weights(x, y)
+    assert type(x) is np.ndarray
+    w = ms.dependence_weights(x, y, tied=encoder.tied_dims())
     for group in encoder.tied_dims():
         _weights_constant(w, group)
     assert w[2] > 10 * w[1]
     assert w[encoder.tied_dims()[1][0]] > 10 * w[1]
-    plain = np.array(x, copy=True)
-    untied = ms.dependence_weights(plain, y)
+    untied = ms.dependence_weights(x, y)
     assert np.unique(untied[list(encoder.tied_dims()[1])]).size > 1
-    with pytest.raises(ValueError, match="categorical blocks"):
-        ms.dependence_weights(x, y, tied=((0, 1),))
-    np.testing.assert_array_equal(
-        w, ms.dependence_weights(x, y, tied=encoder.tied_dims())
-    )
 
 
 def test_model_ties_encoded_categoricals(tmp_path) -> None:
@@ -107,6 +99,7 @@ def test_model_ties_encoded_categoricals(tmp_path) -> None:
     model = EpistemicNearestNeighbors(
         x[:200],
         y[:200, None],
+        tied_dims=encoder.tied_dims(),
         weighting=True,
         work_dir=tmp_path,
     )
@@ -116,15 +109,13 @@ def test_model_ties_encoded_categoricals(tmp_path) -> None:
     assert metric.uses_learned_metric
     for group in encoder.tied_dims():
         _weights_constant(metric.weights, group)
-    copied = np.array(x[:30], copy=True)
-    plain = EpistemicNearestNeighbors(copied, y[:30, None], work_dir=fresh_work_dir())
+    plain = EpistemicNearestNeighbors(x[:30], y[:30, None], work_dir=fresh_work_dir())
     assert plain.tied_dims == ()
-    with pytest.raises(ValueError, match="categorical blocks"):
+    with pytest.raises(ValueError, match="requires weighting=True"):
         EpistemicNearestNeighbors(
             x[:30],
             y[:30, None],
-            tied_dims=[[0, 1]],
-            weighting=True,
+            tied_dims=encoder.tied_dims(),
             work_dir=fresh_work_dir(),
         )
 
@@ -132,7 +123,11 @@ def test_model_ties_encoded_categoricals(tmp_path) -> None:
 def test_auto_metric_uses_encoded_categorical_groups() -> None:
     encoder, x, y = _encoded_mixed(400)
     model = EpistemicNearestNeighbors(
-        x[:200], y[:200, None], weighting=True, work_dir=fresh_work_dir()
+        x[:200],
+        y[:200, None],
+        tied_dims=encoder.tied_dims(),
+        weighting=True,
+        work_dir=fresh_work_dir(),
     )
     assert model.tied_dims == encoder.tied_dims()
     model.add(x[200:], y[200:, None])
@@ -255,9 +250,18 @@ def test_optimizer_rejects_ties_without_weighting():
 
 @pytest.mark.parametrize("weighting", [False, True])
 def test_categorical_rows_work_with_and_without_weighting(weighting):
-    _encoder, x, y = _encoded_mixed(40)
+    encoder, x, y = _encoded_mixed(40)
+    tied = encoder.tied_dims() if weighting else None
     model = EpistemicNearestNeighbors(
-        x, y[:, None], weighting=weighting, work_dir=fresh_work_dir()
+        x, y[:, None], tied_dims=tied, weighting=weighting, work_dir=fresh_work_dir()
     )
     assert len(model) == 40
     assert bool(model.tied_dims) is weighting
+
+
+def test_encoded_rows_carry_no_hidden_ties():
+    encoder, x, _y = _encoded_mixed(10)
+    for derived in (x, x[:4], np.roll(x, 1, axis=1), np.hstack([x, x])):
+        assert type(derived) is np.ndarray
+        assert not hasattr(derived, "tied_dims")
+    assert encoder.tied_dims()

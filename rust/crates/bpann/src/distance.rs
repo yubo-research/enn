@@ -23,6 +23,10 @@ pub fn row_sq_l2(
     acc.max(0.0)
 }
 
+pub fn dist(a: &[f32], b: &[f32]) -> f32 {
+    l2_sq_f32(a, b).sqrt()
+}
+
 pub fn l2_sq_f32(a: &[f32], b: &[f32]) -> f32 {
     const LANES: usize = 8;
     let mut acc = [0.0f32; LANES];

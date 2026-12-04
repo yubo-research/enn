@@ -110,7 +110,10 @@ def test_no_trust_region_searches_the_whole_box(tmp_path, regional, global_):
     unshrunk, unshrunk_spread = late_spread(global_, "global")
     assert shrunk.tr_length < 1.0
     assert unshrunk.tr_length == 1.0
-    assert unshrunk_spread > 3 * shrunk_spread
+    # Over seeds 0..19 the enn ratio ranges from 2.7 to 80; a region that had no
+    # effect would give about 1. A factor of 2 separates the two without depending
+    # on which seed is used.
+    assert unshrunk_spread > 2 * shrunk_spread
     assert len(unshrunk.x_obs) == 100, "a run without a region must not restart"
 
 

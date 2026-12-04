@@ -3,17 +3,18 @@ use std::path::{Path, PathBuf};
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
 use ndarray::{concatenate, Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
-use rand_chacha::ChaCha12Rng;
+use rand::rngs::ChaCha12Rng;
 use serde::{Deserialize, Serialize};
 
-use super::durable_sync::{sync_dir, BackgroundSync};
+use super::durable_sync::sync_dir;
+use super::run_store_state::RunStore;
 use super::Optimizer;
 use crate::config::ConfigOverrides;
 use crate::error::ENNError;
 use crate::incumbent_tracker::IncrementalIncumbentTracker;
 use crate::input_history_disk::DiskInputs;
 use crate::layout::EnnLayout;
-use crate::strategy::Strategy;
+use crate::strategy_state::Strategy;
 use crate::surrogate_state::SurrogateState;
 
 const RUN_FILE: &str = "optimizer_run.json";
@@ -103,7 +104,7 @@ pub(super) struct OptimizerState {
     #[serde(with = "crate::exact")]
     incumbent_y_scalar: Option<Array1<f64>>,
     #[serde(default)]
-    best_observation: Option<super::incumbent::BestObservation>,
+    best_observation: Option<super::best_observation::BestObservation>,
     restart_generation: usize,
     yvar_on_tell: Option<bool>,
     reinit_left: Option<usize>,
@@ -115,21 +116,7 @@ pub(super) struct OptimizerState {
     surrogate: Option<SurrogateState>,
 }
 
-pub(super) struct RunStore {
-    work_dir: PathBuf,
-    observations: Option<DiskInputs>,
-    sync: BackgroundSync,
-}
-
 impl RunStore {
-    fn new(work_dir: PathBuf) -> Self {
-        Self {
-            sync: BackgroundSync::for_work_dir(work_dir.clone(), STATE_FILE),
-            work_dir,
-            observations: None,
-        }
-    }
-
     pub(super) fn append_observation(
         &mut self,
         x: &ArrayView2<f64>,
@@ -201,7 +188,7 @@ pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Opt
     let mut optimizer = recipe.build(&work_dir, seed)?;
     std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
     bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(file_error)?;
-    optimizer.run_store = Some(RunStore::new(work_dir));
+    optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
     optimizer.write_snapshot(false)?;
     if let Some(store) = optimizer.run_store.as_ref() {
         store.sync_new_run()?;
@@ -232,7 +219,7 @@ impl Optimizer {
             )));
         }
         let mut optimizer = recipe.build(&work_dir, 0)?;
-        optimizer.run_store = Some(RunStore::new(work_dir));
+        optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
         optimizer.restore(state)?;
         Ok(optimizer)
     }
@@ -329,7 +316,7 @@ impl Optimizer {
 
     fn finish_pending_restart(&mut self) -> Result<(), ENNError> {
         if let Some(store) = self.run_store.as_mut() {
-            crate::input_history::remove_store(&store.work_dir)?;
+            crate::store_identity::remove_store(&store.work_dir)?;
             store.clear_observations()?;
         }
         self.begin_local_restart()?;

@@ -272,7 +272,7 @@ fn select_with_functions_direct_smoke() {
 }
 
 #[test]
-fn select_with_pareto_scores_naturalized_under_y_bounds() {
+fn select_with_pareto_scores_natural_mean_and_width_under_censoring() {
     use crate::acquisition::ParetoAcquisition;
     use crate::config::{ConfigOverrides, SurrogateConfig};
     use crate::optimizer_factory::create_optimizer_enn_with_overrides;
@@ -280,7 +280,7 @@ fn select_with_pareto_scores_naturalized_under_y_bounds() {
     let bounds = array![[0.0, 1.0], [0.0, 1.0]];
     let overrides = ConfigOverrides {
         enn: Some(crate::EnnOverrides {
-            y_bounds: Some(array![[0.0, 1.0]]),
+            families: Some(vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()]),
             ..Default::default()
         }),
         acquisition: Some(AcquisitionConfig::Pareto),
@@ -297,7 +297,7 @@ fn select_with_pareto_scores_naturalized_under_y_bounds() {
     )
     .unwrap();
     if let SurrogateConfig::ENN(enn) = &opt.config().surrogate {
-        assert!(enn.y_bounds.is_some());
+        assert!(enn.families.is_some());
     }
     let xf = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8], [0.7, 0.3]];
     let yf = array![[0.1], [0.9], [0.4], [0.6]];
@@ -314,26 +314,31 @@ fn select_with_pareto_scores_naturalized_under_y_bounds() {
     let mut rng_a = StdRng::seed_from_u64(404);
     let mut rng_b = StdRng::seed_from_u64(404);
     let out = select_with_pareto(sur, &x_cand.view(), 2, &mut rng_a).unwrap();
-    let pred_nat = sur.predict(&x_cand.view()).unwrap();
+    let pred = sur.predict(&x_cand.view()).unwrap();
+    let width = pred
+        .confidence_width(super::select::PARETO_LEVEL, crate::likelihood::Uncertainty::Epistemic)
+        .unwrap();
+    let center = crate::distribution::as_matrix(pred.mean()).unwrap();
+    let width = crate::distribution::as_matrix(width).unwrap();
     let idx = ParetoAcquisition::new()
-        .select(&pred_nat.mu.view(), &pred_nat.se.view(), 2, &mut rng_b)
+        .select(&center.view(), &width.view(), 2, &mut rng_b)
         .unwrap();
     let expected = x_cand.select(ndarray::Axis(0), &idx);
     assert_eq!(
         out, expected,
-        "Pareto must rank naturalized μ/σ under y_bounds"
+        "Pareto must rank the natural-scale mean and epistemic width"
     );
 }
 
 #[test]
-fn select_with_thompson_scores_naturalized_under_y_bounds() {
+fn select_with_thompson_scores_latent_draws_under_censoring() {
     use crate::config::ConfigOverrides;
     use crate::optimizer_factory::create_optimizer_enn_with_overrides;
 
     let bounds = array![[0.0, 1.0], [0.0, 1.0]];
     let overrides = ConfigOverrides {
         enn: Some(crate::EnnOverrides {
-            y_bounds: Some(array![[0.0, 1.0]]),
+            families: Some(vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()]),
             ..Default::default()
         }),
         acquisition: Some(AcquisitionConfig::Thompson),
@@ -361,21 +366,47 @@ fn select_with_thompson_scores_naturalized_under_y_bounds() {
     let n_cand = x_cand.nrows();
     let mut rng_full = StdRng::seed_from_u64(606);
     let samples = sur.sample(&x_cand.view(), 2, &mut rng_full).unwrap();
-    let mut flat = ndarray::Array2::zeros((2 * n_cand, 1));
-    for arm in 0..2 {
-        for i in 0..n_cand {
-            flat[[arm * n_cand + i, 0]] = samples[[arm, i, 0]];
-        }
-    }
-    let nat = sur.naturalize_observations_y(flat);
-    let mut expected_idx = Vec::with_capacity(2);
-    for arm in 0..2 {
-        let arm_scores: Vec<f64> = (0..n_cand).map(|i| nat[[arm * n_cand + i, 0]]).collect();
-        expected_idx.push(crate::util::argmax_random_tie(&arm_scores, &mut rng_full));
-    }
+    let scores = samples.index_axis(ndarray::Axis(2), 0).to_owned();
+    let expected_idx = super::select::pick_distinct_per_draw(&scores, &mut rng_full);
+    assert_eq!(scores.ncols(), n_cand);
+    assert_ne!(expected_idx[0], expected_idx[1]);
     let expected = x_cand.select(ndarray::Axis(0), &expected_idx);
     assert_eq!(
         out, expected,
-        "scalar Thompson must per-draw-argmax naturalized samples; idx={expected_idx:?}"
+        "scalar Thompson must take distinct per-draw argmaxes of latent samples; idx={expected_idx:?}"
     );
+}
+
+#[test]
+fn select_with_ucb_picks_the_largest_mu_plus_beta_epistemic_se() {
+    let bounds = array![[0.0, 1.0], [0.0, 1.0]];
+    let mut rng = StdRng::seed_from_u64(31);
+    let dir = tempfile::tempdir().unwrap();
+    let mut opt = Optimizer::new_with_strategy(
+        bounds,
+        turbo_enn_config(crate::layout::EnnLayout::new(dir.path(), false).unwrap()),
+        Strategy::turbo(),
+        &mut rng,
+    )
+    .unwrap();
+    let xf = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8], [0.9, 0.1], [0.5, 0.5]];
+    let yf = array![[0.0], [1.0], [0.5], [0.2], [0.7]];
+    opt.tell(&xf.view(), &yf.view(), None).unwrap();
+    let sur = opt.surrogate().expect("enn surrogate");
+    let mut x_cand = ndarray::Array2::from_shape_fn((40, 2), |(i, j)| {
+        ((i * 7 + j * 13) % 40) as f64 / 40.0
+    });
+    x_cand.row_mut(0).assign(&array![1.0, 1.0]);
+    let beta = 10.0;
+    let pred = sur.predict(&x_cand.view()).unwrap();
+    let f = pred.latent_mean().clone();
+    let s = pred.latent_se(crate::likelihood::Uncertainty::Epistemic);
+    let score = |sign: f64| -> usize {
+        let v: Vec<f64> = (0..40).map(|i| f[[i, 0]] + sign * beta * s[[i, 0]]).collect();
+        (0..40).max_by(|&a, &b| v[a].total_cmp(&v[b])).unwrap()
+    };
+    let best = score(1.0);
+    assert_ne!(best, score(-1.0), "the fixture must separate UCB from LCB");
+    let out = select_with_ucb(&opt, sur, &x_cand.view(), 1, beta, &mut rng).unwrap();
+    assert_eq!(out.row(0), x_cand.row(best), "UCB must rank by the upper bound");
 }

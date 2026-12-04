@@ -240,3 +240,48 @@ def test_lazy_getattr_missing():
             mapping={},
             extra="pip install ennbo[with-deps]",
         )
+
+
+def test_init_and_fit_config_defaults():
+    from enn.turbo.config import ENNFitConfig, HybridInit, InitConfig
+
+    assert isinstance(InitConfig().get_init_strategy(), HybridInit)
+    strategy = HybridInit()
+    assert InitConfig(init_strategy=strategy).get_init_strategy() is strategy
+    assert ENNFitConfig().infers_aleatoric_variance
+    assert not ENNFitConfig(num_fit_samples=10, infer_aleatoric_variance_scale=False).infers_aleatoric_variance
+
+
+def test_enn_config_subclass_preserves_base_validation():
+    from enn.turbo.config import ENNSurrogateConfig
+
+    class WeightedConfig(ENNSurrogateConfig):
+        def __post_init__(self):
+            super().__post_init__()
+            if not self.weighting:
+                raise ValueError("weighting required")
+
+    with pytest.raises(ValueError, match="weighting required"):
+        WeightedConfig()
+    with pytest.raises(ValueError):
+        WeightedConfig(weighting=True, tied_dims=((0, 0),))
+
+
+def test_native_params_repr_shows_scales():
+    from enn import _rust
+
+    params = _rust.ENNParams(3, 2.0, 0.5, None)
+    assert params.__repr__() == "ENNParams(k=3, epi=2.0000, ale=0.5000, tau=0.0000)"
+
+
+def test_native_normal_matches_numpy_across_batches():
+    from enn import _rust
+
+    rng = np.random.default_rng(123)
+    state = rng.bit_generator.state["state"]
+    mask = (1 << 64) - 1
+    native = _rust.NumpyNormal(
+        state["state"] >> 64, state["state"] & mask, state["inc"] >> 64, state["inc"] & mask
+    )
+    for size in (0, 9, 256):
+        np.testing.assert_allclose(native.standard_normals(size), rng.standard_normal(size), atol=1e-14)

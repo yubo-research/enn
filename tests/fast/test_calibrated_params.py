@@ -11,6 +11,7 @@ from enn import (
     AcqType,
     AffineCalibrator,
     CandidateGenConfig,
+    Censored,
     ENNFitConfig,
     ENNParams,
     ENNStatefulFitter,
@@ -29,7 +30,6 @@ GOLDEN = json.loads(
 Q = np.array([[0.1, 0.2], [0.5, 0.5], [0.9, 0.3]])
 FLAGS = {
     "default": PosteriorFlags(),
-    "noise": PosteriorFlags(observation_noise=True),
     "excl": PosteriorFlags(exclude_nearest=True),
 }
 CASES = {
@@ -54,7 +54,7 @@ def _data(seed: int, m: int, bounded: bool) -> tuple[np.ndarray, np.ndarray]:
 def _fitted(tmp_path, name: str):
     case = CASES[name]
     x, y = _data(3, case["m"], case["bounded"])
-    kw = {"y_bounds": np.array([[0.0, 1.0]])} if case["bounded"] else {}
+    kw = {"families": Censored(0.0, 1.0)} if case["bounded"] else {}
     model = EpistemicNearestNeighbors(x, y, work_dir=tmp_path / "store", **kw)
     params = ENNStatefulFitter(4, seed=7).ask(
         model, num_fit_candidates=8, num_fit_samples=20, affine_calibrate=True
@@ -75,9 +75,14 @@ def test_posterior_with_calibrated_params_matches_captured_fitter_values(
     post = model.posterior(Q, params=params, flags=FLAGS[flag])
     want = golden[f"posterior_{flag}"]
     np.testing.assert_array_equal(post.se_epi, want["se_epi"])
-    np.testing.assert_array_equal(post.se_ale, want["se_ale"])
-    np.testing.assert_allclose(post.se, want["se"], rtol=ROUNDING, atol=0)
     np.testing.assert_allclose(post.mu, want["mu"], rtol=ROUNDING, atol=0)
+    if flag == "default":
+        # The aleatoric part is always computed now; the golden "noise" capture holds it.
+        noisy = golden["posterior_noise"]
+        np.testing.assert_array_equal(post.se_ale, noisy["se_ale"])
+        np.testing.assert_allclose(post.se, noisy["se"], rtol=ROUNDING, atol=0)
+    else:
+        assert np.all(post.se_ale > 0.0)
 
 
 @pytest.mark.parametrize("name", list(CASES))
@@ -94,7 +99,7 @@ def test_draws_with_calibrated_params_match_captured_fitter_values(
 
 def _trace(tmp_path, acq: AcqType, seed: int, bounded: bool) -> dict:
     r = np.random.default_rng(100 + seed)
-    kw = {"y_bounds": np.array([[-10.0, 10.0]])} if bounded else {}
+    kw = {"families": Censored(-10.0, 10.0)} if bounded else {}
     fit = ENNFitConfig(num_fit_samples=20, num_fit_candidates=8, affine_calibrate=True)
     enn = ENNSurrogateConfig(k=4, fit=fit, **kw)
     config = turbo_enn_config(

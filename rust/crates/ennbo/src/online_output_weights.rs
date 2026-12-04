@@ -104,10 +104,10 @@ impl OutputWeights {
 mod tests {
     use super::*;
     use ndarray::array;
-    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
 
     fn noise(rng: &mut StdRng, scale: f64) -> f64 {
-        (rng.gen::<f64>() - 0.5) * 2.0 * scale
+        (rng.random::<f64>() - 0.5) * 2.0 * scale
     }
 
     fn feed(signs: &[f64], loadings: Array2<f64>, rows: usize, seed: u64) -> OutputWeights {

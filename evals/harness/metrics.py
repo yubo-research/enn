@@ -1,10 +1,14 @@
 import numpy as np
 
-from ops.qa import gaussian_nll
+from ops.qa import gaussian_nll, predictive_nll
 
 
 def gaussian_loglik(y: np.ndarray, mu: np.ndarray, se: np.ndarray) -> float:
     return float(-gaussian_nll(y, mu, se))
+
+
+def predictive_loglik(post, y: np.ndarray) -> float:
+    return -predictive_nll(post, y)
 
 
 def rmse(y: np.ndarray, mu: np.ndarray) -> float:

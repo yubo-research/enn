@@ -57,8 +57,9 @@ const STORE_FILES: &[&str] = &[
     "num_obs.bin",
     "indexed_rows.bin",
     "metadata.json",
-    crate::metric::METRIC_MARKER_FILE,
+    METRIC_MARKER_FILE,
 ];
+pub const METRIC_MARKER_FILE: &str = "metric_x_scale.json";
 const STORE_DIRS: &[&str] = &["index"];
 
 pub fn bpann_remove_store(work_dir: &Path) -> Result<(), BpannError> {

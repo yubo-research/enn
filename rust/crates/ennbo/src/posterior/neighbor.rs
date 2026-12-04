@@ -6,6 +6,9 @@ use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 
 use super::neighbor_dist::posterior_row_sq_l2;
+use super::neighbor_select::{
+    candidates_from_search, neighbor_search_k, select_neighbors, SelectedNeighbors,
+};
 
 fn pairwise_sq_l2(
     x: &ArrayView2<f64>,
@@ -193,7 +196,8 @@ pub(crate) fn exact_f64_batch_topk(
     Ok(apply_exclude_nearest(dist2s, idx, exclude_nearest))
 }
 
-const SELF_DIST_EPS: f64 = 1e-15;
+#[cfg(test)]
+use super::neighbor_select::SELF_DIST_EPS;
 
 #[cfg(test)]
 fn apply_exclude_nearest(
@@ -246,14 +250,29 @@ fn apply_exclude_nearest(
     }
 }
 
-pub(super) fn usable_neighbor_count(idx: &Array2<i64>, params: &ENNParams) -> usize {
-    let min_valid = (0..idx.nrows())
-        .map(|r| idx.row(r).iter().take_while(|&&i| i >= 0).count())
-        .min()
-        .unwrap_or(0);
-    (params.k_num_neighbors as usize)
-        .min(idx.ncols())
-        .min(min_valid)
+fn neighbor_data_from_selection(
+    selected: SelectedNeighbors,
+    num_metrics: usize,
+    mut row_y: impl FnMut(usize) -> Result<Array1<f64>, ENNError>,
+) -> Result<Option<NeighborData>, ENNError> {
+    let k = selected.width();
+    if k == 0 {
+        return Ok(None);
+    }
+    let mut y_neighbors = Array2::zeros((selected.idx.len() * k, num_metrics));
+    for (i, ids_row) in selected.idx.iter().enumerate() {
+        for (j, &neighbor_idx) in ids_row.iter().enumerate() {
+            y_neighbors.row_mut(i * k + j).assign(&row_y(neighbor_idx)?);
+        }
+    }
+    Ok(Some(NeighborData::new(selected.dist2s, selected.idx, y_neighbors, k)))
+}
+
+fn train_row_y(model: &EpistemicNearestNeighbors, i: usize) -> Result<Array1<f64>, ENNError> {
+    model
+        .rows()
+        .row_y(i)
+        .map_err(|e| ENNError::InvalidParameter(format!("row_y: {e}")))
 }
 
 pub(crate) fn get_neighbor_data(
@@ -262,79 +281,26 @@ pub(crate) fn get_neighbor_data(
     params: &ENNParams,
     exclude_nearest: bool,
 ) -> Result<Option<NeighborData>, ENNError> {
-    if exclude_nearest && model.num_obs() <= 1 {
-        return Err(ENNError::InvalidParameter(format!(
-            "exclude_nearest=True requires at least 2 observations, got {}",
-            model.num_obs()
-        )));
-    }
-    let search_k = if exclude_nearest {
-        (params.k_num_neighbors as usize + 1).min(model.num_obs())
-    } else {
-        (params.k_num_neighbors as usize).min(model.num_obs())
-    };
-
+    let k = params.k_num_neighbors as usize;
+    let search_k = neighbor_search_k(model.num_obs(), k, exclude_nearest)?;
     if search_k == 0 {
         return Ok(None);
     }
-
-    let (dist2s_full, idx_full) = index_search(model, x, search_k as i32, exclude_nearest)?;
-
-    let k = usable_neighbor_count(&idx_full, params);
-
-    if k == 0 {
-        return Ok(None);
-    }
-
-    let dist2s = dist2s_full
-        .slice_axis(Axis(1), ndarray::Slice::from(..k))
-        .to_owned();
-    let idx: Vec<Vec<usize>> = idx_full
-        .slice_axis(Axis(1), ndarray::Slice::from(..k))
-        .rows()
-        .into_iter()
-        .map(|row| {
-            row.iter()
-                .map(|&i| {
-                    debug_assert!(i >= 0, "neighbor index sentinel leaked into gather");
-                    i as usize
-                })
-                .collect()
-        })
-        .collect();
-
-    let n_query = x.nrows();
-    let num_metrics = model.num_metrics();
-    let mut y_neighbors = Array2::zeros((n_query * k, num_metrics));
-
-    for (i, idx_row) in idx.iter().enumerate().take(n_query) {
-        let base_idx = i * k;
-        for (j, &neighbor_idx) in idx_row.iter().enumerate() {
-            let source_row = model
-                .rows()
-                .row_y(neighbor_idx)
-                .map_err(|e| ENNError::InvalidParameter(format!("row_y: {e}")))?;
-            y_neighbors.row_mut(base_idx + j).assign(&source_row.view());
-        }
-    }
-    Ok(Some(NeighborData::new(dist2s, idx, y_neighbors, k)))
+    let (dist2s, idx) = index_search(model, x, search_k as i32, exclude_nearest)?;
+    let selected = select_neighbors(candidates_from_search(&dist2s.view(), &idx.view()), k, false);
+    neighbor_data_from_selection(selected, model.num_metrics(), |i| train_row_y(model, i))
 }
 
-fn conditional_neighbor_batch_ready(
+fn check_finite_distances(
     dist2_train: &Array2<f64>,
     dist2_whatif: &Array2<f64>,
-    batch_size: usize,
-    n_candidates: usize,
-) -> Result<Option<()>, ENNError> {
-    if n_candidates == 0 || batch_size == 0 {
-        return Ok(None);
-    }
-    if dist2_train.iter().any(|v| !v.is_finite()) || dist2_whatif.iter().any(|v| !v.is_finite()) {
+) -> Result<(), ENNError> {
+    if dist2_train.iter().any(|v| v.is_nan()) || dist2_whatif.iter().any(|v| !v.is_finite()) {
         return Err(ENNError::InvalidParameter(
             "NaN or Inf in distance computation (check x, x_whatif for invalid values)".to_string(),
         ));
     }
-    Ok(Some(()))
+    Ok(())
 }
 
 pub(crate) fn get_conditional_neighbor_data(
@@ -345,116 +311,27 @@ pub(crate) fn get_conditional_neighbor_data(
     params: &ENNParams,
     flags: &PosteriorFlags,
 ) -> Result<Option<NeighborData>, ENNError> {
-    let n_whatif = x_whatif.nrows();
-    let total_n = model.num_obs() + n_whatif;
-
-    if flags.exclude_nearest && total_n <= 1 {
-        return Err(ENNError::InvalidParameter(format!(
-            "exclude_nearest=True requires at least 2 observations, got {}",
-            total_n
-        )));
-    }
-
-    let search_k =
-        (params.k_num_neighbors as usize + if flags.exclude_nearest { 1 } else { 0 }).min(total_n);
-
-    if search_k == 0 {
-        return Ok(None);
-    }
-
-    let batch_size = x.nrows();
     let n_train = model.num_obs();
     let k = params.k_num_neighbors as usize;
-
-    let train_search_k = search_k.min(n_train);
-    let (dist2_train, idx_train) = if train_search_k > 0 {
-        index_search(model, x, train_search_k as i32, false)?
-    } else {
-        (
-            Array2::zeros((batch_size, 0)),
-            ndarray::Array2::from_elem((batch_size, 0), -1i64),
-        )
-    };
-
-    let dist2_whatif = if n_whatif > 0 {
-        pairwise_sq_l2(x, x_whatif, model.scale_x, &model.x_scale.view())
-    } else {
-        Array2::zeros((batch_size, 0))
-    };
-
-    let n_candidates = dist2_train.ncols() + dist2_whatif.ncols();
-    if conditional_neighbor_batch_ready(&dist2_train, &dist2_whatif, batch_size, n_candidates)?
-        .is_none()
-    {
+    let search_k = neighbor_search_k(n_train + x_whatif.nrows(), k, flags.exclude_nearest)?;
+    if search_k == 0 || x.nrows() == 0 {
         return Ok(None);
     }
-
-    let mut dist2_all = Array2::zeros((batch_size, n_candidates));
-    let mut ids_all: Vec<Vec<usize>> = Vec::with_capacity(batch_size);
-
-    for i in 0..batch_size {
-        let mut combined: Vec<(f64, usize)> = Vec::with_capacity(n_candidates);
-        for j in 0..dist2_train.ncols() {
-            combined.push((dist2_train[[i, j]], idx_train[[i, j]] as usize));
-        }
-        for j in 0..dist2_whatif.ncols() {
-            combined.push((dist2_whatif[[i, j]], n_train + j));
-        }
-
-        let sel_end = search_k.min(combined.len());
-        if sel_end > 0 && sel_end < combined.len() {
-            combined.select_nth_unstable_by(sel_end - 1, |a, b| a.0.total_cmp(&b.0));
-            combined[..sel_end].sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (dist2_train, idx_train) = index_search(model, x, search_k.min(n_train) as i32, false)?;
+    let dist2_whatif = pairwise_sq_l2(x, x_whatif, model.scale_x, &model.x_scale.view());
+    check_finite_distances(&dist2_train, &dist2_whatif)?;
+    let mut candidates = candidates_from_search(&dist2_train.view(), &idx_train.view());
+    for (row, d_row) in candidates.iter_mut().zip(dist2_whatif.rows()) {
+        row.extend(d_row.iter().enumerate().map(|(j, &d)| (d, n_train + j)));
+    }
+    let selected = select_neighbors(candidates, k, flags.exclude_nearest);
+    neighbor_data_from_selection(selected, model.num_metrics(), |i| {
+        if i < n_train {
+            train_row_y(model, i)
         } else {
-            combined.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Ok(y_whatif.row(i - n_train).to_owned())
         }
-
-        let sel: Vec<(f64, usize)> = if flags.exclude_nearest && sel_end > 0 {
-            let nearest_d = combined[0].0;
-            let is_self = nearest_d.is_finite() && nearest_d <= SELF_DIST_EPS;
-            if is_self {
-                combined[1..sel_end].to_vec()
-            } else {
-                combined[..sel_end].to_vec()
-            }
-        } else {
-            combined[..sel_end].to_vec()
-        };
-        let k_actual = k.min(sel.len());
-        let sel = &sel[..k_actual];
-
-        let mut row_ids = Vec::with_capacity(k_actual);
-        for (col, &(d, idx)) in sel.iter().enumerate() {
-            dist2_all[[i, col]] = d;
-            row_ids.push(idx);
-        }
-        ids_all.push(row_ids);
-    }
-
-    let k_out = ids_all[0].len();
-    if k_out == 0 {
-        return Ok(None);
-    }
-
-    let num_metrics = model.num_metrics();
-    let mut y_neighbors = Array2::zeros((batch_size * k_out, num_metrics));
-
-    for (i, ids_row) in ids_all.iter().enumerate().take(batch_size) {
-        let base_idx = i * k_out;
-        for (j, &neighbor_idx) in ids_row.iter().enumerate() {
-            let source_row = if neighbor_idx < n_train {
-                model.rows().row_y(neighbor_idx).expect("row_y")
-            } else {
-                y_whatif.row(neighbor_idx - n_train).to_owned()
-            };
-            y_neighbors.row_mut(base_idx + j).assign(&source_row.view());
-        }
-    }
-
-    let dist2s = dist2_all
-        .slice_axis(Axis(1), ndarray::Slice::from(..k_out))
-        .to_owned();
-    Ok(Some(NeighborData::new(dist2s, ids_all, y_neighbors, k_out)))
+    })
 }
 
 #[cfg(test)]
@@ -560,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn get_neighbor_data_mixed_exclude_does_not_gather_sentinel() {
+    fn get_neighbor_data_mixed_exclude_keeps_per_row_counts() {
         use crate::params::ENNParams;
         use ndarray::concatenate;
 
@@ -579,8 +456,11 @@ mod tests {
         let data = get_neighbor_data(&model, &query.view(), &params, true)
             .expect("neighbor search")
             .expect("neighbors present");
-        assert!(data.k() < 10, "mixed exclude must drop padded column");
+        assert_eq!(data.k(), 10);
+        let counts: Vec<usize> = data.idx.iter().map(Vec::len).collect();
+        assert_eq!(counts, vec![9, 9, 9, 9, 9, 10, 10, 10, 10, 10]);
         assert!(data.idx.iter().flatten().all(|&i| i < 10));
+        assert!((0..5).all(|r| data.dist2s[[r, 9]].is_infinite()));
         assert_eq!(data.y_neighbors.nrows(), query.nrows() * data.k());
     }
 

@@ -18,7 +18,7 @@ def test_conditional_posterior_function_draw_matches_unconditional_when_no_whati
     params = ENNParams(
         k_num_neighbors=5, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.0
     )
-    flags = PosteriorFlags(exclude_nearest=False, observation_noise=True)
+    flags = PosteriorFlags(exclude_nearest=False)
     seeds = [1, 2, 3]
     draws, idx = model.posterior_function_draw(
         x_test, params=params, function_seeds=seeds, flags=flags
@@ -49,7 +49,7 @@ def test_conditional_posterior_function_draw_is_deterministic_and_does_not_mutat
     params = ENNParams(
         k_num_neighbors=1, epistemic_variance_scale=1.0, aleatoric_variance_scale=1.0
     )
-    flags = PosteriorFlags(exclude_nearest=False, observation_noise=True)
+    flags = PosteriorFlags(exclude_nearest=False)
     seeds = [123, 124]
     draws1, idx1 = model.conditional_posterior_function_draw(
         x_whatif,
@@ -97,7 +97,7 @@ def test_conditional_posterior_function_draw_changes_with_whatifs_and_exclude_ne
         x_test,
         params=params,
         function_seeds=seeds,
-        flags=PosteriorFlags(exclude_nearest=False, observation_noise=True),
+        flags=PosteriorFlags(exclude_nearest=False),
     )[0][0, 0, 0]
     draw_excl = model.conditional_posterior_function_draw(
         x_whatif,
@@ -105,7 +105,7 @@ def test_conditional_posterior_function_draw_changes_with_whatifs_and_exclude_ne
         x_test,
         params=params,
         function_seeds=seeds,
-        flags=PosteriorFlags(exclude_nearest=True, observation_noise=True),
+        flags=PosteriorFlags(exclude_nearest=True),
     )[0][0, 0, 0]
     assert not np.allclose(draw_base, draw_incl)
     assert not np.allclose(draw_incl, draw_excl)
@@ -122,7 +122,7 @@ def test_conditional_posterior_function_draw_matches_augmented_model_exactly():
     params = ENNParams(
         k_num_neighbors=4, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.0
     )
-    flags = PosteriorFlags(exclude_nearest=True, observation_noise=True)
+    flags = PosteriorFlags(exclude_nearest=True)
     function_seeds = [11, 12, 13]
     enn_a = EpistemicNearestNeighbors(
         train_x, train_y, train_yvar=None, work_dir=fresh_work_dir()

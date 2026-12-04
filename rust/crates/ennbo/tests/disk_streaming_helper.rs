@@ -2,9 +2,9 @@
 
 use ennbo::EpistemicNearestNeighbors;
 use ndarray::Array2;
-use rand::Rng;
-use rand_chacha::rand_core::SeedableRng;
-use rand_chacha::ChaCha8Rng;
+use rand::RngExt;
+use rand::SeedableRng;
+use rand::rngs::ChaCha8Rng;
 use tempfile::TempDir;
 
 const STREAMING_SEED: u64 = 99;
@@ -19,9 +19,9 @@ fn random_batch(rng: &mut ChaCha8Rng, rows: usize, d: usize) -> (Array2<f64>, Ar
     let mut y = Array2::zeros((rows, 1));
     for i in 0..rows {
         for j in 0..d {
-            x[[i, j]] = rng.gen::<f64>();
+            x[[i, j]] = rng.random::<f64>();
         }
-        y[[i, 0]] = rng.gen::<f64>();
+        y[[i, 0]] = rng.random::<f64>();
     }
     (x, y)
 }
@@ -70,13 +70,13 @@ pub fn run_disk_streaming_add_sync_search() {
     assert_eq!(model.len(), STREAMING_N);
     model.index_access().ensure_sync().expect("sync");
 
-    let query = Array2::from_shape_fn((3, STREAMING_D), |(_, _)| rng.gen::<f64>());
+    let query = Array2::from_shape_fn((3, STREAMING_D), |(_, _)| rng.random::<f64>());
     let idx = model.neighbors(&query.view(), 5, false).expect("neighbors");
     assert_eq!(idx.nrows(), 3);
     for r in 0..3 {
         for c in 0..5 {
             let id = idx[[r, c]];
-            assert!(id < STREAMING_N, "neighbor id {id} out of range");
+            assert!((0..STREAMING_N as i64).contains(&id), "neighbor id {id} out of range");
         }
     }
     let mem = model.index_access().memory_bytes().expect("mem");

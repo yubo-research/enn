@@ -1,10 +1,8 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use rand::Rng;
+use rand::RngExt;
+use std::collections::HashMap;
 
 use crate::error::ENNError;
-
-const BOUND_EPS: f64 = 1e-3;
-const BOUND_SE_MULT: f64 = 0.25;
 
 type ScaledSe = (Array2<f64>, Array2<f64>, Array2<f64>);
 
@@ -101,19 +99,8 @@ impl AffineCalibrator {
         Ok(Self { a, b, c })
     }
 
-    pub fn map_mu(
-        &self,
-        mu: &Array2<f64>,
-        y_bounds: Option<&Array2<f64>>,
-        se: Option<&Array2<f64>>,
-    ) -> Result<Array2<f64>, ENNError> {
-        map_mu_with(
-            coeff_slice(&self.a)?,
-            coeff_slice(&self.b)?,
-            mu.view(),
-            y_bounds,
-            se,
-        )
+    pub fn map_mu(&self, mu: &Array2<f64>) -> Result<Array2<f64>, ENNError> {
+        map_mu_with(coeff_slice(&self.a)?, coeff_slice(&self.b)?, mu.view())
     }
 
     pub fn apply_se(
@@ -166,14 +153,19 @@ pub fn scale_standard_errors(
     Ok((se, epi, ale))
 }
 
-pub fn sample_prefix<R: Rng>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
+pub fn sample_prefix<R: RngExt>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
     let p = p.min(n);
-    let mut order: Vec<usize> = (0..n).collect();
+    let mut displaced: HashMap<usize, usize> = HashMap::with_capacity(p);
+    let mut order = Vec::with_capacity(p);
     for i in 0..p {
-        let j = i + rng.gen_range(0..(n - i));
-        order.swap(i, j);
+        let j = i + rng.random_range(0..(n - i));
+        let at_j = displaced.get(&j).copied().unwrap_or(j);
+        let at_i = displaced.remove(&i).unwrap_or(i);
+        if j != i {
+            displaced.insert(j, at_i);
+        }
+        order.push(at_j);
     }
-    order.truncate(p);
     order
 }
 
@@ -223,46 +215,7 @@ fn residual_c(
     c
 }
 
-fn margin(se: Option<f64>, span: f64) -> f64 {
-    let floor = if span.is_finite() {
-        BOUND_EPS.max(1e-6 * span)
-    } else {
-        BOUND_EPS
-    };
-    match se {
-        Some(s) => floor.max(BOUND_SE_MULT * s.abs()),
-        None => floor,
-    }
-}
-
-pub fn project_mu(out: &mut Array2<f64>, y_bounds: Option<&Array2<f64>>, se: Option<&Array2<f64>>) {
-    let Some(bounds) = y_bounds else { return };
-    if bounds.is_empty() {
-        return;
-    }
-    let open = (0..bounds.nrows())
-        .all(|j| bounds[[j, 0]] == f64::NEG_INFINITY && bounds[[j, 1]] == f64::INFINITY);
-    if open {
-        return;
-    }
-    for j in 0..bounds.nrows().min(out.ncols()) {
-        let lo = bounds[[j, 0]];
-        let hi = bounds[[j, 1]];
-        for i in 0..out.nrows() {
-            let se_ij = se.map(|s| s[[i, j]]);
-            let col = out[[i, j]];
-            out[[i, j]] = project_scalar(col, lo, hi, se_ij);
-        }
-    }
-}
-
-pub fn map_mu_with(
-    a: &[f64],
-    b: &[f64],
-    mu: ArrayView2<f64>,
-    y_bounds: Option<&Array2<f64>>,
-    se: Option<&Array2<f64>>,
-) -> Result<Array2<f64>, ENNError> {
+pub fn map_mu_with(a: &[f64], b: &[f64], mu: ArrayView2<f64>) -> Result<Array2<f64>, ENNError> {
     check_cols(a.len(), mu.ncols())?;
     check_cols(b.len(), mu.ncols())?;
     let mut out = Array2::zeros(mu.raw_dim());
@@ -271,7 +224,6 @@ pub fn map_mu_with(
             out[[i, j]] = a[j] + b[j] * mu[[i, j]];
         }
     }
-    project_mu(&mut out, y_bounds, se);
     Ok(out)
 }
 
@@ -281,8 +233,6 @@ pub fn map_draws_with(
     c: &[f64],
     draws: ArrayView2<f64>,
     mu: ArrayView2<f64>,
-    y_bounds: Option<&Array2<f64>>,
-    se: Option<&Array2<f64>>,
 ) -> Result<Array2<f64>, ENNError> {
     check_cols(a.len(), draws.ncols())?;
     check_cols(b.len(), draws.ncols())?;
@@ -293,17 +243,12 @@ pub fn map_draws_with(
             got: mu.shape().to_vec(),
         });
     }
-    let se_scaled = match se {
-        Some(s) => Some(scale_matrix_columns(&s.to_owned(), c)?),
-        None => None,
-    };
     let mut out = Array2::zeros(draws.raw_dim());
     for i in 0..draws.nrows() {
         for j in 0..draws.ncols() {
             out[[i, j]] = a[j] + b[j] * mu[[i, j]] + c[j] * (draws[[i, j]] - mu[[i, j]]);
         }
     }
-    project_mu(&mut out, y_bounds, se_scaled.as_ref());
     Ok(out)
 }
 
@@ -315,7 +260,6 @@ pub fn apply_normal(
     mu: ArrayView2<f64>,
     se_epi: ArrayView2<f64>,
     se_ale: ArrayView2<f64>,
-    y_bounds: Option<&Array2<f64>>,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>, Array2<f64>), ENNError> {
     if se_epi.shape() != mu.shape() || se_ale.shape() != mu.shape() {
         return Err(ENNError::InvalidShape {
@@ -324,7 +268,7 @@ pub fn apply_normal(
         });
     }
     let (se, epi, ale) = scale_standard_errors(c, se_epi, se_ale)?;
-    let mu_p = map_mu_with(a, b, mu, y_bounds, Some(&se))?;
+    let mu_p = map_mu_with(a, b, mu)?;
     Ok((mu_p, se, epi, ale))
 }
 
@@ -339,21 +283,73 @@ fn check_cols(got: usize, expect: usize) -> Result<(), ENNError> {
     }
 }
 
-fn project_scalar(col: f64, lo: f64, hi: f64, se: Option<f64>) -> f64 {
-    if lo.is_finite() && hi.is_finite() {
-        let eps = margin(se, hi - lo);
-        let lo_b = lo + eps;
-        let hi_b = hi - eps;
-        if lo_b >= hi_b {
-            0.5 * (lo + hi)
-        } else {
-            col.clamp(lo_b, hi_b)
+#[cfg(test)]
+mod se_tests {
+    use super::AffineCalibrator;
+    use ndarray::array;
+
+    #[test]
+    fn calibration_scales_both_components_of_standard_error() {
+        let cal = AffineCalibrator::from_rows(array![[1.0], [0.0], [2.0]].view()).unwrap();
+        let (total, epi, ale) = cal.apply_se(&array![[3.0]], &array![[4.0]]).unwrap();
+        assert_eq!(
+            (total, epi, ale),
+            (array![[10.0]], array![[6.0]], array![[8.0]])
+        );
+    }
+}
+
+#[cfg(test)]
+mod sample_prefix_tests {
+    use super::sample_prefix;
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
+    use std::collections::HashSet;
+
+    fn dense_reference(n: usize, p: usize, rng: &mut StdRng) -> Vec<usize> {
+        let p = p.min(n);
+        let mut order: Vec<usize> = (0..n).collect();
+        for i in 0..p {
+            let j = i + rng.random_range(0..(n - i));
+            order.swap(i, j);
         }
-    } else if lo.is_finite() {
-        col.max(lo + margin(se, f64::INFINITY))
-    } else if hi.is_finite() {
-        col.min(hi - margin(se, f64::INFINITY))
-    } else {
-        col
+        order.truncate(p);
+        order
+    }
+
+    #[test]
+    fn sparse_matches_dense_fisher_yates_for_same_seed() {
+        for seed in 0..30 {
+            for (n, p) in [(1, 1), (5, 2), (10, 10), (100, 3), (100, 100), (7, 20)] {
+                let sparse = sample_prefix(n, p, &mut StdRng::seed_from_u64(seed));
+                let dense = dense_reference(n, p, &mut StdRng::seed_from_u64(seed));
+                assert_eq!(sparse, dense, "seed={seed} n={n} p={p}");
+            }
+        }
+    }
+
+    #[test]
+    fn result_is_distinct_in_range_and_clamped_to_n() {
+        let mut rng = StdRng::seed_from_u64(3);
+        let out = sample_prefix(10, 30, &mut rng);
+        let unique: HashSet<usize> = out.iter().copied().collect();
+        assert_eq!((out.len(), unique.len()), (10, 10));
+        assert!(out.iter().all(|&k| k < 10));
+    }
+
+    #[test]
+    fn empty_cases_return_empty() {
+        let mut rng = StdRng::seed_from_u64(1);
+        assert!(sample_prefix(0, 5, &mut rng).is_empty());
+        assert!(sample_prefix(5, 0, &mut rng).is_empty());
+    }
+
+    #[test]
+    fn huge_n_small_p_does_not_allocate_n() {
+        let n = 1usize << 40;
+        let out = sample_prefix(n, 100, &mut StdRng::seed_from_u64(10));
+        let unique: HashSet<usize> = out.iter().copied().collect();
+        assert_eq!(unique.len(), 100);
+        assert!(out.iter().all(|&k| k < n));
     }
 }

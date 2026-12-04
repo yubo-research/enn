@@ -108,12 +108,13 @@ def test_posterior_mu_se_and_fitted_params():
         k_num_neighbors=4, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
     )
     post = model.posterior(query, params=params)
-    mu, se, _se_epi, _se_ale, idx = rust_model.posterior(
+    raw = rust_model.posterior(
         query,
         _rust.ENNParams(4, 1.0, 0.1),
     )
-    assert np.allclose(post.mu, np.asarray(mu, dtype=float))
-    assert np.allclose(post.se, np.asarray(se, dtype=float))
+    idx = raw.idx
+    assert np.allclose(post.mu, np.asarray(raw.latent_mean(), dtype=float))
+    assert np.allclose(post.se, np.asarray(raw.latent_se("total"), dtype=float))
     assert post.idx is not None and idx is not None
     py_idx = np.asarray(post.idx, dtype=int)
     rust_idx = np.asarray(idx, dtype=int)

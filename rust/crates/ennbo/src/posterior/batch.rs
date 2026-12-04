@@ -1,22 +1,23 @@
 use ndarray::{Array2, Array3, ArrayView2, Axis};
 
-use super::light::idx_nested_to_array2;
+use super::neighbor_select::idx_nested_to_array2;
 use super::neighbor::get_neighbor_data;
 use super::{
-    compute_posterior_internals, compute_weighted_posterior, empty_posterior_internals,
+    compute_posterior_internals, compute_weighted_posterior, empty_posterior_internals, Prior,
     WeightedPosteriorData,
 };
+use crate::distribution::ENNDistribution;
 use crate::draw::DrawInternals;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
-use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
+use crate::params::{ENNParams, PosteriorFlags};
 
-pub(super) fn batch_posterior_warped(
+pub(super) fn batch_posterior_latent(
     model: &EpistemicNearestNeighbors,
     x: &ArrayView2<f64>,
     paramss: &[ENNParams],
     flags: &PosteriorFlags,
-) -> Result<ENNNormal, ENNError> {
+) -> Result<ENNDistribution, ENNError> {
     if paramss.is_empty() {
         return Err(ENNError::InvalidParameter(
             "paramss must be non-empty".to_string(),
@@ -29,7 +30,6 @@ pub(super) fn batch_posterior_warped(
     let num_params = paramss.len();
 
     let mut mu_all = Array3::zeros((num_params, batch_size, model.num_metrics()));
-    let mut se_all = Array3::zeros((num_params, batch_size, model.num_metrics()));
     let mut se_epi_all = Array3::zeros((num_params, batch_size, model.num_metrics()));
     let mut se_ale_all = Array3::zeros((num_params, batch_size, model.num_metrics()));
 
@@ -40,7 +40,6 @@ pub(super) fn batch_posterior_warped(
             paramss,
             flags,
             &mut mu_all,
-            &mut se_all,
             &mut se_epi_all,
             &mut se_ale_all,
         )?
@@ -51,20 +50,19 @@ pub(super) fn batch_posterior_warped(
             paramss,
             flags,
             &mut mu_all,
-            &mut se_all,
             &mut se_epi_all,
             &mut se_ale_all,
         )?;
         None
     };
 
-    Ok(ENNNormal::new(
+    ENNDistribution::new(
+        model.families().to_vec(),
         mu_all.into_dyn(),
-        se_all.into_dyn(),
         se_epi_all.into_dyn(),
         se_ale_all.into_dyn(),
         idx,
-    ))
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,7 +72,6 @@ pub(super) fn compute_batch_with_shared_neighbors(
     paramss: &[ENNParams],
     flags: &PosteriorFlags,
     mu_all: &mut Array3<f64>,
-    se_all: &mut Array3<f64>,
     se_epi_all: &mut Array3<f64>,
     se_ale_all: &mut Array3<f64>,
 ) -> Result<Option<Array2<i64>>, ENNError> {
@@ -87,23 +84,28 @@ pub(super) fn compute_batch_with_shared_neighbors(
             idx: &data.idx,
             y_neighbors: &data.y_neighbors.view(),
             params: &paramss[0],
-            observation_noise: flags.observation_noise,
-            yvar_neighbors_override: None,
+            yvar_whatif: None,
         };
 
         for (i, params) in paramss.iter().enumerate() {
             let data_with_params = WeightedPosteriorData { params, ..wp_data };
-            let internals = compute_weighted_posterior(model, data_with_params, None)?;
-            assign_posterior_results(&internals, mu_all, se_all, se_epi_all, se_ale_all, i);
+            let internals = compute_weighted_posterior(
+                model,
+                data_with_params,
+                &Prior::of_model(model, params),
+            )?;
+            assign_posterior_results(&internals, mu_all, se_epi_all, se_ale_all, i);
         }
         Ok(Some(idx))
     } else {
         let batch_size = x.nrows();
-        let internals = empty_posterior_internals(model, batch_size);
-        for i in 0..paramss.len() {
-            assign_posterior_results(&internals, mu_all, se_all, se_epi_all, se_ale_all, i);
+        let idx = idx_nested_to_array2(&vec![vec![]; batch_size]);
+        for (i, params) in paramss.iter().enumerate() {
+            let internals =
+                empty_posterior_internals(model, batch_size, &Prior::of_model(model, params));
+            assign_posterior_results(&internals, mu_all, se_epi_all, se_ale_all, i);
         }
-        Ok(Some(idx_nested_to_array2(&internals.idx)))
+        Ok(Some(idx))
     }
 }
 
@@ -114,13 +116,12 @@ pub(super) fn compute_batch_separate_neighbors(
     paramss: &[ENNParams],
     flags: &PosteriorFlags,
     mu_all: &mut Array3<f64>,
-    se_all: &mut Array3<f64>,
     se_epi_all: &mut Array3<f64>,
     se_ale_all: &mut Array3<f64>,
 ) -> Result<(), ENNError> {
     for (i, params) in paramss.iter().enumerate() {
         let internals = compute_posterior_internals(model, x, params, flags)?;
-        assign_posterior_results(&internals, mu_all, se_all, se_epi_all, se_ale_all, i);
+        assign_posterior_results(&internals, mu_all, se_epi_all, se_ale_all, i);
     }
     Ok(())
 }
@@ -128,7 +129,6 @@ pub(super) fn compute_batch_separate_neighbors(
 pub(super) fn assign_posterior_results(
     internals: &DrawInternals,
     mu_all: &mut Array3<f64>,
-    se_all: &mut Array3<f64>,
     se_epi_all: &mut Array3<f64>,
     se_ale_all: &mut Array3<f64>,
     index: usize,
@@ -137,9 +137,6 @@ pub(super) fn assign_posterior_results(
     mu_all
         .slice_axis_mut(Axis(0), slice)
         .assign(&internals.mu.slice_axis(Axis(0), ndarray::Slice::from(..)));
-    se_all
-        .slice_axis_mut(Axis(0), slice)
-        .assign(&internals.se.slice_axis(Axis(0), ndarray::Slice::from(..)));
     se_epi_all.slice_axis_mut(Axis(0), slice).assign(
         &internals
             .se_epi

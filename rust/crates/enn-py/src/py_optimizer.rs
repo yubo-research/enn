@@ -2,51 +2,32 @@ use numpy::{IntoPyArray, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::py_args::matrix_view;
+use crate::py_args::{matrix_view, optional_bool, optional_f64, optional_usize};
 
-pub(crate) fn optional_f64(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    key: &str,
-) -> PyResult<Option<f64>> {
-    match dict.get_item(key)? {
-        Some(v) => Ok(Some(v.extract()?)),
-        None => Ok(None),
-    }
+macro_rules! scalar_overrides {
+    ($($field:ident: $read:ident),* $(,)?) => {
+        pub(crate) const SCALAR_OVERRIDE_KEYS: &[&str] = &[$(stringify!($field)),*];
+
+        pub(crate) fn apply_scalar_overrides(
+            dict: &Bound<'_, pyo3::types::PyDict>,
+            overrides: &mut ennbo::ConfigOverrides,
+        ) -> PyResult<()> {
+            $(overrides.$field = $read(dict, stringify!($field))?;)*
+            Ok(())
+        }
+    };
 }
 
-pub(crate) fn optional_usize(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    key: &str,
-) -> PyResult<Option<usize>> {
-    match dict.get_item(key)? {
-        Some(v) => Ok(Some(v.extract()?)),
-        None => Ok(None),
-    }
-}
-
-pub(crate) fn optional_bool(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    key: &str,
-) -> PyResult<Option<bool>> {
-    match dict.get_item(key)? {
-        Some(v) => Ok(Some(v.extract()?)),
-        None => Ok(None),
-    }
-}
-
-pub(crate) fn apply_scalar_overrides(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    overrides: &mut ennbo::ConfigOverrides,
-) -> PyResult<()> {
-    overrides.num_candidates_per_dim = optional_usize(dict, "num_candidates_per_dim")?;
-    overrides.min_candidates = optional_usize(dict, "min_candidates")?;
-    overrides.max_candidates = optional_usize(dict, "max_candidates")?;
-    overrides.num_candidates_per_arm = optional_usize(dict, "num_candidates_per_arm")?;
-    overrides.length_init = optional_f64(dict, "length_init")?;
-    overrides.length_min = optional_f64(dict, "length_min")?;
-    overrides.length_max = optional_f64(dict, "length_max")?;
-    overrides.noise_aware = optional_bool(dict, "noise_aware")?;
-    Ok(())
+scalar_overrides! {
+    num_candidates_per_dim: optional_usize,
+    min_candidates: optional_usize,
+    max_candidates: optional_usize,
+    num_candidates_per_arm: optional_usize,
+    length_init: optional_f64,
+    length_min: optional_f64,
+    length_max: optional_f64,
+    noise_aware: optional_bool,
+    raasp_fast: optional_bool,
 }
 
 #[cfg(test)]
@@ -132,21 +113,13 @@ pub(crate) const CONFIG_OVERRIDE_KEYS: &[&str] = &[
     "num_metrics",
     "alpha",
     "rescalarize",
-    "raasp_fast",
-    "num_candidates_per_dim",
-    "min_candidates",
-    "max_candidates",
-    "num_candidates_per_arm",
-    "length_init",
-    "length_min",
-    "length_max",
-    "noise_aware",
 ];
 
 fn reject_unknown_override_keys(dict: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()> {
     for key in dict.keys() {
         let name: String = key.extract()?;
         let known = CONFIG_OVERRIDE_KEYS.contains(&name.as_str())
+            || SCALAR_OVERRIDE_KEYS.contains(&name.as_str())
             || crate::py_enn_overrides::ENN_OVERRIDE_KEYS.contains(&name.as_str());
         if !known {
             return Err(PyValueError::new_err(format!(
@@ -180,7 +153,6 @@ pub fn parse_config_overrides_from_dict(
         );
     }
     overrides.morbo = parse_morbo_override(dict, overrides.trust_region_kind)?;
-    overrides.raasp_fast = optional_bool(dict, "raasp_fast")?;
     overrides.enn = crate::py_enn_overrides::parse_enn_overrides(dict)?;
     apply_scalar_overrides(dict, &mut overrides)?;
     Ok(overrides)
@@ -202,7 +174,7 @@ impl PyOptimizer {
             .inner
             .ask(num_arms)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(result.into_dyn().into_pyarray_bound(py))
+        Ok(result.into_dyn().into_pyarray(py))
     }
 
     #[pyo3(signature = (train_x, train_y, train_yvar=None))]
@@ -234,7 +206,7 @@ impl PyOptimizer {
             .inner
             .posterior_mu(&matrix_view("x", &x)?)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(mu.into_dyn().into_pyarray_bound(py))
+        Ok(mu.into_dyn().into_pyarray(py))
     }
 
     fn has_surrogate(&self) -> bool {
@@ -267,31 +239,37 @@ impl PyOptimizer {
     fn x_obs<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .x_obs()
-            .map(|x| x.into_dyn().into_pyarray_bound(py))
+            .map(|x| x.into_dyn().into_pyarray(py))
     }
 
     fn y_obs<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .y_obs()
-            .map(|y| y.into_dyn().into_pyarray_bound(py))
+            .map(|y| y.into_dyn().into_pyarray(py))
     }
 
     fn incumbent_x<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .incumbent_x()
-            .map(|x| x.into_dyn().into_pyarray_bound(py))
+            .map(|x| x.into_dyn().into_pyarray(py))
+    }
+
+    fn lengthscales<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
+        self.inner
+            .lengthscales()
+            .map(|ls| ls.into_dyn().into_pyarray(py))
     }
 
     fn best_x<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .best_x()
-            .map(|x| x.into_dyn().into_pyarray_bound(py))
+            .map(|x| x.into_dyn().into_pyarray(py))
     }
 
     fn best_y<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f64>>> {
         self.inner
             .best_y()
-            .map(|y| y.clone().into_dyn().into_pyarray_bound(py))
+            .map(|y| y.clone().into_dyn().into_pyarray(py))
     }
 
     fn bounds<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDyn<f64>> {
@@ -300,7 +278,7 @@ impl PyOptimizer {
             .view()
             .to_owned()
             .into_dyn()
-            .into_pyarray_bound(py)
+            .into_pyarray(py)
     }
 }
 
@@ -485,6 +463,7 @@ mod kiss_pymethods_coverage {
             PyOptimizer::x_obs,
             PyOptimizer::y_obs,
             PyOptimizer::incumbent_x,
+            PyOptimizer::lengthscales,
             PyOptimizer::best_x,
             PyOptimizer::best_y,
             PyOptimizer::bounds,

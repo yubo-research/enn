@@ -4,13 +4,13 @@ use crate::index::tree::{TREE_FANOUT, TREE_LEAF_CAPACITY};
 use crate::index::tree_search::search_tree;
 use crate::index::IncrementalIndex;
 use crate::mmap_store::MmapColumnStore;
-use rand::{Rng, SeedableRng};
-use rand_chacha::ChaCha8Rng;
+use rand::{RngExt, SeedableRng};
+use rand::rngs::ChaCha8Rng;
 use tempfile::TempDir;
 
 fn store_with_rows(dir: &TempDir, n: usize, d: usize, seed: u64) -> MmapColumnStore {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.gen::<f64>());
+    let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.random::<f64>());
     let mut store =
         MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
     store.mmap_append(&x.view()).unwrap();
@@ -227,7 +227,7 @@ fn unbounded_search_stays_exact_during_a_morph() {
     for end in (n0 + 50..=n0 + 400).step_by(50) {
         sync(&mut idx, &store, &scale, end);
         assert_valid(&idx, &store, &scale);
-        let q: Vec<f32> = scale.iter().map(|&s| rng.gen::<f32>() * s as f32).collect();
+        let q: Vec<f32> = scale.iter().map(|&s| rng.random::<f32>() * s as f32).collect();
         let got = search_tree(tree(&idx), &q, 5, usize::MAX, &s).unwrap();
         let mut all: Vec<(f32, u32)> = (0..end as u32)
             .map(|r| {

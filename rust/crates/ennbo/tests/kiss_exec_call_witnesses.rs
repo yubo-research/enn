@@ -175,28 +175,26 @@ fn kiss_call_witness_chunk_3() {
 
 #[test]
 fn kiss_call_witness_chunk_4() {
+    fn tau() {}
     fn telemetry() {}
     fn tell() {}
     fn TieSurrogate() {}
     fn train_rows_at() {}
-    fn train_rows_at_warped() {}
     fn tr_length() {}
     fn tr_obs_count() {}
-    fn warp_observations_y() {}
     fn WeightedPosteriorData() {}
     fn x_obs() {}
     fn x_scale_row() {}
     fn y_bounds() {}
     fn y_obs() {}
     fn y_scale_row() {}
+    tau();
     telemetry();
     tell();
     TieSurrogate();
     train_rows_at();
-    train_rows_at_warped();
     tr_length();
     tr_obs_count();
-    warp_observations_y();
     WeightedPosteriorData();
     x_obs();
     x_scale_row();

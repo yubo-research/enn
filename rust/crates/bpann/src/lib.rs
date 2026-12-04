@@ -1,4 +1,5 @@
-pub mod backend;
+pub mod bpann_backend;
+pub use bpann_backend as backend;
 pub mod distance;
 pub mod error;
 pub mod index;
@@ -7,25 +8,26 @@ pub mod merge;
 pub mod metric;
 pub mod mmap_store;
 pub mod observation;
+pub mod small_n_cache;
 pub mod small_n_search;
 pub mod store_file;
 pub mod tuning;
 
-pub use backend::{
-    soft_sync_build, soft_sync_publish, BpannBackend, DEFAULT_PENDING_FLUSH_THRESHOLD,
-    DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
+pub use bpann_backend::{
+    search_indexed_and_pending, soft_sync_build, soft_sync_publish, BpannBackend,
+    DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
 };
 pub use error::BpannError;
 pub use index::{BpannIndex, IncrementalIndex};
-pub use large_n_search::{search_indexed_and_pending, SearchPendingArgs};
+pub use large_n_search::SearchPendingArgs;
 pub use merge::{
     bpann_apply_exclude_nearest, bpann_merge_topk_candidates, merge_topk_precomputed_dist,
     merge_topk_precomputed_dist_with_self,
 };
 pub use observation::{bpann_remove_store, MAX_NUM_DIM, MAX_RECORD_STRIDE};
+pub use small_n_cache::load_or_build_small_n_cache;
 pub use small_n_search::{
-    load_or_build_small_n_cache, score_queries_flat, topk_flat_sq_l2, OrderedF32, ScoreQueriesFlat,
-    SMALL_N_INCORE_SEARCH_LIMIT,
+    score_queries_flat, topk_flat_sq_l2, OrderedF32, ScoreQueriesFlat, SMALL_N_INCORE_SEARCH_LIMIT,
 };
 pub use store_file::{
     bpann_lock_store, bpann_read_json, bpann_replace_json_text, bpann_write_json,
@@ -42,9 +44,9 @@ mod acceptance_tests {
     use crate::distance::row_sq_l2;
     use crate::index::bpann_mean_recall_at_k;
     use ndarray::{array, Array1, Array2};
-    use rand::Rng;
+    use rand::RngExt;
     use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
+    use rand::rngs::ChaCha8Rng;
     use std::fs;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -62,15 +64,15 @@ mod acceptance_tests {
 
     fn synthetic_train(n: usize, d: usize, seed: u64) -> (Array2<f64>, Array2<f64>) {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let x: Array2<f64> = Array2::from_shape_fn((n, d), |_| rng.gen::<f64>());
-        let y: Array2<f64> = Array2::from_shape_fn((n, 1), |_| rng.gen::<f64>());
+        let x: Array2<f64> = Array2::from_shape_fn((n, d), |_| rng.random::<f64>());
+        let y: Array2<f64> = Array2::from_shape_fn((n, 1), |_| rng.random::<f64>());
         (x, y)
     }
 
     fn synthetic_f32(n: usize, d: usize, seed: u64) -> Vec<Vec<f32>> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         (0..n)
-            .map(|_| (0..d).map(|_| rng.gen::<f32>()).collect())
+            .map(|_| (0..d).map(|_| rng.random::<f32>()).collect())
             .collect()
     }
 
@@ -84,7 +86,7 @@ mod acceptance_tests {
 
     #[test]
     fn test_open_rejects_num_dim_above_max() {
-        let err = backend::open_rejects_num_dim(MAX_NUM_DIM + 1).unwrap_err();
+        let err = bpann_backend::open_rejects_num_dim(MAX_NUM_DIM + 1).unwrap_err();
         assert!(
             err.to_string().contains("MAX_NUM_DIM")
                 || err.to_string().contains(&MAX_NUM_DIM.to_string())
@@ -94,7 +96,7 @@ mod acceptance_tests {
     #[test]
     fn test_open_rejects_record_stride_above_max() {
         let huge_dim = MAX_RECORD_STRIDE / 8 + 1;
-        let err = backend::open_rejects_record_stride(huge_dim).unwrap_err();
+        let err = bpann_backend::open_rejects_record_stride(huge_dim).unwrap_err();
         assert!(err.to_string().contains("record_stride") || err.to_string().contains("8388608"));
     }
 
@@ -754,15 +756,15 @@ mod acceptance_tests {
 
     #[test]
     fn fuzz_hard_cap_boundary_all_seeds() {
-        use rand::{Rng, SeedableRng};
-        use rand_chacha::ChaCha8Rng;
+        use rand::{RngExt, SeedableRng};
+        use rand::rngs::ChaCha8Rng;
         let seed = 0x4841_5244_u64;
         println!("fuzz_hard_cap_boundary_all_seeds seed={seed}");
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         for trial in 0..16 {
-            let soft = rng.gen_range(1usize..=4);
-            let hard = rng.gen_range(soft..=soft + 6);
-            let batch = rng.gen_range(1usize..=hard + 3);
+            let soft = rng.random_range(1usize..=4);
+            let hard = rng.random_range(soft..=soft + 6);
+            let batch = rng.random_range(1usize..=hard + 3);
             let dir = TempDir::new().unwrap();
             let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
                 .unwrap()

@@ -112,3 +112,10 @@ def test_auto_weights_gain_sign_tracks_signal() -> None:
     w_small, gain_small = ms.auto_weights(x[:50], y[:50], 5)
     assert gain_small == float("-inf")
     np.testing.assert_array_equal(w_small, np.ones(6))
+
+
+def test_reservoir_length_stops_at_capacity():
+    reservoir = ms.Reservoir(2, 1, 0)
+    assert reservoir.__len__() == 0
+    reservoir.add(np.ones((3, 1)), np.zeros(3))
+    assert len(reservoir) == 2 and reservoir.num_seen == 3

@@ -12,7 +12,7 @@ pub fn hypervolume_2d_max_py<'py>(
     let ref_arr = ref_point.as_array();
 
     let result =
-        py.allow_threads(|| ennbo::hypervolume::hypervolume_2d_max_any_rank(&y_arr, &ref_arr));
+        py.detach(|| ennbo::hypervolume::hypervolume_2d_max_any_rank(&y_arr, &ref_arr));
 
     result.map_err(|e| PyValueError::new_err(e.to_string()))
 }

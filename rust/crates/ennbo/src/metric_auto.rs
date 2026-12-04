@@ -234,7 +234,7 @@ impl AutoMetric {
             ));
         }
         let rebuild = weight_drift(weights, &self.built) > self.rebuild_drift;
-        let x_scale: Vec<f64> = weights.iter().map(|w| 1.0 / w.sqrt()).collect();
+        let x_scale = crate::metric_weights::lengthscales_from_weights(weights);
         self.weights = weights.to_vec();
         if rebuild {
             self.built = weights.to_vec();

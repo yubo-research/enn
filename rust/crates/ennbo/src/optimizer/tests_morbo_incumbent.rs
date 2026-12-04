@@ -26,7 +26,10 @@ fn morbo_optimizer_with_tied_obs(seed: u64) -> Optimizer {
     let y_inc = array![1.0, 2.0];
     let morbo = opt.trust_region_mut().morbo_mut().expect("morbo tr");
     morbo.set_num_arms(2);
-    morbo.update(&y_fit.view(), &y_inc.view()).unwrap();
+    morbo.update_ranges_incremental(&y_fit.view()).unwrap();
+    morbo
+        .update_incumbent_only(&y_inc.view(), y_fit.nrows())
+        .unwrap();
     let x = array![[0.2, 0.3], [0.4, 0.5], [0.6, 0.7]];
     let y = array![[1.0, 2.0], [1.0, 2.0], [1.0, 2.0]];
     let delta = opt.add_observations(&x.view(), &y.view()).unwrap();

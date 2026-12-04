@@ -7,7 +7,7 @@ use ennbo::strategy::Strategy;
 use ennbo::{ENNError, InitStrategy};
 use ndarray::{Array2, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -40,7 +40,7 @@ fn synthetic_y(x: &ArrayView2<f64>, rng: &mut StdRng) -> Array2<f64> {
     let mut y = Array2::zeros((n, 1));
     for i in 0..n {
         let sq = x.row(i).iter().map(|v| v * v).sum::<f64>();
-        y[[i, 0]] = sq + 0.01 * rng.gen::<f64>();
+        y[[i, 0]] = sq + 0.01 * rng.random::<f64>();
     }
     y
 }

@@ -9,15 +9,15 @@ from enn._rust import EpistemicNearestNeighbors as _RustENN
 from enn.turbo.config.enn_surrogate_config import validate_enn_placement
 from enn.turbo.config.enn_x_scaling import ENNMetricLearning
 
-from .cat_ties import resolve_tied_groups
 from .enn_class_support import _to_rust_seeds, rust_params
 from .mbpann import MBPANNMetric
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .enn_normal import ENNNormal
+    from .enn_distribution import ENNDistribution
     from .enn_params import ENNParams, PosteriorFlags
+    from .likelihood import FamilyLike, Likelihood
 
 
 class _EnnRustView:
@@ -53,16 +53,20 @@ def _rust_function_draw_kwargs(params, flags, seeds: list[int]) -> dict[str, Any
         "params": rust_params(params),
         "function_seeds": seeds,
         "exclude_nearest": flags.exclude_nearest,
-        "observation_noise": flags.observation_noise,
     }
 
 
 def _finalize_function_draw(
-    x: np.ndarray, draws: np.ndarray, idx: list | None
+    x: np.ndarray, draws: np.ndarray, idx: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    draws_arr = np.asarray(draws, dtype=float)
-    idx_arr = np.array(idx, dtype=int) if idx else np.zeros((x.shape[0], 0), dtype=int)
-    return draws_arr, idx_arr
+    idx_arr = np.asarray(idx, dtype=int)
+    if idx_arr.size == 0:
+        idx_arr = np.zeros((x.shape[0], 0), dtype=int)
+    return np.asarray(draws, dtype=float), idx_arr
+
+
+def _optional_float_array(a: np.ndarray | None) -> np.ndarray | None:
+    return None if a is None else np.asarray(a, dtype=float)
 
 
 class EpistemicNearestNeighbors(_EnnRustView):
@@ -83,16 +87,14 @@ class EpistemicNearestNeighbors(_EnnRustView):
         *,
         work_dir: str | os.PathLike[str],
         weighting: bool = False,
-        y_bounds: np.ndarray | None = None,
+        families: FamilyLike | Sequence[FamilyLike] | None = None,
     ) -> None:
-        groups = [
-            list(g)
-            for g in resolve_tied_groups(train_x, tied_dims, weighting=weighting)
-        ]
+        from .likelihood import resolve_specs
+
+        groups = [list(map(int, g)) for g in tied_dims or ()]
         validate_enn_placement(work_dir)
         train_x, train_y, train_yvar = self._coerce_inputs(train_x, train_y, train_yvar)
-        if y_bounds is not None:
-            y_bounds = np.asarray(y_bounds, dtype=float)
+        specs = resolve_specs(families, train_y.shape[1] if train_y.ndim == 2 else 1)
         rust_kwargs: dict[str, Any] = {
             "train_x": train_x,
             "train_y": train_y,
@@ -101,8 +103,8 @@ class EpistemicNearestNeighbors(_EnnRustView):
             "weighting": weighting,
             "tied_dims": groups,
         }
-        if y_bounds is not None:
-            rust_kwargs["y_bounds"] = y_bounds
+        if specs is not None:
+            rust_kwargs["families"] = specs
         self._rust_model = _RustENN(**rust_kwargs)
 
     @classmethod
@@ -144,20 +146,18 @@ class EpistemicNearestNeighbors(_EnnRustView):
         return int(self._rust_model.index_memory_bytes())
 
     @property
+    def families(self) -> tuple[Likelihood, ...]:
+        from .likelihood import from_spec
+
+        return tuple(from_spec(s) for s in self._rust_model.families)
+
+    @property
     def num_outputs(self) -> int:
         return int(self._rust_model.num_outputs)
 
     @property
     def rust_backend(self):
         return self._rust_model
-
-    @property
-    def _num_dim(self) -> int:
-        return int(self._rust_model.num_dim)
-
-    @property
-    def _num_metrics(self) -> int:
-        return int(self._rust_model.num_outputs)
 
     @property
     def _x_scale(self) -> np.ndarray:
@@ -182,20 +182,16 @@ class EpistemicNearestNeighbors(_EnnRustView):
         *,
         params: ENNParams,
         flags: PosteriorFlags | None = None,
-    ) -> ENNNormal:
-        from .enn_normal import ENNNormal
+    ) -> ENNDistribution:
+        from .enn_distribution import ENNDistribution
 
         flags = _posterior_flags_coerced(flags)
-
-        mu, se, se_epi, se_ale, idx = self._rust_model.posterior(
+        inner = self._rust_model.posterior(
             np.asarray(x, dtype=float),
             params=rust_params(params),
             exclude_nearest=flags.exclude_nearest,
-            observation_noise=flags.observation_noise,
         )
-        idx_arr = np.asarray(idx, dtype=int) if idx is not None else None
-        yb = np.asarray(self._rust_model.y_bounds, dtype=float)
-        return ENNNormal(mu, se, se_epi, se_ale, idx=idx_arr, y_bounds=yb)
+        return ENNDistribution._wrap(inner)
 
     def conditional_posterior(
         self,
@@ -205,22 +201,20 @@ class EpistemicNearestNeighbors(_EnnRustView):
         *,
         params: ENNParams,
         flags: PosteriorFlags | None = None,
-    ) -> ENNNormal:
-        from .enn_normal import ENNNormal
+        yvar_whatif: np.ndarray | None = None,
+    ) -> ENNDistribution:
+        from .enn_distribution import ENNDistribution
 
         flags = _posterior_flags_coerced(flags)
-
-        mu, se, se_epi, se_ale, idx = self._rust_model.conditional_posterior(
+        inner = self._rust_model.conditional_posterior(
             np.asarray(x_whatif, dtype=float),
             np.asarray(y_whatif, dtype=float),
             np.asarray(x, dtype=float),
             params=rust_params(params),
             exclude_nearest=flags.exclude_nearest,
-            observation_noise=flags.observation_noise,
+            yvar_whatif=_optional_float_array(yvar_whatif),
         )
-        idx_arr = np.asarray(idx, dtype=int) if idx is not None else None
-        yb = np.asarray(self._rust_model.y_bounds, dtype=float)
-        return ENNNormal(mu, se, se_epi, se_ale, idx=idx_arr, y_bounds=yb)
+        return ENNDistribution._wrap(inner)
 
     def batch_posterior(
         self,
@@ -228,22 +222,16 @@ class EpistemicNearestNeighbors(_EnnRustView):
         *,
         paramss: list[ENNParams],
         flags: PosteriorFlags | None = None,
-    ) -> ENNNormal:
-        from .enn_normal import ENNNormal
+    ) -> ENNDistribution:
+        from .enn_distribution import ENNDistribution
 
         flags = _posterior_flags_coerced(flags)
-        x = np.asarray(x, dtype=float)
-        mu_all, se_all, se_epi_all, se_ale_all, idx = self._rust_model.batch_posterior(
-            x,
+        inner = self._rust_model.batch_posterior(
+            np.asarray(x, dtype=float),
             paramss=[rust_params(p) for p in paramss],
             exclude_nearest=flags.exclude_nearest,
-            observation_noise=flags.observation_noise,
         )
-        idx_arr = np.asarray(idx, dtype=int) if idx is not None else None
-        yb = np.asarray(self._rust_model.y_bounds, dtype=float)
-        return ENNNormal(
-            mu_all, se_all, se_epi_all, se_ale_all, idx=idx_arr, y_bounds=yb
-        )
+        return ENNDistribution._wrap(inner)
 
     def neighbors(
         self, x: np.ndarray, k: int, *, exclude_nearest: bool = False
@@ -278,6 +266,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
         params: ENNParams,
         function_seeds: np.ndarray | list[int],
         flags: PosteriorFlags | None = None,
+        yvar_whatif: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         flags = _posterior_flags_coerced(flags)
         x = np.asarray(x, dtype=float)
@@ -287,6 +276,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
             np.asarray(x_whatif, dtype=float),
             np.asarray(y_whatif, dtype=float),
             x,
+            yvar_whatif=_optional_float_array(yvar_whatif),
             **kw,
         )
         return _finalize_function_draw(x, draws, idx)
