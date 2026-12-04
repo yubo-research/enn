@@ -118,7 +118,7 @@ impl MorboTrustRegion {
         self.inner.needs_restart()
     }
 
-    fn push_scalar_update(&mut self, num_obs: usize, score: f64) -> Result<(), TrustRegionError> {
+    fn push_scalar_update(&mut self, num_obs: usize, score: f64) -> Result<bool, TrustRegionError> {
         let scale = if self.score_count >= 2 {
             match (self.score_min, self.score_max) {
                 (Some(lo), Some(hi)) => (hi - lo).max(1e-6),
@@ -127,11 +127,11 @@ impl MorboTrustRegion {
         } else {
             0.0
         };
-        self.inner.update_scalar_incumbent(num_obs, score, scale)?;
+        let stepped = self.inner.update_scalar_incumbent(num_obs, score, scale)?;
         self.score_min = Some(self.score_min.map(|v| v.min(score)).unwrap_or(score));
         self.score_max = Some(self.score_max.map(|v| v.max(score)).unwrap_or(score));
         self.score_count += 1;
-        Ok(())
+        Ok(stepped)
     }
 
     pub fn restart(&mut self, rng: Option<&mut dyn Rng>) {
@@ -311,8 +311,8 @@ impl MorboTrustRegion {
         let old_score = scores[0];
         let new_score = scores[1];
         self.inner.set_best_value(old_score);
-        self.push_scalar_update(num_obs, new_score)?;
-        if new_score > old_score {
+        let stepped = self.push_scalar_update(num_obs, new_score)?;
+        if stepped && new_score > old_score {
             self.incumbent_y_raw = Some(y_incumbent.to_owned());
         }
         Ok(())
@@ -339,94 +339,7 @@ impl MorboTrustRegion {
             true,
         )?[0];
         self.inner.set_best_value(score);
-        self.push_scalar_update(num_obs, score)
-    }
-
-    pub fn update(
-        &mut self,
-        y_obs: &ArrayView2<f64>,
-        y_incumbent: &ArrayView1<f64>,
-    ) -> Result<(), TrustRegionError> {
-        let n = y_obs.nrows();
-        if y_obs.ncols() != self.num_metrics {
-            return Err(TrustRegionError::InvalidParameter(format!(
-                "y_obs cols {} != num_metrics {}",
-                y_obs.ncols(),
-                self.num_metrics
-            )));
-        }
-        if y_incumbent.len() != self.num_metrics {
-            return Err(TrustRegionError::InvalidParameter(format!(
-                "y_incumbent len {} != num_metrics {}",
-                y_incumbent.len(),
-                self.num_metrics
-            )));
-        }
-        if n == 0 {
-            self.y_min = None;
-            self.y_max = None;
-            self.incumbent_y_raw = None;
-            self.inner.restart();
-            return Ok(());
-        }
-        let prev_n = self.inner.prev_num_obs();
-        if n < prev_n {
-            return Err(TrustRegionError::InvalidState(format!(
-                "num_obs went backwards: {} < {}",
-                n, prev_n
-            )));
-        }
-        let mut y_min = Array1::from_elem(self.num_metrics, f64::INFINITY);
-        let mut y_max = Array1::from_elem(self.num_metrics, f64::NEG_INFINITY);
-        for m in 0..self.num_metrics {
-            for row in 0..n {
-                let v = y_obs[[row, m]];
-                if v < y_min[m] {
-                    y_min[m] = v;
-                }
-                if v > y_max[m] {
-                    y_max[m] = v;
-                }
-            }
-        }
-        self.y_min = Some(y_min);
-        self.y_max = Some(y_max);
-
-        if prev_n == 0 || self.incumbent_y_raw.is_none() {
-            self.incumbent_y_raw = Some(y_incumbent.to_owned());
-            let score = scalarize_with_ranges(
-                &y_incumbent.view().insert_axis(ndarray::Axis(0)),
-                &self.y_min.as_ref().unwrap().view(),
-                &self.y_max.as_ref().unwrap().view(),
-                &self.weights.view(),
-                self.alpha,
-                self.num_metrics,
-                true,
-            )?[0];
-            self.push_scalar_update(n, score)
-                .map_err(|e| TrustRegionError::InvalidState(e.to_string()))?;
-            return Ok(());
-        }
-
-        let incumbent = self.incumbent_y_raw.as_ref().unwrap();
-        let stacked = ndarray::stack(ndarray::Axis(0), &[incumbent.view(), y_incumbent.view()])
-            .map_err(|e| TrustRegionError::InvalidState(e.to_string()))?;
-        let scores = scalarize_with_ranges(
-            &stacked.view(),
-            &self.y_min.as_ref().unwrap().view(),
-            &self.y_max.as_ref().unwrap().view(),
-            &self.weights.view(),
-            self.alpha,
-            self.num_metrics,
-            true,
-        )?;
-        let old_score = scores[0];
-        let new_score = scores[1];
-        self.inner.set_best_value(old_score);
-        self.push_scalar_update(n, new_score)?;
-        if new_score > old_score {
-            self.incumbent_y_raw = Some(y_incumbent.to_owned());
-        }
+        self.push_scalar_update(num_obs, score)?;
         Ok(())
     }
 }
@@ -569,7 +482,8 @@ mod tests {
         tr.set_num_arms(2);
         let y = array![[1.0, 2.0], [2.0, 3.0]];
         let inc = array![2.0, 3.0];
-        tr.update(&y.view(), &inc.view()).unwrap();
+        tr.update_ranges_incremental(&y.view()).unwrap();
+        tr.update_incumbent_only(&inc.view(), 2).unwrap();
         assert!(tr.incumbent_y_raw.is_some());
     }
 }

@@ -119,7 +119,10 @@ fn morbo_optimizer_scalarize_ready(seed: u64) -> Optimizer {
     let y_inc = array![2.0, 1.0];
     let morbo = opt.trust_region_mut().morbo_mut().expect("morbo tr");
     morbo.set_num_arms(2);
-    morbo.update(&y_fit.view(), &y_inc.view()).unwrap();
+    morbo.update_ranges_incremental(&y_fit.view()).unwrap();
+    morbo
+        .update_incumbent_only(&y_inc.view(), y_fit.nrows())
+        .unwrap();
     opt
 }
 

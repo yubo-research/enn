@@ -40,10 +40,10 @@ impl BpannBackend {
     }
 
     fn write_metric_marker(&self) -> Result<(), BpannError> {
-        bpann_write_json(
-            &self.work_dir.join(METRIC_MARKER_FILE),
-            &self.x_scale.to_vec(),
-        )
+        let marker = ScaleMarker::Bits {
+            x_scale_bits: self.x_scale.iter().map(|v| v.to_bits()).collect(),
+        };
+        bpann_write_json(&self.work_dir.join(METRIC_MARKER_FILE), &marker)
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
@@ -66,10 +66,10 @@ impl BpannBackend {
 
     pub fn restore_metric_on_reopen(&mut self) -> Result<bool, BpannError> {
         let marker = self.work_dir.join(METRIC_MARKER_FILE);
-        let Some(x_scale) = bpann_read_json::<Vec<f64>>(&marker)? else {
+        let Some(marker) = bpann_read_json::<ScaleMarker>(&marker)? else {
             return Ok(false);
         };
-        let x_scale = Array1::from(x_scale);
+        let x_scale = Array1::from(marker.into_scale());
         self.validate_metric_scale(&x_scale)?;
         self.scale_x = true;
         self.x_scale = x_scale;
@@ -79,6 +79,24 @@ impl BpannBackend {
 
     pub fn metric_scale(&self) -> Option<&Array1<f64>> {
         self.scale_x.then_some(&self.x_scale)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum ScaleMarker {
+    Bits { x_scale_bits: Vec<u64> },
+    Plain(Vec<f64>),
+}
+
+impl ScaleMarker {
+    fn into_scale(self) -> Vec<f64> {
+        match self {
+            ScaleMarker::Bits { x_scale_bits } => {
+                x_scale_bits.into_iter().map(f64::from_bits).collect()
+            }
+            ScaleMarker::Plain(x_scale) => x_scale,
+        }
     }
 }
 
@@ -328,6 +346,36 @@ mod tests {
         assert!(reopened.restore_metric_on_reopen().unwrap());
         assert_eq!(reopened.indexed_rows(), 0);
         assert_eq!(reopened.metric_scale(), Some(&scale));
+    }
+
+    #[test]
+    fn reopen_restores_the_scale_bit_for_bit() {
+        let scale_value = 0.199_223_957_330_897_82_f64;
+        let parsed: f64 =
+            serde_json::from_str(&serde_json::to_string(&scale_value).unwrap()).unwrap();
+        assert_ne!(
+            parsed.to_bits(),
+            scale_value.to_bits(),
+            "plain JSON must lose bits here"
+        );
+        let dir = TempDir::new().unwrap();
+        let mut b = backend_with_rows(&dir, &random_rows(50, 2, 3));
+        let scale = Array1::from(vec![scale_value, 1.0]);
+        b.rescale_metric(&scale).unwrap();
+        drop(b);
+        let mut reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert!(reopened.restore_metric_on_reopen().unwrap());
+        assert_eq!(reopened.metric_scale(), Some(&scale));
+    }
+
+    #[test]
+    fn reopen_reads_a_plain_float_scale_marker() {
+        let dir = TempDir::new().unwrap();
+        drop(backend_with_rows(&dir, &random_rows(50, 2, 3)));
+        bpann_write_json(&dir.path().join(METRIC_MARKER_FILE), &vec![0.5, 2.0]).unwrap();
+        let mut reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert!(reopened.restore_metric_on_reopen().unwrap());
+        assert_eq!(reopened.metric_scale(), Some(&Array1::from(vec![0.5, 2.0])));
     }
 
     #[test]

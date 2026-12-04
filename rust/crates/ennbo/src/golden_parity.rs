@@ -174,8 +174,9 @@ fn auto_weights_frozen_on_a_fixed_stream() {
     for (got, exp) in w.iter().zip(expect) {
         close(*got, exp);
     }
-    // This stream misses the frozen gain by about 1.02e-5.
+    // On this lattice-like stream the LOO gain jumps between about 1.5870 and 1.5892
+    // when x is scaled by 1 +/- 1e-15, because near-tied neighbor distances reorder.
     let gain_gap = (gain - 1.587_039_283_771_839_2).abs();
-    assert!(gain_gap < 1e-4, "heldout_gain {gain} gap {gain_gap}");
+    assert!(gain_gap < 3e-3, "heldout_gain {gain} gap {gain_gap}");
     assert!(w[0] > 1e3 * w[1].max(w[2]));
 }

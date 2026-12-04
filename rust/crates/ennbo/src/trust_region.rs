@@ -1,4 +1,4 @@
-use ndarray::{s, Array1, ArrayView1};
+use ndarray::{Array1, ArrayView1};
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq)]
@@ -113,15 +113,17 @@ pub struct TurboTrustRegion {
     #[serde(with = "crate::exact")]
     best_value: f64,
     prev_num_obs: usize,
+    #[serde(default)]
+    obs_since_step: usize,
     success_tolerance: i32,
-    failure_tolerance: Option<i32>,
     num_dim: usize,
-    num_arms: Option<usize>,
+    #[serde(default = "one_arm")]
+    batch_size: usize,
     config: TRLengthConfig,
-    #[serde(with = "crate::exact")]
-    hist_ymin: f64,
-    #[serde(with = "crate::exact")]
-    hist_ymax: f64,
+}
+
+fn one_arm() -> usize {
+    1
 }
 
 impl TurboTrustRegion {
@@ -132,20 +134,11 @@ impl TurboTrustRegion {
             success_counter: 0,
             best_value: f64::NEG_INFINITY,
             prev_num_obs: 0,
+            obs_since_step: 0,
             success_tolerance: 3,
-            failure_tolerance: None,
             num_dim,
-            num_arms: None,
+            batch_size: 1,
             config,
-            hist_ymin: f64::INFINITY,
-            hist_ymax: f64::NEG_INFINITY,
-        }
-    }
-
-    fn incorporate_hist(&mut self, y_new: &ArrayView1<f64>) {
-        for &v in y_new.iter() {
-            self.hist_ymin = self.hist_ymin.min(v);
-            self.hist_ymax = self.hist_ymax.max(v);
         }
     }
 
@@ -158,16 +151,12 @@ impl TurboTrustRegion {
     }
 
     pub fn set_num_arms(&mut self, num_arms: usize) {
-        self.num_arms = Some(num_arms);
-        self.compute_failure_tolerance();
+        self.batch_size = num_arms.max(1);
     }
 
-    fn compute_failure_tolerance(&mut self) {
-        if let Some(num_arms) = self.num_arms {
-            let tolerance =
-                ((4.0 / num_arms as f64).max(self.num_dim as f64 / num_arms as f64)).ceil() as i32;
-            self.failure_tolerance = Some(tolerance.max(1));
-        }
+    fn failure_tolerance(&self) -> i32 {
+        let q = self.batch_size as f64;
+        ((4.0_f64.max(self.num_dim as f64) / q).ceil() as i32).max(1)
     }
 
     pub fn length(&self) -> f64 {
@@ -182,137 +171,64 @@ impl TurboTrustRegion {
         self.best_value = value;
     }
 
+    fn step(&mut self, improved: bool) {
+        if improved {
+            self.success_counter += 1;
+            self.failure_counter = 0;
+        } else {
+            self.failure_counter += 1;
+            self.success_counter = 0;
+        }
+        if self.success_counter >= self.success_tolerance {
+            self.length = (self.length * 2.0).min(self.config.length_max);
+            self.success_counter = 0;
+        } else if self.failure_counter >= self.failure_tolerance() {
+            self.length *= 0.5;
+            self.failure_counter = 0;
+        }
+    }
+
     pub fn update_scalar_incumbent(
         &mut self,
         num_obs: usize,
         y_incumbent_value: f64,
         scale: f64,
-    ) -> Result<(), TrustRegionError> {
-        if num_obs == 0 || num_obs == self.prev_num_obs {
-            return Ok(());
-        }
+    ) -> Result<bool, TrustRegionError> {
         if num_obs < self.prev_num_obs {
             return Err(TrustRegionError::InvalidState(format!(
                 "num_obs went backwards: {} < {}",
                 num_obs, self.prev_num_obs
             )));
         }
+        let n_new = num_obs - self.prev_num_obs;
+        if n_new == 0 {
+            return Ok(false);
+        }
+        self.prev_num_obs = num_obs;
         if !self.best_value.is_finite() {
             self.best_value = y_incumbent_value;
-            self.prev_num_obs = num_obs;
-            return Ok(());
+            self.obs_since_step = 0;
+            return Ok(true);
         }
-        let improved = y_incumbent_value > self.best_value + 1e-3 * scale;
-        if improved {
-            self.success_counter += 1;
-            self.failure_counter = 0;
+        self.obs_since_step += n_new;
+        if self.obs_since_step < self.batch_size {
+            return Ok(false);
+        }
+        let num_steps = self.obs_since_step / self.batch_size;
+        self.obs_since_step %= self.batch_size;
+        if y_incumbent_value > self.best_value + 1e-3 * scale {
+            self.step(true);
         } else {
-            self.failure_counter += 1;
-            self.success_counter = 0;
-        }
-        let success_tol = self.success_tolerance;
-        let failure_tol = self.failure_tolerance.unwrap_or(4);
-        if self.success_counter >= success_tol {
-            self.length = (self.length * 2.0).min(self.config.length_max);
-            self.success_counter = 0;
-        } else if self.failure_counter >= failure_tol {
-            self.length *= 0.5;
-            self.failure_counter = 0;
+            for _ in 0..num_steps {
+                self.step(false);
+            }
         }
         self.best_value = self.best_value.max(y_incumbent_value);
-        self.prev_num_obs = num_obs;
-        Ok(())
+        Ok(true)
     }
 
     pub fn needs_restart(&self) -> bool {
         self.length < self.config.length_min
-    }
-
-    pub fn update(
-        &mut self,
-        y_all: &ArrayView1<f64>,
-        num_obs: usize,
-    ) -> Result<(), TrustRegionError> {
-        let n = y_all.len();
-        if n == 0 || n == self.prev_num_obs {
-            return Ok(());
-        }
-        if n < self.prev_num_obs {
-            return Err(TrustRegionError::InvalidState(format!(
-                "num_obs went backwards: {} < {}",
-                n, self.prev_num_obs
-            )));
-        }
-        if num_obs != n {
-            return Err(TrustRegionError::InvalidParameter(format!(
-                "num_obs {} must equal y_all.len() {}",
-                num_obs, n
-            )));
-        }
-
-        if !self.best_value.is_finite() {
-            let new_best = y_all.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-            self.best_value = new_best;
-            self.prev_num_obs = n;
-            return Ok(());
-        }
-
-        let new_batch = y_all.slice(s![self.prev_num_obs..]);
-
-        let new_best = new_batch.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-
-        let improvement_threshold = 1e-3 * self.improvement_scale();
-        let improved = new_best > self.best_value + improvement_threshold;
-
-        if improved {
-            self.success_counter += 1;
-            self.failure_counter = 0;
-            self.best_value = self.best_value.max(new_best);
-        } else {
-            self.failure_counter += 1;
-            self.success_counter = 0;
-        }
-
-        let success_tol = self.success_tolerance;
-        let failure_tol = self.failure_tolerance.unwrap_or(4);
-
-        if self.success_counter >= success_tol {
-            self.length = (self.length * 2.0).min(self.config.length_max);
-            self.success_counter = 0;
-        } else if self.failure_counter >= failure_tol {
-            self.length *= 0.5;
-            self.failure_counter = 0;
-        }
-
-        self.prev_num_obs = n;
-        Ok(())
-    }
-
-    pub fn update_with_incumbent(
-        &mut self,
-        y_all: &ArrayView1<f64>,
-        num_obs: usize,
-        y_incumbent_value: f64,
-    ) -> Result<(), TrustRegionError> {
-        let n = y_all.len();
-        if n == 0 || n == self.prev_num_obs {
-            return Ok(());
-        }
-        if n < self.prev_num_obs {
-            return Err(TrustRegionError::InvalidState(format!(
-                "num_obs went backwards: {} < {}",
-                n, self.prev_num_obs
-            )));
-        }
-        if num_obs != n {
-            return Err(TrustRegionError::InvalidParameter(format!(
-                "num_obs {} must equal y_all.len() {}",
-                num_obs, n
-            )));
-        }
-
-        let y_new = y_all.slice(s![self.prev_num_obs..]);
-        self.update_with_incumbent_new_batch(&y_new, num_obs, y_incumbent_value)
     }
 
     pub fn update_with_incumbent_new_batch(
@@ -322,46 +238,14 @@ impl TurboTrustRegion {
         y_incumbent_value: f64,
     ) -> Result<(), TrustRegionError> {
         let n_new = y_new.len();
-        if n_new == 0 {
-            return Ok(());
-        }
-        let n = self.prev_num_obs + n_new;
-        if num_obs != n {
+        if num_obs != self.prev_num_obs + n_new {
             return Err(TrustRegionError::InvalidParameter(format!(
                 "num_obs {} must equal prev_num_obs {} + y_new.len() {}",
                 num_obs, self.prev_num_obs, n_new
             )));
         }
-
-        if !self.best_value.is_finite() {
-            self.best_value = y_incumbent_value;
-            self.incorporate_hist(y_new);
-            self.prev_num_obs = n;
-            return Ok(());
-        }
-
         let scale = self.improvement_scale();
-        let improved = y_incumbent_value > self.best_value + 1e-3 * scale;
-        if improved {
-            self.success_counter += 1;
-            self.failure_counter = 0;
-        } else {
-            self.failure_counter += 1;
-            self.success_counter = 0;
-        }
-
-        let success_tol = self.success_tolerance;
-        let failure_tol = self.failure_tolerance.unwrap_or(4);
-        if self.success_counter >= success_tol {
-            self.length = (self.length * 2.0).min(self.config.length_max);
-            self.success_counter = 0;
-        } else if self.failure_counter >= failure_tol {
-            self.length *= 0.5;
-            self.failure_counter = 0;
-        }
-        self.best_value = self.best_value.max(y_incumbent_value);
-        self.incorporate_hist(y_new);
-        self.prev_num_obs = n;
+        self.update_scalar_incumbent(num_obs, y_incumbent_value, scale)?;
         Ok(())
     }
 
@@ -390,6 +274,7 @@ impl TurboTrustRegion {
         self.length = self.config.length_init;
         self.failure_counter = 0;
         self.success_counter = 0;
+        self.obs_since_step = 0;
         self.best_value = f64::NEG_INFINITY;
     }
 
@@ -397,8 +282,7 @@ impl TurboTrustRegion {
         self.prev_num_obs = prev_num_obs;
     }
 
-    pub fn seed_scale_history(&mut self, y_prefix: &ArrayView1<f64>) {
-        self.incorporate_hist(y_prefix);
+    pub fn seed_best_value(&mut self, y_prefix: &ArrayView1<f64>) {
         if !self.best_value.is_finite() {
             if let Some(best) = y_prefix.iter().copied().reduce(f64::max) {
                 self.best_value = best;
@@ -409,8 +293,6 @@ impl TurboTrustRegion {
     pub fn restart_local(&mut self) {
         self.restart();
         self.prev_num_obs = 0;
-        self.hist_ymin = f64::INFINITY;
-        self.hist_ymax = f64::NEG_INFINITY;
     }
 }
 
@@ -478,6 +360,13 @@ mod tests {
     use super::*;
     use ndarray::array;
 
+    fn tell(tr: &mut TurboTrustRegion, num_new: usize, incumbent: f64) {
+        let y_new = Array1::from_elem(num_new, incumbent);
+        let num_obs = tr.prev_num_obs() + num_new;
+        tr.update_with_incumbent_new_batch(&y_new.view(), num_obs, incumbent)
+            .unwrap();
+    }
+
     #[test]
     fn test_turbo_trust_region_creation() {
         let config = TRLengthConfig::default();
@@ -489,58 +378,44 @@ mod tests {
 
     #[test]
     fn test_turbo_update_success() {
-        let config = TRLengthConfig::default();
-        let mut tr = TurboTrustRegion::new(5, config);
-        tr.set_num_arms(1);
-
-        tr.update(&array![1.0].view(), 1).unwrap();
+        let mut tr = TurboTrustRegion::new(5, TRLengthConfig::default());
+        tell(&mut tr, 1, 1.0);
         assert_eq!(tr.length(), 0.8);
-
-        tr.update(&array![1.0, 2.0].view(), 2).unwrap();
-        tr.update(&array![1.0, 2.0, 3.0].view(), 3).unwrap();
-        tr.update(&array![1.0, 2.0, 3.0, 4.0].view(), 4).unwrap();
-
-        assert!(tr.length() > 0.8);
+        for inc in [2.0, 3.0, 4.0] {
+            tell(&mut tr, 1, inc);
+        }
+        assert_eq!(tr.length(), 1.6);
     }
 
     #[test]
     fn test_turbo_update_failure() {
-        let config = TRLengthConfig::default();
-        let mut tr = TurboTrustRegion::new(5, config);
-        tr.set_num_arms(1);
-
-        tr.update(&array![1.0].view(), 1).unwrap();
-
-        let failure_tol = tr.failure_tolerance.unwrap();
-        let mut y_all = vec![1.0];
-        for _ in 0..failure_tol {
-            y_all.push(0.5);
-            let y_arr = ndarray::Array1::from_vec(y_all.clone());
-            tr.update(&y_arr.view(), y_all.len()).unwrap();
+        let mut tr = TurboTrustRegion::new(5, TRLengthConfig::default());
+        tell(&mut tr, 1, 1.0);
+        for _ in 0..tr.failure_tolerance() {
+            tell(&mut tr, 1, 1.0);
         }
-
-        assert!(tr.length() < 0.8);
+        assert_eq!(tr.length(), 0.4);
     }
 
     #[test]
     fn test_turbo_restart() {
-        let config = TRLengthConfig::default();
-        let mut tr = TurboTrustRegion::new(5, config);
-        tr.set_num_arms(1);
-
-        tr.update(&array![1.0].view(), 1).unwrap();
-        let mut y_all = vec![1.0, 0.5];
+        let mut tr = TurboTrustRegion::new(5, TRLengthConfig::default());
+        tell(&mut tr, 1, 1.0);
         for _ in 0..10 {
-            let y_arr = ndarray::Array1::from_vec(y_all.clone());
-            tr.update(&y_arr.view(), y_all.len()).unwrap();
-            y_all.push(0.5);
+            tell(&mut tr, 1, 1.0);
         }
-
         assert!(tr.length() < 0.8);
 
         tr.restart();
         assert_eq!(tr.length(), 0.8);
         assert!(!tr.needs_restart());
+        assert_eq!(tr.prev_num_obs(), 11);
+        tell(&mut tr, 1, -5.0);
+        assert_eq!(
+            tr.best_value, -5.0,
+            "the first tell after restart seeds the incumbent"
+        );
+        assert_eq!(tr.failure_counter, 0);
     }
 
     #[test]
@@ -584,11 +459,9 @@ mod tests {
     #[test]
     fn improvement_bar_uses_abs_best_not_y_range() {
         let mut tr = TurboTrustRegion::new(2, TRLengthConfig::default());
-        tr.set_num_arms(1);
-        tr.seed_scale_history(&array![-1000.0, 10.0].view());
+        tr.seed_best_value(&array![-1000.0, 10.0].view());
         tr.set_prev_num_obs(2);
-        tr.update_with_incumbent_new_batch(&array![10.02].view(), 3, 10.02)
-            .unwrap();
+        tell(&mut tr, 1, 10.02);
         assert_eq!(
             tr.success_counter, 1,
             "a gain of 0.02 beats 0.001 * |10| and would fail a range bar near 1010"
@@ -596,135 +469,96 @@ mod tests {
     }
 
     #[test]
-    fn seed_scale_history_uses_init_range_as_threshold() {
+    fn gain_below_the_abs_best_bar_counts_as_failure() {
         let mut tr = TurboTrustRegion::new(2, TRLengthConfig::default());
-        tr.set_num_arms(1);
-        let prefix = array![-20.0, -5.0];
-        tr.seed_scale_history(&prefix.view());
+        tr.seed_best_value(&array![-20.0, -5.0].view());
         tr.set_prev_num_obs(2);
-        tr.update_with_incumbent_new_batch(&array![-4.0].view(), 3, -4.0)
-            .unwrap();
+        tell(&mut tr, 1, -4.0);
         let length_before = tr.length();
-        tr.update_with_incumbent_new_batch(&array![-3.999].view(), 4, -3.999)
-            .unwrap();
+        tell(&mut tr, 1, -3.999);
         assert_eq!(tr.length(), length_before);
         assert_eq!(tr.failure_counter, 1);
     }
 
     #[test]
-    fn restart_preserves_hist_scale_for_improvement() {
-        let config = TRLengthConfig::default();
-        let mut tr = TurboTrustRegion::new(2, config);
+    fn mismatched_num_obs_is_rejected() {
+        let mut tr = TurboTrustRegion::new(2, TRLengthConfig::default());
+        let y_new = array![1.0, 2.0];
+        assert!(tr
+            .update_with_incumbent_new_batch(&y_new.view(), 3, 2.0)
+            .is_err());
+        tell(&mut tr, 2, 2.0);
+        assert!(tr.update_scalar_incumbent(1, 2.0, 0.0).is_err());
+    }
+
+    fn run_rounds(chunk: usize, round_incumbents: &[f64]) -> Vec<(f64, i32, i32)> {
+        let batch = 8;
+        let mut tr = TurboTrustRegion::new(4, TRLengthConfig::default());
+        tr.set_num_arms(batch);
+        tell(&mut tr, batch, 0.0);
+        let mut prev = 0.0;
+        let mut trace = Vec::new();
+        for &inc in round_incumbents {
+            for start in (0..batch).step_by(chunk) {
+                let end = (start + chunk).min(batch);
+                let partial = prev + (inc - prev) * end as f64 / batch as f64;
+                tell(&mut tr, end - start, prev.max(partial));
+            }
+            prev = prev.max(inc);
+            trace.push((tr.length(), tr.success_counter, tr.failure_counter));
+        }
+        trace
+    }
+
+    #[test]
+    fn splitting_a_tell_does_not_change_length() {
+        let rounds = [1.0, 2.0, 3.0, 3.0, 3.0, 4.0, 4.0, 4.0, 4.0, 4.0];
+        let whole = run_rounds(8, &rounds);
+        assert!(whole.iter().any(|t| t.0 > 0.8), "expected an expansion");
+        assert!(whole.iter().any(|t| t.0 < 1.6), "expected a shrink");
+        for chunk in [1, 2, 4] {
+            assert_eq!(run_rounds(chunk, &rounds), whole, "chunk = {chunk}");
+        }
+    }
+
+    #[test]
+    fn unaligned_chunks_of_failures_match_whole_batches() {
+        let rounds = [0.0; 24];
+        let whole = run_rounds(8, &rounds);
+        let thirds = run_rounds(3, &rounds);
+        assert_eq!(thirds.last(), whole.last());
+        assert!(whole.last().unwrap().0 < 0.8);
+    }
+
+    #[test]
+    fn failure_tolerance_is_set_by_ask_batch_not_tell_size() {
+        let mut tr = TurboTrustRegion::new(4, TRLengthConfig::default());
+        tr.set_num_arms(8);
+        assert_eq!(tr.failure_tolerance(), 1);
         tr.set_num_arms(1);
-
-        let y0 = array![0.0, 100.0];
-        tr.update_with_incumbent_new_batch(&y0.view(), 2, 100.0)
-            .unwrap();
-        assert_eq!(tr.hist_ymin, 0.0);
-        assert_eq!(tr.hist_ymax, 100.0);
-
-        let length_before = tr.length();
-        tr.restart();
-        assert_eq!(tr.prev_num_obs(), 2);
-        assert_eq!(
-            tr.hist_ymin, 0.0,
-            "restart must preserve historical y min for scale"
-        );
-        assert_eq!(
-            tr.hist_ymax, 100.0,
-            "restart must preserve historical y max for scale"
-        );
-
-        let y1 = array![100.0];
-        tr.update_with_incumbent_new_batch(&y1.view(), 3, 100.0)
-            .unwrap();
-
-        for (i, inc) in [100.05_f64, 100.10, 100.15].into_iter().enumerate() {
-            let y = array![inc];
-            tr.update_with_incumbent_new_batch(&y.view(), 4 + i, inc)
-                .unwrap();
-        }
-        assert_eq!(
-            tr.length(),
-            length_before,
-            "tiny post-restart gains must not expand length when hist scale is preserved"
-        );
-        assert_eq!(tr.success_counter, 0);
-        assert!(tr.failure_counter > 0);
+        assert_eq!(tr.failure_tolerance(), 4);
+        tr.set_num_arms(0);
+        assert_eq!(tr.failure_tolerance(), 4);
     }
 
     #[test]
-    fn update_with_incumbent_new_batch_matches_full_history() {
-        let config = TRLengthConfig::default();
-        let mut full = TurboTrustRegion::new(2, config);
-        let mut batch = TurboTrustRegion::new(2, config);
-        full.set_num_arms(1);
-        batch.set_num_arms(1);
-
-        let batches: [&[f64]; 4] = [&[1.0], &[0.5, 0.4], &[2.0], &[1.9, 1.8, 2.1]];
-        let incumbents = [1.0, 1.0, 2.0, 2.1];
-        let mut y_all: Vec<f64> = Vec::new();
-        for (b, &inc) in batches.iter().zip(incumbents.iter()) {
-            y_all.extend_from_slice(b);
-            let y_arr = ndarray::Array1::from_vec(y_all.clone());
-            full.update_with_incumbent(&y_arr.view(), y_all.len(), inc)
-                .unwrap();
-            let y_new = ndarray::Array1::from_vec(b.to_vec());
-            batch
-                .update_with_incumbent_new_batch(&y_new.view(), y_all.len(), inc)
-                .unwrap();
-            assert_eq!(full.length(), batch.length());
-            assert_eq!(full.prev_num_obs, batch.prev_num_obs);
-            assert_eq!(full.success_counter, batch.success_counter);
-            assert_eq!(full.failure_counter, batch.failure_counter);
-        }
-    }
-
-    #[test]
-    fn update_with_incumbent_restart_preserves_watermark_then_batch_matches_full() {
-        let config = TRLengthConfig::default();
-        let mut full = TurboTrustRegion::new(2, config);
-        let mut mixed = TurboTrustRegion::new(2, config);
-        full.set_num_arms(1);
-        mixed.set_num_arms(1);
-
-        let pre: [&[f64]; 2] = [&[1.0, 0.5], &[0.8]];
-        let mut y_all: Vec<f64> = Vec::new();
-        for (b, &inc) in pre.iter().zip([1.0_f64, 1.0].iter()) {
-            y_all.extend_from_slice(b);
-            let y_arr = ndarray::Array1::from_vec(y_all.clone());
-            full.update_with_incumbent(&y_arr.view(), y_all.len(), inc)
-                .unwrap();
-            mixed
-                .update_with_incumbent(&y_arr.view(), y_all.len(), inc)
-                .unwrap();
-        }
-
-        let watermark = mixed.prev_num_obs();
-        assert!(watermark > 0);
-        full.restart();
-        mixed.restart();
-        assert_eq!(mixed.prev_num_obs(), watermark);
-        assert_eq!(full.prev_num_obs(), watermark);
-
-        let post: [&[f64]; 3] = [&[2.0], &[1.5, 2.2], &[2.3]];
-        let post_inc = [2.0_f64, 2.2, 2.3];
-        for (b, &inc) in post.iter().zip(post_inc.iter()) {
-            y_all.extend_from_slice(b);
-            let y_arr = ndarray::Array1::from_vec(y_all.clone());
-            full.update_with_incumbent(&y_arr.view(), y_all.len(), inc)
-                .unwrap();
-            let y_new = ndarray::Array1::from_vec(b.to_vec());
-            mixed
-                .update_with_incumbent_new_batch(&y_new.view(), y_all.len(), inc)
-                .unwrap();
-            assert_eq!(full.length(), mixed.length());
-            assert_eq!(full.prev_num_obs, mixed.prev_num_obs);
-            assert_eq!(full.success_counter, mixed.success_counter);
-            assert_eq!(full.failure_counter, mixed.failure_counter);
-            assert_eq!(full.hist_ymin, mixed.hist_ymin);
-            assert_eq!(full.hist_ymax, mixed.hist_ymax);
-        }
+    fn state_saved_before_observation_counting_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tr.json");
+        let mut tr = TurboTrustRegion::new(4, TRLengthConfig::default());
+        tr.set_num_arms(8);
+        ennbo_bpann::bpann_write_json(&path, &tr).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let legacy = text
+            .replace("\"obs_since_step\":0,", "")
+            .replace("\"batch_size\":8,", "")
+            .replacen('{', "{\"hist_ymin\":0,\"num_arms\":8,", 1);
+        assert!(!legacy.contains("batch_size") && !legacy.contains("obs_since_step"));
+        ennbo_bpann::bpann_replace_json_text(&path, &legacy).unwrap();
+        let loaded: TurboTrustRegion = ennbo_bpann::bpann_read_json(&path).unwrap().unwrap();
+        assert_eq!(loaded.batch_size, 1);
+        assert_eq!(loaded.obs_since_step, 0);
+        assert_eq!(loaded.length(), tr.length());
     }
 
     #[test]

@@ -366,22 +366,14 @@ fn select_with_thompson_scores_latent_draws_under_censoring() {
     let n_cand = x_cand.nrows();
     let mut rng_full = StdRng::seed_from_u64(606);
     let samples = sur.sample(&x_cand.view(), 2, &mut rng_full).unwrap();
-    let mut flat = ndarray::Array2::zeros((2 * n_cand, 1));
-    for arm in 0..2 {
-        for i in 0..n_cand {
-            flat[[arm * n_cand + i, 0]] = samples[[arm, i, 0]];
-        }
-    }
-    let nat = flat;
-    let mut expected_idx = Vec::with_capacity(2);
-    for arm in 0..2 {
-        let arm_scores: Vec<f64> = (0..n_cand).map(|i| nat[[arm * n_cand + i, 0]]).collect();
-        expected_idx.push(crate::util::argmax_random_tie(&arm_scores, &mut rng_full));
-    }
+    let scores = samples.index_axis(ndarray::Axis(2), 0).to_owned();
+    let expected_idx = super::select::pick_distinct_per_draw(&scores, &mut rng_full);
+    assert_eq!(scores.ncols(), n_cand);
+    assert_ne!(expected_idx[0], expected_idx[1]);
     let expected = x_cand.select(ndarray::Axis(0), &expected_idx);
     assert_eq!(
         out, expected,
-        "scalar Thompson must per-draw-argmax latent samples; idx={expected_idx:?}"
+        "scalar Thompson must take distinct per-draw argmaxes of latent samples; idx={expected_idx:?}"
     );
 }
 

@@ -57,7 +57,7 @@ impl EpistemicNearestNeighbors {
         }
         self.replay_stored_rows(&mut metric)?;
         if self.scale_x {
-            metric.restore_scale(&self.x_scale.to_vec());
+            metric.restore_scale(&self.x_scale.to_vec(), state.as_ref());
         }
         if let Some(state) = state {
             metric.restore_progress(state);

@@ -342,7 +342,7 @@ fn ask_turbo(
     Ok(selected)
 }
 
-fn seed_turbo_scale_history(optimizer: &mut Optimizer, prev: usize) {
+fn seed_turbo_best_value(optimizer: &mut Optimizer, prev: usize) {
     if prev == 0 {
         return;
     }
@@ -355,7 +355,7 @@ fn seed_turbo_scale_history(optimizer: &mut Optimizer, prev: usize) {
     let prefix = y_all.column(0).slice(ndarray::s![..prev]).to_owned();
     optimizer
         .trust_region_mut()
-        .turbo_seed_scale_history(&prefix.view());
+        .turbo_seed_best_value(&prefix.view());
 }
 
 fn tell_turbo(
@@ -373,11 +373,10 @@ fn tell_turbo(
         .incumbent_y_scalar()
         .ok_or_else(|| ENNError::InvalidParameter("Missing incumbent y".to_string()))?
         .to_owned();
-    optimizer.trust_region_mut().set_num_arms(x.nrows());
     if !optimizer.trust_region().is_morbo() {
         if optimizer.trust_region().turbo_prev_num_obs() == 0 {
             let prev = num_obs.saturating_sub(y.nrows());
-            seed_turbo_scale_history(optimizer, prev);
+            seed_turbo_best_value(optimizer, prev);
             optimizer.trust_region_mut().set_turbo_prev_num_obs(prev);
         }
         optimizer

@@ -32,27 +32,28 @@ fn morbo_update_paths_and_incumbent_only() {
     tr.set_num_arms(2);
 
     let empty = ndarray::Array2::<f64>::zeros((0, 2));
-    let inc0 = array![0.0, 0.0];
-    tr.update(&empty.view(), &inc0.view()).unwrap();
+    tr.update_ranges_incremental(&empty.view()).unwrap();
+    assert!(tr.y_min().is_none());
 
     let y1 = array![[0.0, 1.0], [1.0, 0.0]];
     let inc1 = array![0.0, 1.0];
-    tr.update(&y1.view(), &inc1.view()).unwrap();
+    tr.update_ranges_incremental(&y1.view()).unwrap();
+    tr.update_incumbent_only(&inc1.view(), 2).unwrap();
     let _ = tr.scalarize(&y1.view(), true).unwrap();
     let _ = tr.scalarize(&y1.view(), false).unwrap();
     assert!(tr.y_min().is_some());
     assert!(tr.y_max().is_some());
 
-    let y2 = array![[0.0, 1.0], [1.0, 0.0], [0.9, 0.9]];
     let inc2 = array![0.9, 0.9];
-    tr.update(&y2.view(), &inc2.view()).unwrap();
-
+    tr.update_ranges_incremental(&array![[0.9, 0.9]].view())
+        .unwrap();
     tr.update_incumbent_only(&inc2.view(), 3).unwrap();
     tr.rescalarize_incumbent_under_weights(3).unwrap();
 
     let bad = array![1.0];
     assert!(tr.update_incumbent_only(&bad.view(), 3).is_err());
-    assert!(tr.update(&array![[0.0, 1.0]].view(), &inc2.view()).is_err());
+    assert!(tr.update_ranges_incremental(&array![[0.0]].view()).is_err());
+    assert!(tr.update_incumbent_only(&inc2.view(), 2).is_err());
     tr.update_incumbent_only(&inc2.view(), 0).unwrap();
 
     let settings2 = MorboTRSettings {
@@ -65,15 +66,15 @@ fn morbo_update_paths_and_incumbent_only() {
     tr2.set_num_arms(2);
     let y3 = array![[0.2, 0.3], [0.4, 0.5]];
     let inc3 = array![0.4, 0.5];
-    tr2.update(&y3.view(), &inc3.view()).unwrap();
+    tr2.update_ranges_incremental(&y3.view()).unwrap();
+    tr2.update_incumbent_only(&inc3.view(), 2).unwrap();
     let center = array![0.5, 0.5];
     let ls = array![1.0, 1.0];
     let _ = tr2.compute_bounds_1d(&center.view(), Some(&ls.view()));
     assert!(!tr2.needs_restart());
     tr2.restart(None);
     tr2.restart(Some(&mut rng));
-    assert!(tr2.update(&y3.view(), &array![0.0].view()).is_err());
-    assert!(tr2.update(&array![[0.0]].view(), &inc3.view()).is_err());
+    assert!(tr2.update_incumbent_only(&array![0.0].view(), 2).is_err());
 }
 
 #[test]

@@ -22,6 +22,18 @@ pub(super) fn select_with_random(
     Ok(select_by_indices(x_cand, &indices))
 }
 
+pub(super) fn pick_distinct_per_draw(scores: &Array2<f64>, rng: &mut dyn Rng) -> Vec<usize> {
+    let mut indices: Vec<usize> = Vec::with_capacity(scores.nrows());
+    for draw in scores.rows() {
+        let mut draw_scores = draw.to_vec();
+        for &prev in &indices {
+            draw_scores[prev] = f64::NEG_INFINITY;
+        }
+        indices.push(argmax_random_tie(&draw_scores, rng));
+    }
+    indices
+}
+
 pub(super) fn select_with_thompson(
     optimizer: &Optimizer,
     surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
@@ -56,33 +68,12 @@ pub(super) fn select_with_thompson(
                 all_scores[[arm, cand]] = flat_scores[arm * n_candidates + cand];
             }
         }
-        let mut indices = Vec::with_capacity(num_arms);
-        for arm in 0..num_arms {
-            let mut arm_scores = vec![f64::NEG_INFINITY; n_candidates];
-            for cand in 0..n_candidates {
-                arm_scores[cand] = all_scores[[arm, cand]];
-            }
-            for &prev in &indices {
-                arm_scores[prev] = f64::NEG_INFINITY;
-            }
-            indices.push(argmax_random_tie(&arm_scores, rng));
-        }
+        let indices = pick_distinct_per_draw(&all_scores, rng);
         return Ok(select_by_indices(x_cand, &indices));
     }
 
-    let mut flat = ndarray::Array2::zeros((num_arms * n_candidates, 1));
-    for arm in 0..num_arms {
-        for i in 0..n_candidates {
-            flat[[arm * n_candidates + i, 0]] = samples[[arm, i, 0]];
-        }
-    }
-    let mut indices = Vec::with_capacity(num_arms);
-    for arm in 0..num_arms {
-        let arm_scores: Vec<f64> = (0..n_candidates)
-            .map(|i| flat[[arm * n_candidates + i, 0]])
-            .collect();
-        indices.push(argmax_random_tie(&arm_scores, rng));
-    }
+    let scores = samples.index_axis(ndarray::Axis(2), 0).to_owned();
+    let indices = pick_distinct_per_draw(&scores, rng);
     Ok(select_by_indices(x_cand, &indices))
 }
 
@@ -165,4 +156,19 @@ pub(super) fn select_by_indices(x: &ArrayView2<f64>, indices: &[usize]) -> Array
     let rows: Vec<_> = indices.iter().map(|&i| x.row(i).to_owned()).collect();
     ndarray::stack(Axis(0), &rows.iter().map(|r| r.view()).collect::<Vec<_>>())
         .expect("stack should succeed for same-shaped rows")
+}
+
+#[cfg(test)]
+mod distinct_pick_tests {
+    use super::pick_distinct_per_draw;
+    use ndarray::array;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    #[test]
+    fn draws_that_share_an_argmax_still_pick_distinct_candidates() {
+        let mut rng = StdRng::seed_from_u64(0);
+        let scores = array![[0.1, 0.9, 0.5], [0.2, 0.8, 0.7], [0.3, 0.9, 0.1]];
+        assert_eq!(pick_distinct_per_draw(&scores, &mut rng), vec![1, 2, 0]);
+    }
 }

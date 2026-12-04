@@ -129,24 +129,28 @@ fn unit_indices(
     (out, unit)
 }
 
+pub(crate) fn variance_or_unit(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut count = 0.0;
+    let mut mean = 0.0;
+    let mut m2 = 0.0;
+    for v in values {
+        count += 1.0;
+        let delta = v - mean;
+        mean += delta / count;
+        m2 += delta * (v - mean);
+    }
+    let var = if count > 0.0 { m2 / count } else { 0.0 };
+    if var > MIN_VAR {
+        var
+    } else {
+        1.0
+    }
+}
+
 fn spread(x: &[f64], n: usize, d: usize) -> Vec<f64> {
-    let mut out = vec![1.0; d];
-    if n == 0 {
-        return out;
-    }
-    for j in 0..d {
-        let mut sum = 0.0;
-        let mut sumsq = 0.0;
-        for i in 0..n {
-            let v = x[i * d + j];
-            sum += v;
-            sumsq += v * v;
-        }
-        let mean = sum / n as f64;
-        let var = sumsq / n as f64 - mean * mean;
-        out[j] = if var > MIN_VAR { var } else { 1.0 };
-    }
-    out
+    (0..d)
+        .map(|j| variance_or_unit((0..n).map(|i| x[i * d + j])))
+        .collect()
 }
 
 pub fn dependence_weights(
@@ -226,5 +230,49 @@ mod tied_feature_tests {
         assert!(err.to_string().contains("requires weighting=True"), "{err}");
         assert!(require_weighting_for_ties(&groups, true).is_ok());
         assert!(require_weighting_for_ties(&[], false).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::{dependence_weights, variance_or_unit};
+    use rand::rngs::StdRng;
+    use rand::{RngExt, SeedableRng};
+
+    #[test]
+    fn variance_survives_a_large_offset_and_falls_back_to_unit() {
+        let base = [0.1, 0.2, 0.3, 0.4];
+        let shifted = base.map(|v| v + 1e8);
+        let want = variance_or_unit(base);
+        assert!((want - 0.0125).abs() < 1e-15);
+        assert!((variance_or_unit(shifted) / want - 1.0).abs() < 1e-5);
+        assert_eq!(variance_or_unit([5.0, 5.0]), 1.0);
+        assert_eq!(variance_or_unit(std::iter::empty()), 1.0);
+    }
+
+    #[test]
+    fn shifting_x_by_a_constant_keeps_the_learned_weights() {
+        let (n, d) = (500, 3);
+        let mut rng = StdRng::seed_from_u64(7);
+        let scales = [1.0, 0.1, 0.01];
+        let mut x = vec![0.0; n * d];
+        let mut y = vec![0.0; n];
+        for i in 0..n {
+            for j in 0..d {
+                x[i * d + j] = scales[j] * rng.random::<f64>();
+            }
+            y[i] = x[i * d] + 30.0 * x[i * d + 1] + 3.0 * x[i * d + 2];
+        }
+        let base = dependence_weights(&x, n, d, &y, 1, &[], 1e-6).unwrap();
+        for offset in [1e6, 1e8] {
+            let xs: Vec<f64> = x.iter().map(|v| v + offset).collect();
+            let got = dependence_weights(&xs, n, d, &y, 1, &[], 1e-6).unwrap();
+            for (g, b) in got.iter().zip(&base) {
+                assert!(
+                    (g / b - 1.0).abs() < 1e-3,
+                    "offset {offset}: {got:?} vs {base:?}"
+                );
+            }
+        }
     }
 }
