@@ -127,6 +127,7 @@ fn far_from_the_data_a_whatif_posterior_tends_to_the_mean_of_training_and_whatif
             .conditional_posterior(
                 &x_whatif.view(),
                 &case.y_whatif.view(),
+                None,
                 &ray().view(),
                 &params,
                 &flags,
@@ -159,6 +160,7 @@ fn a_whatif_posterior_equals_the_posterior_of_the_augmented_model_for_every_fami
             .conditional_posterior(
                 &x_whatif.view(),
                 &case.y_whatif.view(),
+                None,
                 &q.view(),
                 &params,
                 &flags,
@@ -200,6 +202,7 @@ fn whatif_function_draws_equal_the_draws_of_the_augmented_model_for_every_family
             .conditional_posterior_function_draw(
                 &x_whatif.view(),
                 &case.y_whatif.view(),
+                None,
                 &q.view(),
                 &params,
                 &seeds,

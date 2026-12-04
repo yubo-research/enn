@@ -204,6 +204,7 @@ pub use params::PosteriorFlags;
 pub use philox_hash::normal_hash_batch_multi_seed;
 pub use posterior::compute_conditional_posterior_internals;
 pub use posterior::compute_posterior_internals;
+pub use posterior::idx_nested_to_array2;
 pub use posterior::WeightedPosteriorData;
 pub use stats::WeightedStats;
 pub use strategy::Strategy;

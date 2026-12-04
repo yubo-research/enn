@@ -28,20 +28,10 @@ def _candidate_rv_override(config: OptimizerConfig) -> dict[str, Any]:
     return {}
 
 
-def _candidate_count_override(config: OptimizerConfig) -> dict[str, Any]:
-    candidates = config.candidates
-    return {
-        "min_candidates": int(candidates.min_candidates),
-        "max_candidates": int(candidates.max_candidates),
-        "num_candidates_per_dim": int(candidates.num_candidates_per_dim),
-        "num_candidates_per_arm": int(candidates.num_candidates_per_arm),
-    }
-
-
 def _candidates_to_override(config: OptimizerConfig) -> dict[str, Any]:
     out: dict[str, Any] = {}
     out.update(_candidate_rv_override(config))
-    out.update(_candidate_count_override(config))
+    out.update(config.candidates.counts())
     if config.candidates.raasp_driver.name == "FAST":
         out["raasp_fast"] = True
     return out

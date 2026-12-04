@@ -138,11 +138,12 @@ pub fn arms_from_pareto_fronts_py<'py>(
 #[pyfunction(name = "set_config_path")]
 #[pyo3(signature = (path=None))]
 pub fn set_config_path_py(path: Option<&str>) -> PyResult<()> {
-    ennbo::set_config_path(path.map(std::path::PathBuf::from));
-    Ok(())
+    ennbo::set_config_path(path.map(std::path::PathBuf::from)).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[pyfunction(name = "ensure_config_file")]
 pub fn ensure_config_file_py() -> PyResult<String> {
-    Ok(ennbo::ensure_config_file().display().to_string())
+    ennbo::ensure_config_file()
+        .map(|p| p.display().to_string())
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }

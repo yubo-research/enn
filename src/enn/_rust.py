@@ -101,7 +101,6 @@ CatEncoder = _ext.util.CatEncoder
 cat_column_plan = _ext.util.cat_column_plan
 
 
-resolve_tied_groups = _ext.model.resolve_tied_groups
 
 
 validate_candidate_counts = _ext.optimizer.validate_candidate_counts

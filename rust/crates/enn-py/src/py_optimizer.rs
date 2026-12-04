@@ -4,19 +4,30 @@ use pyo3::prelude::*;
 
 use crate::py_args::{matrix_view, optional_bool, optional_f64, optional_usize};
 
-pub(crate) fn apply_scalar_overrides(
-    dict: &Bound<'_, pyo3::types::PyDict>,
-    overrides: &mut ennbo::ConfigOverrides,
-) -> PyResult<()> {
-    overrides.num_candidates_per_dim = optional_usize(dict, "num_candidates_per_dim")?;
-    overrides.min_candidates = optional_usize(dict, "min_candidates")?;
-    overrides.max_candidates = optional_usize(dict, "max_candidates")?;
-    overrides.num_candidates_per_arm = optional_usize(dict, "num_candidates_per_arm")?;
-    overrides.length_init = optional_f64(dict, "length_init")?;
-    overrides.length_min = optional_f64(dict, "length_min")?;
-    overrides.length_max = optional_f64(dict, "length_max")?;
-    overrides.noise_aware = optional_bool(dict, "noise_aware")?;
-    Ok(())
+macro_rules! scalar_overrides {
+    ($($field:ident: $read:ident),* $(,)?) => {
+        pub(crate) const SCALAR_OVERRIDE_KEYS: &[&str] = &[$(stringify!($field)),*];
+
+        pub(crate) fn apply_scalar_overrides(
+            dict: &Bound<'_, pyo3::types::PyDict>,
+            overrides: &mut ennbo::ConfigOverrides,
+        ) -> PyResult<()> {
+            $(overrides.$field = $read(dict, stringify!($field))?;)*
+            Ok(())
+        }
+    };
+}
+
+scalar_overrides! {
+    num_candidates_per_dim: optional_usize,
+    min_candidates: optional_usize,
+    max_candidates: optional_usize,
+    num_candidates_per_arm: optional_usize,
+    length_init: optional_f64,
+    length_min: optional_f64,
+    length_max: optional_f64,
+    noise_aware: optional_bool,
+    raasp_fast: optional_bool,
 }
 
 #[cfg(test)]
@@ -102,21 +113,13 @@ pub(crate) const CONFIG_OVERRIDE_KEYS: &[&str] = &[
     "num_metrics",
     "alpha",
     "rescalarize",
-    "raasp_fast",
-    "num_candidates_per_dim",
-    "min_candidates",
-    "max_candidates",
-    "num_candidates_per_arm",
-    "length_init",
-    "length_min",
-    "length_max",
-    "noise_aware",
 ];
 
 fn reject_unknown_override_keys(dict: &Bound<'_, pyo3::types::PyDict>) -> PyResult<()> {
     for key in dict.keys() {
         let name: String = key.extract()?;
         let known = CONFIG_OVERRIDE_KEYS.contains(&name.as_str())
+            || SCALAR_OVERRIDE_KEYS.contains(&name.as_str())
             || crate::py_enn_overrides::ENN_OVERRIDE_KEYS.contains(&name.as_str());
         if !known {
             return Err(PyValueError::new_err(format!(
@@ -150,7 +153,6 @@ pub fn parse_config_overrides_from_dict(
         );
     }
     overrides.morbo = parse_morbo_override(dict, overrides.trust_region_kind)?;
-    overrides.raasp_fast = optional_bool(dict, "raasp_fast")?;
     overrides.enn = crate::py_enn_overrides::parse_enn_overrides(dict)?;
     apply_scalar_overrides(dict, &mut overrides)?;
     Ok(overrides)

@@ -1,6 +1,7 @@
 use ndarray::Array3;
 use rayon::prelude::*;
 
+use super::neighbor_select::idx_nested_to_array2;
 use crate::draw::DrawInternals;
 use crate::error::ENNError;
 use crate::hash::{normal_for_seed_index_metric, unique_index_inverse};
@@ -28,7 +29,7 @@ pub(crate) fn draw_from_internals(
         return Ok(draws);
     }
 
-    let idx_array: Vec<i64> = internals.idx.iter().flatten().map(|&i| i as i64).collect();
+    let idx_array: Vec<i64> = idx_nested_to_array2(&internals.idx).iter().copied().collect();
     let (unique_indices, inverse) = unique_index_inverse(&idx_array);
     let n_unique = unique_indices.len();
 

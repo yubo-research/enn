@@ -71,6 +71,9 @@ impl ENNParams {
 
     #[inline]
     pub fn neighbor_weight(&self, d2: f64, var_y: f64) -> f64 {
+        if d2.is_infinite() {
+            return 0.0;
+        }
         1.0 / (crate::error::EPS_VAR
             + self.epistemic_variance_scale * d2
             + self.aleatoric_variance_scale

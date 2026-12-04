@@ -50,13 +50,6 @@ impl AppendPlan {
 pub struct SurrogateState {
     pub(crate) params: Option<ENNParams>,
     pub(crate) fitter_params: Option<ENNParams>,
-    #[serde(with = "crate::exact")]
-    pub(crate) y_sum: ndarray::Array1<f64>,
-    #[serde(with = "crate::exact")]
-    pub(crate) y_sumsq: ndarray::Array1<f64>,
-    #[serde(default, with = "crate::exact")]
-    pub(crate) y_shift: Option<ndarray::Array1<f64>>,
-    pub(crate) num_obs: usize,
 }
 
 pub(crate) struct ScaleFit {
@@ -156,11 +149,10 @@ mod tests {
     }
 
     #[test]
-    fn states_saved_before_the_y_shift_existed_still_load() {
+    fn states_that_still_carry_y_moments_load_and_ignore_them() {
         let one = 1.0f64.to_bits();
-        let legacy = format!("num_obs = 1\ny_sum = [{one}]\ny_sumsq = [{one}]\n");
+        let legacy = format!("num_obs = 1\ny_sum = [{one}]\ny_sumsq = [{one}]\ny_shift = [{one}]\n");
         let state: SurrogateState = toml::from_str(&legacy).unwrap();
-        assert_eq!(state.y_shift, None);
-        assert_eq!(state.y_sum.to_vec(), vec![1.0]);
+        assert!(state.params.is_none() && state.fitter_params.is_none());
     }
 }

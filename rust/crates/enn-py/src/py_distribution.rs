@@ -25,8 +25,8 @@ pub(crate) fn spec_of(family: &Likelihood) -> FamilySpec {
     (name.into(), num_trials, lo, hi)
 }
 
-fn kind_of(kind: &str) -> PyResult<Uncertainty> {
-    Uncertainty::from_name(kind).map_err(err)
+fn kind_of(kind: Option<&str>) -> PyResult<Uncertainty> {
+    kind.map_or(Ok(Uncertainty::default()), |k| Uncertainty::from_name(k).map_err(err))
 }
 
 type Bounds<'py> = (Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>);
@@ -67,32 +67,35 @@ impl PyENNDistribution {
         self.inner.latent_mean().clone().into_pyarray(py)
     }
 
-    fn latent_se<'py>(&self, py: Python<'py>, kind: &str) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+    #[pyo3(signature = (kind=None))]
+    fn latent_se<'py>(&self, py: Python<'py>, kind: Option<&str>) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
         Ok(self.inner.latent_se(kind_of(kind)?).into_pyarray(py))
     }
 
-    fn confidence_bounds<'py>(&self, py: Python<'py>, level: f64, kind: &str) -> PyResult<Bounds<'py>> {
+    #[pyo3(signature = (level, kind=None))]
+    fn confidence_bounds<'py>(&self, py: Python<'py>, level: f64, kind: Option<&str>) -> PyResult<Bounds<'py>> {
         let (lo, hi) = self.inner.confidence_bounds(level, kind_of(kind)?).map_err(err)?;
         Ok((lo.into_pyarray(py), hi.into_pyarray(py)))
     }
 
+    #[pyo3(signature = (level, kind=None))]
     fn latent_confidence_bounds<'py>(
         &self,
         py: Python<'py>,
         level: f64,
-        kind: &str,
+        kind: Option<&str>,
     ) -> PyResult<Bounds<'py>> {
         let (lo, hi) = self.inner.latent_confidence_bounds(level, kind_of(kind)?).map_err(err)?;
         Ok((lo.into_pyarray(py), hi.into_pyarray(py)))
     }
 
-    #[pyo3(signature = (num_samples, seed, kind, clip=None))]
+    #[pyo3(signature = (num_samples, seed, kind=None, clip=None))]
     fn sample<'py>(
         &self,
         py: Python<'py>,
         num_samples: usize,
         seed: u64,
-        kind: &str,
+        kind: Option<&str>,
         clip: Option<f64>,
     ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
         let draws = self.inner.sample(num_samples, seed, kind_of(kind)?, clip).map_err(err)?;

@@ -104,3 +104,15 @@ def test_every_method_works_for_count_families():
 
 def test_posterior_flags_have_no_observation_noise():
     assert not hasattr(PosteriorFlags(), "observation_noise")
+
+
+def test_default_uncertainty_kind_is_the_same_for_every_method():
+    out = _gaussian()
+    total = out.latent_se(Uncertainty.TOTAL)
+    np.testing.assert_array_equal(out.latent_se(), total)
+    lo, hi = out.latent_confidence_bounds(0.95)
+    lo_t, hi_t = out.latent_confidence_bounds(0.95, "total")
+    np.testing.assert_array_equal(lo, lo_t)
+    np.testing.assert_array_equal(hi, hi_t)
+    np.testing.assert_array_equal(out.sample(8, 0), out.sample(8, 0, "total"))
+    assert not np.allclose(out.latent_se(), out.latent_se("epistemic"))

@@ -10,5 +10,5 @@ class Uncertainty(str, Enum):
     TOTAL = "total"
 
 
-def kind_name(kind: Uncertainty | str) -> str:
-    return Uncertainty(kind).value
+def kind_name(kind: Uncertainty | str | None) -> str | None:
+    return None if kind is None else Uncertainty(kind).value

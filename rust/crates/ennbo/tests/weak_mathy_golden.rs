@@ -50,6 +50,7 @@ fn weak_conditional_neighbor_merge_includes_whatif() {
         &array![[1.0, 1.0]].view(),
         &array![[2.0, 2.0]].view(),
         &array![[5.0]].view(),
+        None,
         &params,
         &flags,
     )

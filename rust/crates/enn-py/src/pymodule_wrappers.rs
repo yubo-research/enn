@@ -69,7 +69,6 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::py_layout::validate_enn_placement_py,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(crate::py_layout::resolve_tied_groups, m)?)?;
     m.add_class::<crate::py_metric::MetricSnapshot>()?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_set_weights, m)?)?;

@@ -21,12 +21,13 @@ def test_turbo_factories_leave_the_sampler_to_rust():
         assert "candidate_rv" not in overrides
 
 
-def test_candidate_defaults_are_the_four_parameters():
+def test_unset_candidate_counts_are_left_to_rust():
     cfg = CandidateGenConfig()
-    assert cfg.min_candidates == 10
-    assert cfg.max_candidates == 5000
-    assert cfg.num_candidates_per_dim == 100
-    assert cfg.num_candidates_per_arm == 0
+    assert cfg.counts() == {}
+    overrides = _config_to_rust_overrides(turbo_enn_config(enn=ENNSurrogateConfig()))
+    for name in ("min_candidates", "max_candidates", "num_candidates_per_dim"):
+        assert name not in (overrides or {})
+    assert CandidateGenConfig(max_candidates=64).counts() == {"max_candidates": 64}
 
 
 def test_candidate_params_reject_negatives():

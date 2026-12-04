@@ -7,7 +7,6 @@ import numpy as np
 from enn._rust import CatEncoder as _RustCatEncoder
 from enn._rust import cat_column_plan
 from enn.enn.cat_block import log_code_width
-from enn.enn.cat_ties import attach_tied_dims
 
 __all__ = ["CatEncoder", "CatEncoding", "DimKind", "column_plan", "log_code_width"]
 
@@ -87,7 +86,7 @@ class CatEncoder:
             values = np.asarray(values, dtype=np.int64)
         elif values.dtype.kind != "O":
             values = np.asarray(values, dtype=np.float64)
-        return attach_tied_dims(self._rust.encode(values), self.tied_dims())
+        return np.asarray(self._rust.encode(values), dtype=np.float64)
 
     def snap(self, encoded, domains):
         return self._rust.snap(

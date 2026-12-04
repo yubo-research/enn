@@ -406,7 +406,7 @@ mod tests {
                 "trial={trial} search timeout"
             );
             assert_eq!(neighbors.ncols(), 1);
-            assert!(neighbors[[0, 0]] < n);
+            assert!((0..n as i64).contains(&neighbors[[0, 0]]));
 
             barrier.wait();
             model.backend.wait_for_flush().expect("wait");

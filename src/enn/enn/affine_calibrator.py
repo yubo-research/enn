@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .uncertainty import Uncertainty, kind_name
+
 if TYPE_CHECKING:
     from .enn_distribution import ENNDistribution
 
@@ -82,7 +84,7 @@ def fit_affine_calibrator(
     params: Any,
     num_samples: int,
     seed: int,
-    kind: str = "total",
+    kind: Uncertainty | str | None = None,
 ) -> AffineCalibrator:
     from enn._rust import fit_model_affine
 
@@ -93,7 +95,7 @@ def fit_affine_calibrator(
         float(params.aleatoric_variance_scale),
         int(num_samples),
         int(seed),
-        str(getattr(kind, "value", kind)),
+        kind_name(kind),
         float(params.tau),
     )
     return AffineCalibrator(

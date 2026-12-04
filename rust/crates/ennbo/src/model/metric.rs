@@ -119,6 +119,7 @@ mod tests {
         let got = model.neighbors(&q.view(), 4, false).unwrap();
         for r in 0..q.nrows() {
             let exact = exact_topk(&x, &q.row(r).to_vec(), &scale, 4);
+            let exact: Vec<i64> = exact.into_iter().map(|i| i as i64).collect();
             assert_eq!(got.row(r).to_vec(), exact);
         }
         model

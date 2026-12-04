@@ -38,7 +38,7 @@ impl DiskBpannEnnBackend {
         scale_x: bool,
         x_scale: Array1<f64>,
     ) -> Result<Self, ENNError> {
-        install_bpann_tuning_from_config();
+        install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
         let inner = if train_x.nrows() == 0
             && train_y.nrows() == 0
             && work_dir.join("metadata.json").exists()
@@ -60,7 +60,7 @@ impl DiskBpannEnnBackend {
         num_dim: usize,
         num_metrics: usize,
     ) -> Result<Self, ENNError> {
-        install_bpann_tuning_from_config();
+        install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
         let inner = apply_config_flush_threshold(
             BpannBackend::new_empty(work_dir, num_dim, num_metrics).map_err(bpann_err)?,
         );
@@ -188,7 +188,7 @@ impl DiskBpannEnnBackend {
         pending_flush_threshold: usize,
         pending_hard_flush_threshold: usize,
     ) -> Result<Self, ENNError> {
-        install_bpann_tuning_from_config();
+        install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
         if pending_flush_threshold == 0 {
             return Err(ENNError::InvalidParameter(
                 "pending_flush_threshold must be >= 1".to_string(),

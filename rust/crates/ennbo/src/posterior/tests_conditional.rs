@@ -21,6 +21,7 @@ fn test_conditional_posterior_empty_whatif_delegates_to_posterior() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     )
@@ -44,6 +45,7 @@ fn test_conditional_posterior_with_whatif() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     )
@@ -70,6 +72,7 @@ fn test_conditional_posterior_function_draw() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     )
@@ -95,6 +98,7 @@ fn test_conditional_posterior_exclude_nearest() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     )
@@ -116,6 +120,7 @@ fn conditional_exclude_nearest_keeps_nearest_whatif_for_novel_query() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &PosteriorFlags::new(),
     )
@@ -125,6 +130,7 @@ fn conditional_exclude_nearest_keeps_nearest_whatif_for_novel_query() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &PosteriorFlags::new().with_exclude_nearest(true),
     )
@@ -153,6 +159,7 @@ fn test_conditional_posterior_scaled_model() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     )
@@ -176,6 +183,7 @@ fn test_conditional_scale_single_row() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     )
@@ -220,6 +228,7 @@ fn test_conditional_posterior_y_whatif_shape_error_reports_y_whatif_shape() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     );
@@ -251,6 +260,7 @@ fn test_conditional_posterior_nan_in_x_whatif_returns_error_not_panic() {
         &query.view(),
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &params,
         &flags,
     );
@@ -299,6 +309,7 @@ fn test_empty_query_conditional_posterior_no_panic() {
     let result = model.conditional_posterior(
         &x_whatif.view(),
         &y_whatif.view(),
+        None,
         &empty_query.view(),
         &params,
         &flags,
@@ -327,10 +338,12 @@ fn test_empty_query_conditional_posterior_with_yvar_no_panic() {
     let empty_query: Array2<f64> = Array2::zeros((0, 2));
     let x_whatif = array![[0.5, 0.5]];
     let y_whatif = array![[1.5]];
+    let yvar_whatif = array![[0.1]];
 
     let result = model.conditional_posterior(
         &x_whatif.view(),
         &y_whatif.view(),
+        Some(&yvar_whatif.view()),
         &empty_query.view(),
         &params,
         &flags,
@@ -357,7 +370,7 @@ fn test_compute_weighted_posterior_empty_idx() {
         idx: &empty_idx,
         y_neighbors: &empty_y_neighbors.view(),
         params: &params,
-        yvar_neighbors_override: None,
+        yvar_whatif: None,
     };
 
     let result = compute_weighted_posterior(&model, data, &Prior::of_model(&model, &params));

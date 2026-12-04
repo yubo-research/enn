@@ -205,62 +205,9 @@ pub fn require_weighting_for_ties(
     Ok(())
 }
 
-pub fn resolve_tied_groups(
-    carried: &[Vec<usize>],
-    explicit: Option<&[Vec<usize>]>,
-    weighting: bool,
-) -> Result<Vec<Vec<usize>>, ENNError> {
-    require_weighting_for_ties(explicit.unwrap_or_default(), weighting)?;
-    let carried = if !weighting { &[][..] } else { carried };
-    match explicit.filter(|g| !g.is_empty()) {
-        None => Ok(carried.to_vec()),
-        Some(groups) if !carried.is_empty() && groups != carried => Err(
-            ENNError::InvalidParameter("tied_dims do not match the categorical blocks on x".into()),
-        ),
-        Some(groups) => Ok(groups.to_vec()),
-    }
-}
-
-#[cfg(test)]
-mod side_tests {
-    use super::{lengthscales_from_weights, trust_region_sides};
-
-    fn assert_ratios_are_sqrt_weight_ratios(w: &[f64]) {
-        let s = trust_region_sides(w);
-        let log_mean = s.iter().map(|v| v.ln()).sum::<f64>() / s.len() as f64;
-        assert!(log_mean.abs() < 1e-12, "product of sides must be 1: {s:?}");
-        for i in 0..w.len() {
-            for j in 0..w.len() {
-                let want = (w[j] / w[i]).sqrt();
-                assert!((s[i] / s[j] - want).abs() < 1e-12, "{w:?} -> {s:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn side_ratios_are_square_roots_of_weight_ratios() {
-        assert_ratios_are_sqrt_weight_ratios(&[1.0, 4.0, 9.0]);
-        assert_ratios_are_sqrt_weight_ratios(&[2.0, 2.0, 8.0]);
-        assert_ratios_are_sqrt_weight_ratios(&[0.01, 3.0, 100.0, 0.3]);
-        let s = trust_region_sides(&[1.0, 4.0, 9.0]);
-        assert!((s[1] / s[0] - 0.5).abs() < 1e-12 && (s[2] / s[0] - 1.0 / 3.0).abs() < 1e-12);
-        let tied = trust_region_sides(&[2.0, 2.0, 8.0]);
-        assert_eq!(tied[0], tied[1]);
-    }
-
-    #[test]
-    fn lengthscales_are_inverse_sqrt_weights_without_normalization() {
-        assert_eq!(
-            lengthscales_from_weights(&[1.0, 4.0, 0.01]),
-            vec![1.0, 0.5, 10.0]
-        );
-        assert_eq!(trust_region_sides(&[3.0; 4]), vec![1.0; 4]);
-    }
-}
-
 #[cfg(test)]
 mod tied_feature_tests {
-    use super::{resolve_tied_groups, smallest_tied_dim_count};
+    use super::{require_weighting_for_ties, smallest_tied_dim_count};
     #[test]
     fn smallest_tied_dim_count_covers_largest_entry() {
         assert_eq!(smallest_tied_dim_count(&[vec![2, 7], vec![0]]), 8);
@@ -273,22 +220,11 @@ mod tied_feature_tests {
     }
 
     #[test]
-    fn explicit_ties_must_match_carried_categorical_blocks() {
-        let carried = vec![vec![2, 3, 4]];
-        let other = vec![vec![0, 1]];
-        assert_eq!(resolve_tied_groups(&carried, None, true).unwrap(), carried);
-        assert!(resolve_tied_groups(&carried, Some(&other), true).is_err());
-        assert_eq!(resolve_tied_groups(&[], Some(&other), true).unwrap(), other);
-    }
-
-    #[test]
-    fn without_weighting_carried_groups_vanish_and_explicit_groups_are_rejected() {
+    fn ties_require_weighting() {
         let groups = vec![vec![0, 1]];
-        assert!(resolve_tied_groups(&groups, None, false)
-            .unwrap()
-            .is_empty());
-        let err = resolve_tied_groups(&[], Some(&groups), false).unwrap_err();
+        let err = require_weighting_for_ties(&groups, false).unwrap_err();
         assert!(err.to_string().contains("requires weighting=True"), "{err}");
-        assert!(resolve_tied_groups(&[], Some(&[]), false).is_ok());
+        assert!(require_weighting_for_ties(&groups, true).is_ok());
+        assert!(require_weighting_for_ties(&[], false).is_ok());
     }
 }

@@ -4,12 +4,14 @@ mod computation;
 mod counts;
 mod draw_compute;
 mod dual_api;
-mod light;
 mod neighbor;
+mod neighbor_select;
 pub mod neighbor_dist;
 mod prior;
 pub(crate) use neighbor::get_neighbor_data;
 pub(crate) use neighbor::index_search;
+pub(crate) use neighbor_select::{candidates_from_search, neighbor_search_k, select_neighbors};
+pub use neighbor_select::idx_nested_to_array2;
 
 use ndarray::{Array2, Array3, ArrayView1, ArrayView2};
 
@@ -43,7 +45,7 @@ pub struct WeightedPosteriorData<'a> {
     pub idx: &'a [Vec<usize>],
     pub y_neighbors: &'a ArrayView2<'a, f64>,
     pub params: &'a ENNParams,
-    pub yvar_neighbors_override: Option<&'a Array2<f64>>,
+    pub yvar_whatif: Option<&'a ArrayView2<'a, f64>>,
 }
 
 pub(crate) fn compute_weighted_posterior(
@@ -53,33 +55,8 @@ pub(crate) fn compute_weighted_posterior(
 ) -> Result<DrawInternals, ENNError> {
     let y_scale = prior.y_scale();
 
-    let yvar_neighbors: Option<Array2<f64>> = if let Some(ov) = data.yvar_neighbors_override {
-        Some(ov.clone())
-    } else if model.has_yvar() {
-        let n_query = data.dist2s.nrows();
-
-        let k = if data.idx.is_empty() {
-            0
-        } else {
-            data.idx[0].len()
-        };
-        let n_train = model.num_obs();
-        let mut yvar_neighbors = Array2::zeros((n_query * k, model.num_metrics()));
-        for i in 0..n_query {
-            for (j, &neighbor_idx) in data.idx[i].iter().enumerate() {
-                if neighbor_idx < n_train {
-                    let yvar_row = model
-                        .rows()
-                        .row_yvar(neighbor_idx)
-                        .expect("row_yvar")
-                        .expect("yvar");
-                    for m in 0..model.num_metrics() {
-                        yvar_neighbors[[i * k + j, m]] = yvar_row[m];
-                    }
-                }
-            }
-        }
-        Some(yvar_neighbors)
+    let yvar_neighbors = if model.has_yvar() {
+        Some(neighbor_yvars(model, &data)?)
     } else {
         None
     };
@@ -119,6 +96,33 @@ pub(crate) fn compute_weighted_posterior(
         stats.se_epi,
         stats.se_ale,
     ))
+}
+
+fn neighbor_yvars(
+    model: &EpistemicNearestNeighbors,
+    data: &WeightedPosteriorData<'_>,
+) -> Result<Array2<f64>, ENNError> {
+    let k = data.dist2s.ncols();
+    let n_train = model.num_obs();
+    let mut out = Array2::zeros((data.dist2s.nrows() * k, model.num_metrics()));
+    for (i, ids) in data.idx.iter().enumerate() {
+        for (j, &neighbor_idx) in ids.iter().enumerate() {
+            let row = if neighbor_idx < n_train {
+                model
+                    .rows()
+                    .row_yvar(neighbor_idx)
+                    .map_err(|e| ENNError::InvalidParameter(format!("row_yvar: {e}")))?
+                    .ok_or_else(|| ENNError::InvalidParameter("model has no train_yvar".into()))?
+            } else {
+                let whatif = data.yvar_whatif.ok_or_else(|| {
+                    ENNError::InvalidParameter("yvar_whatif is required".into())
+                })?;
+                whatif.row(neighbor_idx - n_train).to_owned()
+            };
+            out.row_mut(i * k + j).assign(&row);
+        }
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -283,7 +287,7 @@ pub fn compute_posterior_internals(
             idx: &data.idx,
             y_neighbors: &data.y_neighbors.view(),
             params,
-            yvar_neighbors_override: None,
+            yvar_whatif: None,
         };
         compute_weighted_posterior(model, wp_data, &prior)
     } else {
@@ -296,12 +300,15 @@ pub fn compute_conditional_posterior_internals(
     x: &ArrayView2<f64>,
     x_whatif: &ArrayView2<f64>,
     y_whatif: &ArrayView2<f64>,
+    yvar_whatif: Option<&ArrayView2<f64>>,
     params: &ENNParams,
     flags: &PosteriorFlags,
 ) -> Result<DrawInternals, ENNError> {
     if x_whatif.nrows() == 0 {
         return compute_posterior_internals(model, x, params, flags);
     }
+    check_yvar_whatif(model, y_whatif, yvar_whatif)?;
+    let yvar_whatif = yvar_whatif.map(|v| v.view());
 
     let validation_err: Option<ENNError> = if x.iter().any(|v| !v.is_finite())
         || x_whatif.iter().any(|v| !v.is_finite())
@@ -346,11 +353,34 @@ pub fn compute_conditional_posterior_internals(
             idx: &data.idx,
             y_neighbors: &data.y_neighbors.view(),
             params,
-            yvar_neighbors_override: None,
+            yvar_whatif: yvar_whatif.as_ref(),
         };
         compute_weighted_posterior(model, wp_data, &prior)
     } else {
         Ok(empty_posterior_internals(model, batch_size, &prior))
+    }
+}
+
+fn check_yvar_whatif(
+    model: &EpistemicNearestNeighbors,
+    y_whatif: &ArrayView2<f64>,
+    yvar_whatif: Option<&ArrayView2<f64>>,
+) -> Result<(), ENNError> {
+    match (model.has_yvar(), yvar_whatif) {
+        (true, None) => Err(ENNError::InvalidParameter(
+            "the model has train_yvar, so yvar_whatif is required for what-if rows".into(),
+        )),
+        (false, Some(_)) => Err(ENNError::InvalidParameter(
+            "the model has no train_yvar, so yvar_whatif must not be given".into(),
+        )),
+        (_, Some(v)) if v.dim() != y_whatif.dim() => Err(ENNError::InvalidShape {
+            expected: y_whatif.shape().to_vec(),
+            got: v.shape().to_vec(),
+        }),
+        (_, Some(v)) if v.iter().any(|&e| !e.is_finite() || e < 0.0) => Err(
+            ENNError::InvalidParameter("yvar_whatif must be finite and >= 0".into()),
+        ),
+        _ => Ok(()),
     }
 }
 
@@ -397,3 +427,7 @@ mod tests_tau;
 #[cfg(test)]
 #[path = "posterior/tests_prior.rs"]
 mod tests_prior;
+
+#[cfg(test)]
+#[path = "posterior/tests_mixed_batch.rs"]
+mod tests_mixed_batch;

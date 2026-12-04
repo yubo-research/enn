@@ -251,7 +251,7 @@ fn test_compute_weighted_posterior() {
         idx: &neighbor_data.idx,
         y_neighbors: &neighbor_data.y_neighbors.view(),
         params: &params,
-        yvar_neighbors_override: None,
+        yvar_whatif: None,
     };
 
     let result = compute_weighted_posterior(&model, data, &Prior::of_model(&model, &params));

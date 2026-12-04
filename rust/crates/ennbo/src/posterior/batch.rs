@@ -1,6 +1,6 @@
 use ndarray::{Array2, Array3, ArrayView2, Axis};
 
-use super::light::idx_nested_to_array2;
+use super::neighbor_select::idx_nested_to_array2;
 use super::neighbor::get_neighbor_data;
 use super::{
     compute_posterior_internals, compute_weighted_posterior, empty_posterior_internals, Prior,
@@ -84,7 +84,7 @@ pub(super) fn compute_batch_with_shared_neighbors(
             idx: &data.idx,
             y_neighbors: &data.y_neighbors.view(),
             params: &paramss[0],
-            yvar_neighbors_override: None,
+            yvar_whatif: None,
         };
 
         for (i, params) in paramss.iter().enumerate() {

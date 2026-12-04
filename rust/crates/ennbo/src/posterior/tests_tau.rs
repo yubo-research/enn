@@ -1,5 +1,4 @@
 use super::draw_compute::draw_from_internals;
-use super::light::compute_posterior_light;
 use super::*;
 use crate::error::EPS_VAR;
 use crate::params::{ENNParams, PosteriorFlags, MIN_PRIOR_PRECISION};
@@ -151,25 +150,6 @@ fn tau_multi_metric_stats_are_finite_with_aleatoric() {
 }
 
 #[test]
-fn tau_light_path_matches_full_path() {
-    let n = 24;
-    let x = Array2::from_shape_fn((n, 3), |(i, j)| i as f64 * 0.1 + j as f64 * 0.02);
-    let y = Array2::from_shape_fn((n, 2), |(i, j)| (i as f64 + 1.0) * (j as f64 + 1.0));
-    let model = crate::test_helpers::test_model(x.clone(), y, None, false);
-    let flags = PosteriorFlags::new();
-    for tau in [0.0, 0.2, 5.0] {
-        let p = ENNParams::new(4, 1.0, 0.1).unwrap().with_tau(tau).unwrap();
-        let (mu, se, _, _, _) = compute_posterior_light(&model, &x.view(), &p, &flags).unwrap();
-        let full = compute_posterior_internals(&model, &x.view(), &p, &flags).unwrap();
-        assert_eq!(
-            mu, full.mu,
-            "tau={tau}: the light and full paths must agree bit for bit"
-        );
-        assert_eq!(se, full.se, "tau={tau}");
-    }
-}
-
-#[test]
 fn tau_batch_posterior_matches_individual() {
     let x = Array2::from_shape_fn((20, 2), |(i, j)| i as f64 * 0.05 + j as f64 * 0.1);
     let y = Array2::from_shape_fn((20, 1), |(i, _)| (i as f64).sin() + 2.0);
@@ -243,6 +223,7 @@ fn tau_conditional_posterior_shrinks_toward_the_mean_of_training_and_whatif_rows
             &q.view(),
             &array![[1.5]].view(),
             &array![[1.2]].view(),
+            None,
             &p,
             &PosteriorFlags::new(),
         )

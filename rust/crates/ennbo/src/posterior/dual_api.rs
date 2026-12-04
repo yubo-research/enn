@@ -14,13 +14,13 @@ pub(crate) fn transpose_num_samples_last(draws: Array3<f64>) -> Array3<f64> {
 }
 
 use super::draw_compute::draw_from_internals;
-use super::light::{compute_posterior_light, idx_nested_to_array2};
+use super::neighbor_select::idx_nested_to_array2;
 use super::{compute_conditional_posterior_internals, compute_posterior_internals};
 use crate::calibration::AffineCalibrator;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
 use crate::distribution::ENNDistribution;
-use crate::likelihood::{check_rows, latent_draws_to_natural, Likelihood};
+use crate::likelihood::{check_rows, latent_draws_to_natural};
 use crate::params::{ENNParams, PosteriorFlags};
 use crate::traits::PosteriorComputation;
 
@@ -32,20 +32,13 @@ impl EpistemicNearestNeighbors {
         flags: &PosteriorFlags,
     ) -> Result<ENNDistribution, ENNError> {
         crate::util::check_finite_query(x)?;
-        let all_weighted_mean = self.families().iter().all(Likelihood::mode_is_weighted_mean);
-        let (mu, se_epi, se_ale, idx) = if all_weighted_mean && !self.has_yvar() {
-            let (mu, _, se_epi, se_ale, idx) = compute_posterior_light(self, x, params, flags)?;
-            (mu, se_epi, se_ale, idx)
-        } else {
-            let internals = compute_posterior_internals(self, x, params, flags)?;
-            let idx = idx_nested_to_array2(&internals.idx);
-            (internals.mu, internals.se_epi, internals.se_ale, idx)
-        };
+        let internals = compute_posterior_internals(self, x, params, flags)?;
+        let idx = idx_nested_to_array2(&internals.idx);
         ENNDistribution::new(
             self.families().to_vec(),
-            mu.into_dyn(),
-            se_epi.into_dyn(),
-            se_ale.into_dyn(),
+            internals.mu.into_dyn(),
+            internals.se_epi.into_dyn(),
+            internals.se_ale.into_dyn(),
             Some(idx),
         )
     }
@@ -156,13 +149,14 @@ impl EpistemicNearestNeighbors {
         &self,
         x_whatif: &ArrayView2<f64>,
         y_whatif: &ArrayView2<f64>,
+        yvar_whatif: Option<&ArrayView2<f64>>,
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
     ) -> Result<ENNDistribution, ENNError> {
         check_rows(self.families(), *y_whatif)?;
         let internals =
-            compute_conditional_posterior_internals(self, x, x_whatif, y_whatif, params, flags)?;
+            compute_conditional_posterior_internals(self, x, x_whatif, y_whatif, yvar_whatif, params, flags)?;
         let idx = idx_nested_to_array2(&internals.idx);
         ENNDistribution::from_internals(self.families(), internals, Some(idx))
     }
@@ -171,11 +165,12 @@ impl EpistemicNearestNeighbors {
         &self,
         x_whatif: &ArrayView2<f64>,
         y_whatif: &ArrayView2<f64>,
+        yvar_whatif: Option<&ArrayView2<f64>>,
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
     ) -> Result<ENNDistribution, ENNError> {
-        let mut out = self.conditional_posterior_latent(x_whatif, y_whatif, x, params, flags)?;
+        let mut out = self.conditional_posterior_latent(x_whatif, y_whatif, yvar_whatif, x, params, flags)?;
         self.calibrate(&mut out, params)?;
         Ok(out)
     }

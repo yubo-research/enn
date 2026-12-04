@@ -42,17 +42,20 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         &self,
         x_whatif: &ArrayView2<f64>,
         y_whatif: &ArrayView2<f64>,
+        yvar_whatif: Option<&ArrayView2<f64>>,
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
     ) -> Result<ENNDistribution, ENNError> {
-        self.conditional_posterior_latent(x_whatif, y_whatif, x, params, flags)
+        self.conditional_posterior_latent(x_whatif, y_whatif, yvar_whatif, x, params, flags)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn conditional_posterior_function_draw(
         &self,
         x_whatif: &ArrayView2<f64>,
         y_whatif: &ArrayView2<f64>,
+        yvar_whatif: Option<&ArrayView2<f64>>,
         x: &ArrayView2<f64>,
         params: &ENNParams,
         function_seeds: &[i64],
@@ -69,10 +72,10 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         }
         crate::likelihood::check_rows(self.families(), *y_whatif)?;
         let internals =
-            compute_conditional_posterior_internals(self, x, x_whatif, y_whatif, params, flags)?;
+            compute_conditional_posterior_internals(self, x, x_whatif, y_whatif, yvar_whatif, params, flags)?;
         let draws = draw_from_internals(self, &internals, function_seeds)?;
         let draws = self.publish_draws(draws, params, |bare| {
-            self.conditional_posterior(x_whatif, y_whatif, x, bare, flags)
+            self.conditional_posterior(x_whatif, y_whatif, yvar_whatif, x, bare, flags)
         })?;
         Ok((draws, internals.idx))
     }

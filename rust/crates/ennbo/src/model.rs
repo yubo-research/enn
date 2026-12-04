@@ -6,6 +6,7 @@ use crate::error::ENNError;
 use crate::layout::EnnLayout;
 use crate::likelihood::{check_rows, resolve_families, Likelihood};
 use crate::metric_auto::AutoMetric;
+use crate::posterior::{candidates_from_search, neighbor_search_k, select_neighbors};
 use crate::store_identity::{claim_store_dir, StoreIdentity};
 
 const STATS_CHUNK_ROWS: usize = 1 << 16;
@@ -235,7 +236,7 @@ impl EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         k: i32,
         exclude_nearest: bool,
-    ) -> Result<Array2<usize>, ENNError> {
+    ) -> Result<Array2<i64>, ENNError> {
         if x.ncols() != self.num_dim {
             return Err(ENNError::InvalidShape {
                 expected: vec![x.nrows(), self.num_dim],
@@ -251,29 +252,13 @@ impl EpistemicNearestNeighbors {
         if self.num_obs == 0 {
             return Ok(Array2::zeros((x.nrows(), 0)));
         }
-        if exclude_nearest && self.num_obs <= 1 {
-            return Err(ENNError::InvalidParameter(format!(
-                "exclude_nearest=true requires at least 2 observations, got {}",
-                self.num_obs
-            )));
-        }
-        let search_k = if exclude_nearest {
-            ((k + 1) as usize).min(self.num_obs)
-        } else {
-            (k as usize).min(self.num_obs)
-        };
+        let search_k = neighbor_search_k(self.num_obs, k as usize, exclude_nearest)?;
         if search_k == 0 {
             return Ok(Array2::zeros((x.nrows(), 0)));
         }
-        let (_, idx_full) = self.backend.search(x, search_k as i32, exclude_nearest)?;
-        let k_out = (k as usize).min(idx_full.ncols());
-        let mut result = Array2::zeros((x.nrows(), k_out));
-        for i in 0..x.nrows() {
-            for j in 0..k_out {
-                result[[i, j]] = idx_full[[i, j]] as usize;
-            }
-        }
-        Ok(result)
+        let (dist2s, idx) = self.backend.search(x, search_k as i32, exclude_nearest)?;
+        let candidates = candidates_from_search(&dist2s.view(), &idx.view());
+        Ok(select_neighbors(candidates, k as usize, false).idx_padded())
     }
 
     pub(crate) fn y_scale(&self) -> &Array1<f64> {

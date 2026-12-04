@@ -331,10 +331,9 @@ impl Surrogate for ENNSurrogate {
     }
 
     fn durable_state(&self) -> Result<Option<SurrogateState>, ENNError> {
-        let Some(model) = self.state.model() else {
+        if self.state.model().is_none() {
             return Ok(None);
-        };
-        let (num_obs, y_shift, y_sum, y_sumsq) = model.moments().clone().into_parts();
+        }
         let fitter_params = match &self.state {
             FitState::Searched { fit, .. } => fit.fitter.params().cloned(),
             FitState::Frozen { .. } | FitState::Unfitted => None,
@@ -342,10 +341,6 @@ impl Surrogate for ENNSurrogate {
         Ok(Some(SurrogateState {
             params: self.state.params().cloned(),
             fitter_params,
-            y_sum,
-            y_sumsq,
-            y_shift: Some(y_shift),
-            num_obs,
         }))
     }
 
@@ -354,7 +349,7 @@ impl Surrogate for ENNSurrogate {
         if !crate::store_identity::holds_committed_store(work_dir)? {
             return Ok(());
         }
-        let mut model = EpistemicNearestNeighbors::open(work_dir)?;
+        let model = EpistemicNearestNeighbors::open(work_dir)?;
         let wanted = crate::likelihood::resolve_families(
             self.config.families.clone(),
             model.num_metrics(),
@@ -369,16 +364,7 @@ impl Surrogate for ENNSurrogate {
             )));
         }
         let (params, fitter_params) = match saved {
-            Some(saved) => {
-                let y_shift = saved.y_shift.unwrap_or_else(|| ndarray::Array1::zeros(saved.y_sum.len()));
-                model.restore_moments(crate::model::YMoments::from_parts((
-                    saved.num_obs,
-                    y_shift,
-                    saved.y_sum,
-                    saved.y_sumsq,
-                )))?;
-                (saved.params, saved.fitter_params)
-            }
+            Some(saved) => (saved.params, saved.fitter_params),
             None => (None, None),
         };
         self.state = match self.config.fit_samples {
@@ -1092,5 +1078,28 @@ mod tests {
         let mut same = ENNSurrogate::new(cfg(Some(vec![Likelihood::Poisson])));
         same.restore_state(None).unwrap();
         assert_eq!(same.families(), vec![Likelihood::Poisson]);
+    }
+
+    #[test]
+    fn restore_uses_the_store_moments_not_the_saved_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = || ENNSurrogateConfig {
+            k: crate::NeighborCount::new(3).unwrap(),
+            fit_samples: FitSamples::Frozen,
+            ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
+        };
+        let x = Array2::from_shape_fn((200, 1), |(i, _)| i as f64);
+        let y = Array2::from_shape_fn((200, 1), |(i, _)| 1e8 + ((i * 37) % 101) as f64 * 1e-4);
+        let mut sur = ENNSurrogate::new(cfg());
+        sur.fit(&x.view(), &y.view(), None, &mut StdRng::seed_from_u64(1)).unwrap();
+        sur.flush_rows().unwrap();
+        let fresh = sur.model().unwrap().y_scale().clone();
+        drop(sur);
+        let wrong = 1.0f64.to_bits();
+        let legacy = format!("num_obs = 7\ny_sum = [{wrong}]\ny_sumsq = [{wrong}]\n");
+        let saved: SurrogateState = toml::from_str(&legacy).unwrap();
+        let mut restored = ENNSurrogate::new(cfg());
+        restored.restore_state(Some(saved)).unwrap();
+        assert_eq!(restored.model().unwrap().y_scale(), &fresh);
     }
 }

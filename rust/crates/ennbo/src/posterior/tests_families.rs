@@ -115,6 +115,7 @@ fn conditional_posterior_accepts_whatif_on_the_bound_and_rejects_outside() {
         .conditional_posterior(
             &x_whatif.view(),
             &array![[0.0]].view(),
+            None,
             &query.view(),
             &params,
             &flags,
@@ -125,6 +126,7 @@ fn conditional_posterior_accepts_whatif_on_the_bound_and_rejects_outside() {
         .conditional_posterior(
             &x_whatif.view(),
             &array![[1.5]].view(),
+            None,
             &query.view(),
             &params,
             &flags,
@@ -181,7 +183,7 @@ fn count_posterior_is_the_same_on_every_entry_point() {
     assert_eq!(batch.batch_entry(1).latent_mean(), post.latent_mean());
     let empty = Array2::<f64>::zeros((0, 1));
     let cond = model
-        .conditional_posterior(&empty.view(), &empty.view(), &q.view(), &params, &flags)
+        .conditional_posterior(&empty.view(), &empty.view(), None, &q.view(), &params, &flags)
         .unwrap();
     assert_eq!(cond.latent_mean(), post.latent_mean());
     let mean = post.mean();
@@ -199,13 +201,13 @@ fn count_what_if_rows_pull_the_posterior_and_must_be_counts() {
     let xw = array![[0.2], [0.2], [0.2]];
     let yw = array![[20.0], [20.0], [20.0]];
     let pulled = model
-        .conditional_posterior(&xw.view(), &yw.view(), &q.view(), &params, &flags)
+        .conditional_posterior(&xw.view(), &yw.view(), None, &q.view(), &params, &flags)
         .unwrap()
         .mean()[[0, 0]];
     assert!(pulled > base + 3.0, "{base} -> {pulled}");
     let bad = array![[2.5], [1.0], [1.0]];
     assert!(model
-        .conditional_posterior(&xw.view(), &bad.view(), &q.view(), &params, &flags)
+        .conditional_posterior(&xw.view(), &bad.view(), None, &q.view(), &params, &flags)
         .is_err());
 }
 

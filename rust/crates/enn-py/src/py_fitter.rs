@@ -62,7 +62,7 @@ impl PyENNStatefulFitter {
 }
 
 #[pyfunction]
-#[pyo3(signature = (model, k, epistemic, aleatoric, num_fit_samples, seed, kind="total", tau=0.0))]
+#[pyo3(signature = (model, k, epistemic, aleatoric, num_fit_samples, seed, kind=None, tau=0.0))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fit_model_affine<'py>(
     py: Python<'py>,
@@ -72,7 +72,7 @@ pub fn fit_model_affine<'py>(
     aleatoric: f64,
     num_fit_samples: i64,
     seed: u64,
-    kind: &str,
+    kind: Option<&str>,
     tau: f64,
 ) -> PyResult<(
     Bound<'py, PyArray1<f64>>,
@@ -87,7 +87,8 @@ pub fn fit_model_affine<'py>(
         &params,
         num_fit_samples,
         &mut rng,
-        ennbo::Uncertainty::from_name(kind).map_err(|e| PyValueError::new_err(e.to_string()))?,
+        kind.map_or(Ok(ennbo::Uncertainty::default()), ennbo::Uncertainty::from_name)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?,
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((

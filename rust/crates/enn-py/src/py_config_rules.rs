@@ -6,19 +6,9 @@ use ennbo::config::{
 use pyo3::prelude::*;
 
 #[pyfunction(name = "validate_candidate_counts")]
-pub fn validate_candidate_counts_py(
-    min_candidates: f64,
-    max_candidates: f64,
-    num_candidates_per_dim: f64,
-    num_candidates_per_arm: f64,
-) -> PyResult<()> {
-    validate_candidate_counts(&[
-        ("min_candidates", min_candidates),
-        ("max_candidates", max_candidates),
-        ("num_candidates_per_dim", num_candidates_per_dim),
-        ("num_candidates_per_arm", num_candidates_per_arm),
-    ])
-    .map_err(value_error)
+pub fn validate_candidate_counts_py(counts: std::collections::BTreeMap<String, f64>) -> PyResult<()> {
+    let pairs: Vec<(&str, f64)> = counts.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+    validate_candidate_counts(&pairs).map_err(value_error)
 }
 
 #[pyfunction(name = "validate_fit_settings")]

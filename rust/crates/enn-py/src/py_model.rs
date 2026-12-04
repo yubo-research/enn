@@ -187,7 +187,7 @@ impl PyEpistemicNearestNeighbors {
         params: PyENNParams,
         function_seeds: Vec<i64>,
         exclude_nearest: bool,
-    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Vec<Vec<usize>>)> {
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<i64>>)> {
         let flags = py_posterior_flags(exclude_nearest);
         let (draws, idx) = self
             .inner
@@ -198,11 +198,14 @@ impl PyEpistemicNearestNeighbors {
                 &flags,
             )
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((draws.into_dyn().into_pyarray(py), idx))
+        Ok((
+            draws.into_dyn().into_pyarray(py),
+            ennbo::idx_nested_to_array2(&idx).into_dyn().into_pyarray(py),
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (x_whatif, y_whatif, x, params, exclude_nearest=false))]
+    #[pyo3(signature = (x_whatif, y_whatif, x, params, exclude_nearest=false, yvar_whatif=None))]
     fn conditional_posterior(
         &self,
         x_whatif: PyReadonlyArrayDyn<f64>,
@@ -210,13 +213,16 @@ impl PyEpistemicNearestNeighbors {
         x: PyReadonlyArrayDyn<f64>,
         params: PyENNParams,
         exclude_nearest: bool,
+        yvar_whatif: Option<PyReadonlyArrayDyn<f64>>,
     ) -> PyResult<PyENNDistribution> {
         let flags = py_posterior_flags(exclude_nearest);
+        let yvar_whatif = yvar_whatif.as_ref().map(|v| matrix_view("yvar_whatif", v)).transpose()?;
         let out = self
             .inner
             .conditional_posterior(
                 &matrix_view("x_whatif", &x_whatif)?,
                 &matrix_view("y_whatif", &y_whatif)?,
+                yvar_whatif.as_ref(),
                 &matrix_view("x", &x)?,
                 &params.inner,
                 &flags,
@@ -226,7 +232,7 @@ impl PyEpistemicNearestNeighbors {
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    #[pyo3(signature = (x_whatif, y_whatif, x, params, function_seeds, exclude_nearest=false))]
+    #[pyo3(signature = (x_whatif, y_whatif, x, params, function_seeds, exclude_nearest=false, yvar_whatif=None))]
     fn conditional_posterior_function_draw<'py>(
         &self,
         py: Python<'py>,
@@ -236,20 +242,26 @@ impl PyEpistemicNearestNeighbors {
         params: PyENNParams,
         function_seeds: Vec<i64>,
         exclude_nearest: bool,
-    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Vec<Vec<usize>>)> {
+        yvar_whatif: Option<PyReadonlyArrayDyn<f64>>,
+    ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<i64>>)> {
         let flags = py_posterior_flags(exclude_nearest);
+        let yvar_whatif = yvar_whatif.as_ref().map(|v| matrix_view("yvar_whatif", v)).transpose()?;
         let (draws, idx) = self
             .inner
             .conditional_posterior_function_draw(
                 &matrix_view("x_whatif", &x_whatif)?,
                 &matrix_view("y_whatif", &y_whatif)?,
+                yvar_whatif.as_ref(),
                 &matrix_view("x", &x)?,
                 &params.inner,
                 &function_seeds,
                 &flags,
             )
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok((draws.into_dyn().into_pyarray(py), idx))
+        Ok((
+            draws.into_dyn().into_pyarray(py),
+            ennbo::idx_nested_to_array2(&idx).into_dyn().into_pyarray(py),
+        ))
     }
 
     #[pyo3(signature = (x, k, exclude_nearest=false))]
@@ -259,7 +271,7 @@ impl PyEpistemicNearestNeighbors {
         x: PyReadonlyArrayDyn<f64>,
         k: i32,
         exclude_nearest: bool,
-    ) -> PyResult<Bound<'py, PyArrayDyn<usize>>> {
+    ) -> PyResult<Bound<'py, PyArrayDyn<i64>>> {
         let result = self
             .inner
             .neighbors(&matrix_view("x", &x)?, k, exclude_nearest)

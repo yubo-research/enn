@@ -10,8 +10,6 @@ pub(crate) struct YMoments {
     sumsq: Array1<f64>,
 }
 
-pub(crate) type YMomentParts = (usize, Array1<f64>, Array1<f64>, Array1<f64>);
-
 impl YMoments {
     pub(crate) fn empty(num_metrics: usize) -> Self {
         Self {
@@ -28,14 +26,6 @@ impl YMoments {
         moments
     }
 
-    pub(crate) fn from_parts((n, shift, sum, sumsq): YMomentParts) -> Self {
-        Self { n, shift, sum, sumsq }
-    }
-
-    pub(crate) fn into_parts(self) -> YMomentParts {
-        (self.n, self.shift, self.sum, self.sumsq)
-    }
-
     pub(crate) fn accumulate(&mut self, y: ArrayView2<f64>) {
         if self.n == 0 {
             if let Some(first) = y.rows().into_iter().next() {
@@ -50,10 +40,6 @@ impl YMoments {
             }
         }
         self.n += y.nrows();
-    }
-
-    pub(crate) fn n(&self) -> usize {
-        self.n
     }
 
     pub(crate) fn mean(&self) -> Option<Array1<f64>> {
@@ -121,7 +107,6 @@ mod tests {
         batched.accumulate(y.slice(ndarray::s![1..120, ..]));
         batched.accumulate(y.slice(ndarray::s![120.., ..]));
         assert_eq!(batched, YMoments::of_rows(y.view()));
-        assert_eq!(YMoments::from_parts(batched.clone().into_parts()), batched);
     }
 
     #[test]
@@ -136,12 +121,5 @@ mod tests {
         let one_row = YMoments::of_rows(y.slice(ndarray::s![..1, ..]));
         assert_eq!(one_row.scale(&fams), array![1.0, 1.0, 1.0]);
         assert_eq!(YMoments::empty(3).mean(), None);
-    }
-
-    #[test]
-    fn zero_shift_parts_reproduce_raw_sums() {
-        let legacy = YMoments::from_parts((2, array![0.0], array![4.0], array![16.0]));
-        assert_eq!(legacy.mean(), Some(array![2.0]));
-        assert_eq!(legacy.scale(&[Likelihood::Gaussian]), array![2.0]);
     }
 }

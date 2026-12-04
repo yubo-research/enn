@@ -31,17 +31,17 @@ class ENNDistribution:
     def latent_mean(self) -> np.ndarray:
         return np.asarray(self._inner.latent_mean(), dtype=float)
 
-    def latent_se(self, kind: Uncertainty | str = "epistemic") -> np.ndarray:
+    def latent_se(self, kind: Uncertainty | str | None = None) -> np.ndarray:
         return np.asarray(self._inner.latent_se(kind_name(kind)), dtype=float)
 
     def confidence_bounds(
-        self, level: float = 0.95, kind: Uncertainty | str = "total"
+        self, level: float = 0.95, kind: Uncertainty | str | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         lo, hi = self._inner.confidence_bounds(float(level), kind_name(kind))
         return np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
 
     def latent_confidence_bounds(
-        self, level: float = 0.95, kind: Uncertainty | str = "total"
+        self, level: float = 0.95, kind: Uncertainty | str | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         lo, hi = self._inner.latent_confidence_bounds(float(level), kind_name(kind))
         return np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
@@ -50,7 +50,7 @@ class ENNDistribution:
         self,
         num_samples: int,
         seed: int,
-        kind: Uncertainty | str = "total",
+        kind: Uncertainty | str | None = None,
         clip: float | None = None,
     ) -> np.ndarray:
         draws = self._inner.sample(int(num_samples), int(seed), kind_name(kind), clip)

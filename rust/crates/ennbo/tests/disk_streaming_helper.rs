@@ -76,7 +76,7 @@ pub fn run_disk_streaming_add_sync_search() {
     for r in 0..3 {
         for c in 0..5 {
             let id = idx[[r, c]];
-            assert!(id < STREAMING_N, "neighbor id {id} out of range");
+            assert!((0..STREAMING_N as i64).contains(&id), "neighbor id {id} out of range");
         }
     }
     let mem = model.index_access().memory_bytes().expect("mem");
