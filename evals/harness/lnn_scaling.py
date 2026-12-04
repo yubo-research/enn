@@ -35,7 +35,7 @@ O1_KINDS = ("", "graph", "lsm", "hlsm")
 O1_KIND_ENV = "ENN_O1_KIND"
 PATTERN_KINDS = {"uniform": "uniform", "optimizer": "trajectory"}
 GRID_MAX_N = 10**9
-DEFAULT_MAX_N = 10**8
+DEFAULT_MAX_N = 10**6
 N_GRID: tuple[int, ...] = tuple(
     m * 10**e for e in range(10) for m in (1, 3) if m * 10**e <= GRID_MAX_N
 )

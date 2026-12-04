@@ -57,7 +57,7 @@ def test_shape_fit_needs_more_points_than_coefficients() -> None:
 
 def test_config_grid_and_validation() -> None:
     assert mod.N_GRID[0] == 1 and mod.N_GRID[-1] == 1_000_000_000
-    assert mod.LnNConfig().n_grid[-1] == 100_000_000
+    assert mod.LnNConfig().n_grid[-1] == 1_000_000
     assert mod.LnNConfig(max_n=100).n_grid == (1, 3, 10, 30, 100)
     assert mod.LnNConfig(pattern="optimizer").workload.kind == "trajectory"
     with pytest.raises(ValueError, match="pattern"):
@@ -131,9 +131,10 @@ def test_cgroup_files_are_parsed(tmp_path) -> None:
 
 
 def test_inner_argv_disables_rescoping() -> None:
-    argv = cli.inner_argv({"pattern": "optimizer", "max_n": 30, "out": None})
-    assert argv[2] == "--no-cgroup"
-    assert argv[3:] == ["--pattern", "optimizer", "--max-n", "30"]
+    options = {"num_obs": 30, "num_dim": 4, "num_test": 5, "out": None}
+    argv = cli.inner_argv("optimizer", options)
+    assert argv[2:4] == ["optimizer", "--no-cgroup"]
+    assert argv[4:] == ["--num_obs", "30", "--num_dim", "4", "--num-test", "5"]
 
 
 def test_cli_scoped_launch_reports_failure(monkeypatch) -> None:
@@ -144,10 +145,13 @@ def test_cli_scoped_launch_reports_failure(monkeypatch) -> None:
         return subprocess.CompletedProcess(command, 3)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = CliRunner().invoke(cli.main, ["--pattern", "optimizer", "--max-n", "3"])
+    result = CliRunner().invoke(cli.main, ["optimizer", "--num_obs", "3"])
     assert result.exit_code != 0
     assert "status 3" in result.output
     assert seen[0][0] == "systemd-run" and "--no-cgroup" in seen[0]
+    tail = seen[0][seen[0].index("optimizer") :]
+    assert tail[:4] == ["optimizer", "--no-cgroup", "--num_obs", "3"]
+    assert tail[4:6] == ["--num_dim", "10"]
 
 
 @pytest.mark.parametrize("pattern", ["uniform", "optimizer"])
@@ -165,13 +169,45 @@ def test_tiny_run_reports_every_checkpoint(tmp_path, pattern: str) -> None:
     assert [line["pattern"] for line in lines] == [pattern] * 4
 
 
-def test_cli_no_cgroup_runs_in_process(tmp_path) -> None:
-    args = ["--no-cgroup", "--max-n", "10", "--num-test", "10", "--num-draws", "1"]
-    args += ["--work-parent", str(tmp_path)]
+@pytest.mark.parametrize("pattern", ["uniform", "optimizer"])
+def test_cli_command_runs_its_pattern_in_process(tmp_path, pattern: str) -> None:
+    args = [pattern, "--no-cgroup", "--num_obs", "1e1", "--num_dim", "3"]
+    args += ["--num-test", "10", "--num-draws", "1", "--work-parent", str(tmp_path)]
     result = CliRunner().invoke(cli.main, args)
     assert result.exit_code == 0, result.output
-    assert result.output.count("EVAL: pattern = uniform") == 3
+    assert result.output.count(f"EVAL: pattern = {pattern}") == 3
     assert "SHAPE: metric = post_s" in result.output
+
+
+def test_cli_defaults_are_ten_dims_and_a_million_obs(monkeypatch) -> None:
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        cli, "run_here", lambda pattern, options: seen.append((pattern, options))
+    )
+    for argv in (
+        ["uniform", "--no-cgroup"],
+        ["optimizer", "--no-cgroup", "--num-obs", "3e2"],
+    ):
+        result = CliRunner().invoke(cli.main, argv)
+        assert result.exit_code == 0, result.output
+    assert [p for p, _ in seen] == ["uniform", "optimizer"]
+    assert seen[0][1]["num_obs"] == 10**6 and seen[0][1]["num_dim"] == 10
+    assert seen[1][1]["num_obs"] == 300
+
+
+@pytest.mark.parametrize("value", ["0", "2.5", "lots"])
+def test_cli_rejects_bad_num_obs(value: str) -> None:
+    result = CliRunner().invoke(
+        cli.main, ["uniform", "--no-cgroup", "--num_obs", value]
+    )
+    assert result.exit_code == 2
+    assert "--num_obs" in result.output or "num_obs" in result.output
+
+
+def test_cli_has_only_the_two_commands_and_no_pattern_option() -> None:
+    assert sorted(cli.main.commands) == ["optimizer", "uniform"]
+    result = CliRunner().invoke(cli.main, ["uniform", "--pattern", "optimizer"])
+    assert result.exit_code == 2
 
 
 def test_run_lnn_scaling_graph_store_reports_io_and_restores_env(

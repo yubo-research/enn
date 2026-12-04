@@ -3,7 +3,7 @@
 
 By default the measurement re-launches itself inside a transient systemd scope
 limited to 1 CPU and 200 MB (RAM plus page cache, no swap), grows one disk-backed
-model through N = 1, 3, 10, ..., 10^8, and prints one row per checkpoint followed by
+model through N = 1, 3, 10, ... up to --num_obs (default 10^6), and prints one row per checkpoint followed by
 the lnN shape fits (``SHAPE:``) and their per-checkpoint residuals (``RESID:``).
 
 Shapes. Posterior and draw times (1,000 test points each) are fitted to
@@ -24,6 +24,10 @@ measured so far, so a run stopped early still reports the shape error.
 Each checkpoint refits ENN hyperparameters (fit time reported separately, not
 included in add, posterior or draw time) so NRMSE and log-likelihood reflect a
 tuned model. Test points are drawn from the same pattern as the data seen so far.
+
+Two commands select the data pattern: ``uniform`` (rows uniform in [0,1]^D) and
+``optimizer`` (rows converge toward an optimum). Both take ``--num_dim`` (default 10)
+and ``--num_obs`` (default 1e6). Example: ``ops/lnn_scaling.py optimizer --num_obs 1e7``.
 
 Run one pattern at a time. From N ~ 10^6 the index no longer fits in the 200 MB
 cap and timings are disk-bound, so two concurrent runs on one disk slow each other.
@@ -62,13 +66,13 @@ SCOPE_LIMITS = (
 )
 
 
-def inner_argv(options: dict[str, object]) -> list[str]:
+def inner_argv(pattern: str, options: dict[str, object]) -> list[str]:
     """Command that re-runs this script with the same options, without re-scoping."""
-    argv = [sys.executable, str(Path(__file__).resolve()), "--no-cgroup"]
+    argv = [sys.executable, str(Path(__file__).resolve()), pattern, "--no-cgroup"]
     for name, value in options.items():
         if value is None:
             continue
-        flag = name.replace("_", "-")
+        flag = name if name in UNDERSCORE_FLAGS else name.replace("_", "-")
         if isinstance(value, bool):
             argv.append(f"--{flag}" if value else f"--no-{flag}")
         else:
@@ -76,9 +80,9 @@ def inner_argv(options: dict[str, object]) -> list[str]:
     return argv
 
 
-def run_in_cgroup(options: dict[str, object]) -> int:
+def run_in_cgroup(pattern: str, options: dict[str, object]) -> int:
     command = cgroup_caps.scope_command(
-        inner_argv(options), env=cgroup_caps.SINGLE_THREAD_ENV
+        inner_argv(pattern, options), env=cgroup_caps.SINGLE_THREAD_ENV
     )
     try:
         return subprocess.run(command, check=False).returncode
@@ -86,79 +90,137 @@ def run_in_cgroup(options: dict[str, object]) -> int:
         raise click.ClickException(f"cannot launch systemd-run: {exc}") from exc
 
 
-def run_here(options: dict[str, object]) -> None:
+def run_here(pattern: str, options: dict[str, object]) -> None:
     out, parent = options.pop("out"), options.pop("work_parent")
-    harness.run_lnn_scaling(harness.LnNConfig(**options), out_path=out, parent=parent)
+    max_n = options.pop("num_obs")
+    config = harness.LnNConfig(pattern=pattern, max_n=max_n, **options)
+    harness.run_lnn_scaling(config, out_path=out, parent=parent)
 
 
-@click.command()
-@click.option(
-    "--pattern",
-    type=click.Choice(sorted(harness.PATTERN_KINDS)),
-    default=DEFAULTS.pattern,
-    show_default=True,
-    help="uniform: rows uniform in [0,1]^D. optimizer: rows converge toward an optimum.",
+def run_pattern(pattern: str, cgroup: bool, options: dict[str, object]) -> None:
+    if not cgroup:
+        run_here(pattern, options)
+        return
+    status = run_in_cgroup(pattern, options)
+    if status != 0:
+        raise click.ClickException(f"scoped run failed (status {status})")
+
+
+class CountType(click.ParamType):
+    """Positive integer that may be written in scientific notation, e.g. 1e6."""
+
+    name = "count"
+
+    def convert(self, value, param, ctx):
+        if isinstance(value, int):
+            return value
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            self.fail(f"{value!r} is not a number", param, ctx)
+        if not number.is_integer() or number < 1:
+            self.fail(f"{value!r} is not a positive integer", param, ctx)
+        return int(number)
+
+
+UNDERSCORE_FLAGS = frozenset({"num_obs", "num_dim"})
+SHARED_OPTIONS = (
+    click.option(
+        "--num_obs",
+        "--num-obs",
+        "num_obs",
+        type=CountType(),
+        default=DEFAULTS.max_n,
+        show_default=True,
+        help="Largest number of observations; checkpoints are 1, 3, 10, ... up to it. Accepts 1e6.",
+    ),
+    click.option(
+        "--num_dim",
+        "--num-dim",
+        "num_dim",
+        type=int,
+        default=DEFAULTS.num_dim,
+        show_default=True,
+        help="Dimension D of each observation.",
+    ),
+    click.option("--num-test", type=int, default=DEFAULTS.num_test, show_default=True),
+    click.option(
+        "--num-draws", type=int, default=DEFAULTS.num_draws, show_default=True
+    ),
+    click.option("--seed", type=int, default=DEFAULTS.seed, show_default=True),
+    click.option(
+        "--store",
+        type=click.Choice(harness.STORES),
+        default=DEFAULTS.store,
+        show_default=True,
+        help="OLOGN: bpann_disk_auto (default). LNN: single-pass fan-in-8 LSM k-d store. O1/O1F: ennbo o1 stores.",
+    ),
+    click.option(
+        "--o1-kind",
+        type=click.Choice(harness.O1_KINDS),
+        default=DEFAULTS.o1_kind,
+        show_default=True,
+        help="Index inside an O1F store (graph = cluster-block graph, lsm = O1L, hlsm = O1E).",
+    ),
+    click.option(
+        "--weighting/--no-weighting",
+        default=DEFAULTS.weighting,
+        show_default=True,
+        help="Auto metric learning for OLOGN (bpann_disk_auto vs bpann_disk).",
+    ),
+    click.option(
+        "--cold-queries/--no-cold-queries",
+        default=DEFAULTS.cold_queries,
+        show_default=True,
+        help="Make the store genuinely cold (page cache incl. mmapped pages reclaimed, code kept warm) before each timed posterior and draw batch.",
+    ),
+    click.option(
+        "--cold-reps",
+        type=int,
+        default=DEFAULTS.cold_reps,
+        show_default=True,
+        help="Cold posterior+draw pairs per checkpoint (alternating order); times are medians.",
+    ),
+    click.option(
+        "--work-parent",
+        default=None,
+        help="Directory for the index (default $ENN_EVAL_WORK_PARENT or ~/.cache/enn_evals).",
+    ),
+    click.option("--out", default=None, help="Also write one JSON row per checkpoint."),
+    click.option(
+        "--cgroup/--no-cgroup",
+        default=True,
+        show_default=True,
+        help=f"Run inside a {SCOPE_LIMITS} systemd scope. --no-cgroup runs in this process.",
+    ),
 )
-@click.option("--max-n", type=int, default=DEFAULTS.max_n, show_default=True)
-@click.option("--num-test", type=int, default=DEFAULTS.num_test, show_default=True)
-@click.option("--num-draws", type=int, default=DEFAULTS.num_draws, show_default=True)
-@click.option("--num-dim", type=int, default=DEFAULTS.num_dim, show_default=True)
-@click.option("--seed", type=int, default=DEFAULTS.seed, show_default=True)
-@click.option(
-    "--store",
-    type=click.Choice(harness.STORES),
-    default=DEFAULTS.store,
-    show_default=True,
-    help="OLOGN: bpann_disk_auto (default). LNN: single-pass fan-in-8 LSM k-d store. O1/O1F: ennbo o1 stores.",
-)
-@click.option(
-    "--o1-kind",
-    type=click.Choice(harness.O1_KINDS),
-    default=DEFAULTS.o1_kind,
-    show_default=True,
-    help="Index inside an O1F store (graph = cluster-block graph, lsm = O1L, hlsm = O1E).",
-)
-@click.option(
-    "--weighting/--no-weighting",
-    default=DEFAULTS.weighting,
-    show_default=True,
-    help="Auto metric learning for OLOGN (bpann_disk_auto vs bpann_disk).",
-)
-@click.option(
-    "--cold-queries/--no-cold-queries",
-    default=DEFAULTS.cold_queries,
-    show_default=True,
-    help="Make the store genuinely cold (page cache incl. mmapped pages reclaimed, code kept warm) before each timed posterior and draw batch.",
-)
-@click.option(
-    "--cold-reps",
-    type=int,
-    default=DEFAULTS.cold_reps,
-    show_default=True,
-    help="Cold posterior+draw pairs per checkpoint (alternating order); times are medians.",
-)
-@click.option(
-    "--work-parent",
-    default=None,
-    help="Directory for the index (default $ENN_EVAL_WORK_PARENT or ~/.cache/enn_evals).",
-)
-@click.option("--out", default=None, help="Also write one JSON row per checkpoint.")
-@click.option(
-    "--cgroup/--no-cgroup",
-    default=True,
-    show_default=True,
-    help=f"Run inside a {SCOPE_LIMITS} systemd scope. --no-cgroup runs in this process.",
-)
-def main(cgroup: bool, **options: object) -> None:
+
+
+def shared_options(command):
+    for option in reversed(SHARED_OPTIONS):
+        command = option(command)
+    return command
+
+
+@click.group()
+def main() -> None:
     """Report cumulative add time, posterior and draw times, NRMSE and log-likelihood
     at each N checkpoint, and the RMS relative error of an lnN shape fit to each timing.
     """
-    if not cgroup:
-        run_here(options)
-        return
-    status = run_in_cgroup(options)
-    if status != 0:
-        raise click.ClickException(f"scoped run failed (status {status})")
+
+
+@main.command()
+@shared_options
+def uniform(cgroup: bool, **options: object) -> None:
+    """Rows uniform in [0,1]^D."""
+    run_pattern("uniform", cgroup, options)
+
+
+@main.command()
+@shared_options
+def optimizer(cgroup: bool, **options: object) -> None:
+    """Rows converge toward an optimum, like an optimizer's trajectory."""
+    run_pattern("optimizer", cgroup, options)
 
 
 if __name__ == "__main__":
