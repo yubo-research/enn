@@ -37,6 +37,12 @@ def test_all_workspace_roots_share_one_version():
     assert len(set(versions.values())) == 1, versions
 
 
+def test_pypi_version_matches_cargo_version():
+    pypi_version = _load(REPO / "pyproject.toml")["project"]["version"]
+    for manifest in WORKSPACE_MANIFESTS:
+        assert pypi_version == _workspace_version(manifest), manifest
+
+
 @pytest.mark.parametrize("manifest", WORKSPACE_MANIFESTS, ids=str)
 def test_members_inherit_workspace_version(manifest):
     for name, path in _members(manifest).items():

@@ -124,7 +124,7 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "ennbo"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "approx",
  "ennbo-bpann",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "ennbo-bpann"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "approx",
  "memmap2",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "ennbo-py"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "ennbo",
  "ndarray",
