@@ -139,8 +139,8 @@ impl DiskInputs {
             ))
             .map_err(invalid)?;
             file.read_exact(&mut bytes).map_err(invalid)?;
-            for (j, value) in bytes.chunks_exact(8).enumerate() {
-                out[[row, j]] = f64::from_le_bytes(value.try_into().map_err(invalid)?);
+            for (j, value) in bytes.as_chunks::<8>().0.iter().enumerate() {
+                out[[row, j]] = f64::from_le_bytes(*value);
             }
         }
         Ok(out)

@@ -121,7 +121,7 @@ pub fn boundary_log_integral(family: &Likelihood, y: f64, f: f64, s: f64) -> Opt
 mod tests {
     use super::*;
 
-    const EULER_GAMMA: f64 = 0.577_215_664_901_532_9;
+    use std::f64::consts::EULER_GAMMA;
 
     fn moment(rule: &Rule, p: i32) -> f64 {
         rule.g.iter().zip(&rule.w).map(|(g, w)| w * g.powi(p)).sum()
