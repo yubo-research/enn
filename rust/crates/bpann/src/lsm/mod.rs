@@ -43,6 +43,7 @@ use std::path::PathBuf;
 use ndarray::ArrayView2;
 use serde::{Deserialize, Serialize};
 
+use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::build::build_run;
 use crate::lsm::compact::{CompactionJob, StepOutcome};
@@ -53,7 +54,10 @@ use crate::lsm::run::{io_err, LsmRun, RunShape};
 use crate::mmap_store::MmapColumnStore;
 
 const BULK_CHUNK: usize = 16_384;
-const MANIFEST_FILE: &str = "pages.bin";
+pub const MANIFEST_FILE: &str = "lnn_manifest.json";
+const LEGACY_MANIFEST_FILE: &str = "pages.bin";
+const MANIFEST_FORMAT: &str = "lnn";
+const MANIFEST_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct RunMeta {
@@ -75,11 +79,35 @@ struct RunMeta {
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
+    #[serde(default = "legacy_format")]
+    format: String,
+    #[serde(default)]
+    version: u32,
     num_dim: usize,
     num_metrics: usize,
     indexed_rows: usize,
     next_gen: u64,
     levels: Vec<Vec<RunMeta>>,
+}
+
+fn legacy_format() -> String {
+    MANIFEST_FORMAT.to_string()
+}
+
+impl Manifest {
+    fn read(index_dir: &std::path::Path) -> Result<Option<Self>, BpannError> {
+        for name in [MANIFEST_FILE, LEGACY_MANIFEST_FILE] {
+            let path = index_dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            let bytes = fs::read(&path).map_err(io_err)?;
+            return Ok(serde_json::from_slice::<Self>(&bytes)
+                .ok()
+                .filter(|m| m.format == MANIFEST_FORMAT && m.version <= MANIFEST_VERSION));
+        }
+        Ok(None)
+    }
 }
 
 pub struct LsmKdIndex {
@@ -143,15 +171,11 @@ impl LsmKdIndex {
         }
         self.indexed_rows = 0;
         let _ = fs::remove_file(self.index_dir.join(MANIFEST_FILE));
+        let _ = fs::remove_file(self.index_dir.join(LEGACY_MANIFEST_FILE));
     }
 
     pub fn adopt_persisted(&mut self) -> Result<bool, BpannError> {
-        let path = self.index_dir.join(MANIFEST_FILE);
-        if !path.exists() {
-            return Ok(false);
-        }
-        let text = fs::read_to_string(&path).map_err(io_err)?;
-        let Ok(m) = serde_json::from_str::<Manifest>(&text) else {
+        let Some(m) = Manifest::read(&self.index_dir)? else {
             return Ok(false);
         };
         if m.num_dim != self.layout.num_dim || m.num_metrics != self.layout.num_metrics {
@@ -289,11 +313,8 @@ impl LsmKdIndex {
         if self.indexed_rows >= end {
             return Ok(());
         }
-        let inv_scale: Vec<f64> = if scale_x {
-            x_scale.iter().map(|&s| 1.0 / s).collect()
-        } else {
-            vec![1.0; self.layout.num_dim]
-        };
+        let metric = ScaledMetric::new(scale_x, x_scale, self.layout.num_dim);
+        let inv_scale = metric.inv_scale();
         let l0_cap = profile::L0_CAP;
         let work_rate = profile::COMPACT_WORK_RATE;
         let bulk = end - self.indexed_rows >= 2 * l0_cap;
@@ -312,9 +333,9 @@ impl LsmKdIndex {
             }
             self.indexed_rows += take;
             if self.l0.len() >= l0_cap {
-                self.flush_l0_only(&inv_scale)?;
+                self.flush_l0_only(inv_scale)?;
             }
-            self.start_ready_compactions(&inv_scale, 0)?;
+            self.start_ready_compactions(inv_scale, 0)?;
             for job in &mut self.compactions {
                 job.credit += take * work_rate;
             }
@@ -323,19 +344,16 @@ impl LsmKdIndex {
             } else {
                 ((take / 32).max(1), 0)
             };
-            self.step_compactions(budget, &inv_scale, init_credit)?;
+            self.step_compactions(budget, inv_scale, init_credit)?;
         }
         Ok(())
     }
 
     pub fn persist(&mut self, scale_x: bool, x_scale: &[f64]) -> Result<(), BpannError> {
-        let inv_scale: Vec<f64> = if scale_x {
-            x_scale.iter().map(|&s| 1.0 / s).collect()
-        } else {
-            vec![1.0; self.layout.num_dim]
-        };
+        let metric = ScaledMetric::new(scale_x, x_scale, self.layout.num_dim);
+        let inv_scale = metric.inv_scale();
         if !self.l0.is_empty() && self.indexed_rows >= profile::L0_CAP {
-            self.flush_l0_only(&inv_scale)?;
+            self.flush_l0_only(inv_scale)?;
         }
         for job in self.compactions.drain(..) {
             let lvl = job.level;
@@ -377,17 +395,18 @@ impl LsmKdIndex {
             })
             .collect();
         let manifest = Manifest {
+            format: MANIFEST_FORMAT.to_string(),
+            version: MANIFEST_VERSION,
             num_dim: self.layout.num_dim,
             num_metrics: self.layout.num_metrics,
             indexed_rows: persisted_rows,
             next_gen: self.next_gen,
             levels,
         };
-        let text = serde_json::to_string(&manifest)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
-        fs::write(self.index_dir.join(MANIFEST_FILE), text).map_err(io_err)?;
-        let header = format!("{{\"lsm\": true, \"indexed_rows\": {}}}\n", self.indexed_rows);
-        fs::write(self.index_dir.join("header.json"), header).map_err(io_err)?;
+        crate::store_file::bpann_write_json(&self.index_dir.join(MANIFEST_FILE), &manifest)?;
+        for stale in [LEGACY_MANIFEST_FILE, "header.json"] {
+            let _ = fs::remove_file(self.index_dir.join(stale));
+        }
         Ok(())
     }
 
@@ -403,6 +422,7 @@ impl LsmKdIndex {
         x_scale: &[f64],
     ) -> Result<LsmSearchResult, BpannError> {
         let runs = self.all_runs();
+        let metric = ScaledMetric::new(scale_x, x_scale, self.layout.num_dim);
         let ctx = query::LsmSearchCtx {
             l0: &self.l0,
             runs: &runs,
@@ -410,8 +430,7 @@ impl LsmKdIndex {
             train_x,
             train_y,
             indexed_rows: self.indexed_rows,
-            scale_x,
-            x_scale,
+            metric: &metric,
             leaf_budget: profile::LEAF_BUDGET,
         };
         search_batch(&ctx, queries, search_k, exclude_nearest)

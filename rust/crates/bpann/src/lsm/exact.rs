@@ -1,60 +1,46 @@
+use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::leaf::{RowBatch, TopK};
 use crate::mmap_store::MmapColumnStore;
 
-#[inline]
-fn exact_sq_l2(a: &[f64], b: &[f64], scale_x: bool, x_scale: &[f64]) -> f64 {
-    let mut dist = 0.0f64;
-    if scale_x {
-        for ((&ai, &bi), &s) in a.iter().zip(b.iter()).zip(x_scale.iter()) {
-            let delta = ai / s - bi / s;
-            dist += delta * delta;
-        }
-    } else {
-        for (&ai, &bi) in a.iter().zip(b.iter()) {
-            let delta = ai - bi;
-            dist += delta * delta;
-        }
-    }
-    dist.max(0.0)
-}
-
-pub(crate) fn score_l0(l0: &RowBatch, query: &[f64], scale_x: bool, x_scale: &[f64], top: &mut TopK) {
+pub(crate) fn score_l0(l0: &RowBatch, query: &[f64], metric: &ScaledMetric, top: &mut TopK) {
     for i in 0..l0.len() {
-        let dist = exact_sq_l2(query, l0.x_row(i), scale_x, x_scale);
+        let dist = metric.sq_dist(query, l0.x_row(i));
         if dist <= top.limit() {
             top.offer(l0.ids[i], dist, l0.y_row(i));
         }
     }
 }
 
-pub(crate) fn is_exact_self(
+pub(crate) fn own_row_position(
     train_x: &MmapColumnStore,
-    row_id: u32,
+    candidates: &[(u32, f64, Vec<f64>)],
     query: &[f64],
-    scale_x: bool,
-    x_scale: &[f64],
-) -> Result<bool, BpannError> {
-    let rx = train_x.mmap_row_slice(row_id as usize)?;
-    let d2 = crate::distance::row_sq_l2(
-        ndarray::ArrayView1::from(query),
-        ndarray::ArrayView1::from(rx),
-        scale_x,
-        ndarray::ArrayView1::from(x_scale),
-    );
-    Ok(d2 <= 1e-15)
+    metric: &ScaledMetric,
+) -> Result<Option<usize>, BpannError> {
+    let mut within_eps = None;
+    for (pos, (row_id, _, _)) in candidates.iter().enumerate() {
+        let rx = train_x.mmap_row_slice(*row_id as usize)?;
+        if rx == query {
+            return Ok(Some(pos));
+        }
+        if within_eps.is_none() && metric.is_same_point(query, rx) {
+            within_eps = Some(pos);
+        }
+    }
+    Ok(within_eps)
 }
 
 pub(crate) fn score_rows(
     (train_x, train_y): (&MmapColumnStore, &MmapColumnStore),
     rows: std::ops::Range<usize>,
     query: &[f64],
-    (scale_x, x_scale): (bool, &[f64]),
+    metric: &ScaledMetric,
     top: &mut TopK,
 ) -> Result<(), BpannError> {
     for row in rows {
         let x = train_x.mmap_row_slice(row)?;
-        let dist = exact_sq_l2(query, x, scale_x, x_scale);
+        let dist = metric.sq_dist(query, x);
         if dist <= top.limit() {
             let y = train_y.mmap_row_slice(row)?;
             top.offer(row as u32, dist, y);

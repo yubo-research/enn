@@ -121,11 +121,7 @@ impl DiskBackendHandle {
             })?;
 
             if g.pending_unindexed_count() >= g.pending_hard_flush_threshold() {
-                if let Some(built) = g.soft_sync_build_detached()? {
-                    g.soft_sync_publish_detached(built)?;
-                } else {
-                    g.sync_pending_in_place()?;
-                }
+                g.sync_pending_in_place()?;
             }
             return Ok(());
         }
@@ -146,26 +142,11 @@ impl DiskBackendHandle {
 
         let data = Arc::clone(&self.data);
         let handle = thread::spawn(move || {
-            let built = {
-                let g = data
-                    .read()
-                    .map_err(|_| "disk backend lock poisoned during soft sync".to_string())?;
-
-                maybe_wait_test_flush_gate();
-                g.soft_sync_build_detached().map_err(|e| e.to_string())?
-            };
-            if let Some(built) = built {
-                let mut g = data.write().map_err(|_| {
-                    "disk backend lock poisoned during soft sync publish".to_string()
-                })?;
-                g.soft_sync_publish_detached(built)
-                    .map_err(|e| e.to_string())?;
-            } else {
-                let mut g = data.write().map_err(|_| {
-                    "disk backend lock poisoned during soft sync publish".to_string()
-                })?;
-                g.sync_pending_in_place().map_err(|e| e.to_string())?;
-            }
+            maybe_wait_test_flush_gate();
+            let mut g = data
+                .write()
+                .map_err(|_| "disk backend lock poisoned during soft sync".to_string())?;
+            g.sync_pending_in_place().map_err(|e| e.to_string())?;
             Ok(())
         });
 
@@ -241,7 +222,7 @@ mod tests {
         model.backend.wait_for_flush().expect("wait");
         clear_test_flush_worker_barrier();
 
-        assert!(!dir.path().join("index/pages.bin").exists());
+        assert!(!dir.path().join("index/lnn_manifest.json").exists());
     }
 
     #[test]
@@ -358,9 +339,7 @@ mod tests {
 
         {
             let mut ga = write_backend(a.data());
-            if let Some(built) = ga.soft_sync_build_detached().expect("build") {
-                ga.soft_sync_publish_detached(built).expect("publish");
-            }
+            ga.sync_pending_in_place().expect("sync a");
         }
         write_backend(b.data())
             .ensure_index_sync(false, &ndarray::Array1::ones(3))
@@ -432,7 +411,7 @@ mod tests {
             .handle()
             .persist_index_to_disk()
             .expect("hard persist");
-        assert!(dir.path().join("index/pages.bin").exists());
+        assert!(dir.path().join("index/lnn_manifest.json").exists());
     }
 
     #[test]
@@ -553,7 +532,7 @@ mod tests {
                 .pending_unindexed_count(),
             0
         );
-        assert!(!dir.path().join("index/pages.bin").exists());
+        assert!(!dir.path().join("index/lnn_manifest.json").exists());
     }
 
     #[test]

@@ -216,6 +216,14 @@ fn on_disk_indexed_rows(index_dir: &std::path::Path) -> Result<usize, BpannError
     Ok(header.indexed_rows)
 }
 
+impl IncrementalIndex {
+    pub fn rescale_coords(&mut self, ratio: &[f64]) {
+        if let Some(tree) = self.tree.as_mut() {
+            tree.scale_rows(ratio);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -176,8 +176,7 @@ fn query_landing_in_an_empty_leaf_still_gets_k_neighbours() {
         train_x: &train_x,
         train_y: &train_y,
         indexed_rows: 50,
-        scale_x: false,
-        x_scale: &[1.0, 1.0],
+        metric: &crate::distance::ScaledMetric::new(false, &[1.0, 1.0], 2),
         leaf_budget: 1,
     };
     let q = Array2::from_shape_vec((20, d), (0..40).map(|i| 0.6 + 0.01 * i as f64).collect())
@@ -218,4 +217,181 @@ fn lnn_profile_persists_and_compacts_with_lnn_fan_in() {
         .unwrap();
     assert_eq!(res.indices.ncols(), 5);
     assert!(res.y_neighbors.is_some());
+}
+
+#[test]
+fn exclude_nearest_drops_own_row_even_when_a_lower_id_twin_ties_it() {
+    let dir = TempDir::new().unwrap();
+    let (d, m, n) = (3, 1, 2000);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let scale = [1.0; 3];
+    let mut state = 4242u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut x = Array2::from_shape_fn((n, d), |_| next());
+    let y = Array2::from_shape_fn((n, m), |(i, _)| i as f64);
+    let pairs: Vec<(usize, usize, f64)> = (0..8)
+        .map(|j| (j * 97, 1000 + j * 113, [1e-6, 1e-7, 1e-9, 0.0][j % 4]))
+        .collect();
+    for &(low, high, eps) in &pairs {
+        for c in 0..d {
+            x[[low, c]] = x[[high, c]] + eps;
+        }
+    }
+    train_x.mmap_append(&x.view()).unwrap();
+    train_y.mmap_append(&y.view()).unwrap();
+    idx.sync_from_stores(&train_x, &train_y, false, &scale, n).unwrap();
+    let q = Array2::from_shape_fn((pairs.len(), d), |(r, c)| x[[pairs[r].1, c]]);
+    let res = idx
+        .search(&train_x, &train_y, &q.view(), 3, true, false, &scale)
+        .unwrap();
+    for (r, &(low, high, eps)) in pairs.iter().enumerate() {
+        let row: Vec<i64> = res.indices.row(r).to_vec();
+        let (low, high) = (low as i64, high as i64);
+        if eps > 0.0 {
+            assert!(!row.contains(&high), "own row {high} returned (eps={eps}): {row:?}");
+            assert_eq!(row[0], low, "twin {low} must be nearest (eps={eps}): {row:?}");
+        } else {
+            // Exact duplicates are indistinguishable without row ids: exactly one survives.
+            assert!(row.contains(&low) != row.contains(&high), "duplicates {low},{high}: {row:?}");
+        }
+    }
+}
+
+#[test]
+fn each_row_gets_the_same_neighbours_at_every_batch_size() {
+    let dir = TempDir::new().unwrap();
+    let (d, m) = (4, 1);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let scale = [1.0; 4];
+    let mut state = 3u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..4 {
+        let x = Array2::from_shape_fn((1500, d), |_| next());
+        let y = Array2::from_shape_fn((1500, m), |_| next());
+        train_x.mmap_append(&x.view()).unwrap();
+        train_y.mmap_append(&y.view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+            .unwrap();
+    }
+    let q = Array2::from_shape_fn((40, d), |_| next());
+    let k = 10;
+    let alone: Vec<Vec<i64>> = (0..q.nrows())
+        .map(|r| {
+            let one = q.slice(ndarray::s![r..r + 1, ..]).to_owned();
+            let res = idx
+                .search(&train_x, &train_y, &one.view(), k, false, false, &scale)
+                .unwrap();
+            res.indices.row(0).to_vec()
+        })
+        .collect();
+    for batch in [8, 9, 40] {
+        let part = q.slice(ndarray::s![..batch, ..]).to_owned();
+        let res = idx
+            .search(&train_x, &train_y, &part.view(), k, false, false, &scale)
+            .unwrap();
+        for (r, want) in alone.iter().take(batch).enumerate() {
+            assert_eq!(&res.indices.row(r).to_vec(), want, "row {r} in a batch of {batch}");
+        }
+    }
+}
+
+fn brute_knn(train_x: &MmapColumnStore, q: &[f64], scale: &[f64], k: usize) -> Vec<i64> {
+    let mut d2: Vec<(f64, i64)> = (0..train_x.nrows)
+        .map(|i| {
+            let row = train_x.mmap_row_slice(i).unwrap();
+            let d: f64 = row.iter().zip(q).zip(scale).map(|((a, b), s)| ((a - b) / s).powi(2)).sum();
+            (d, i as i64)
+        })
+        .collect();
+    d2.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    d2.into_iter().take(k).map(|(_, i)| i).collect()
+}
+
+#[test]
+fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
+    let dir = TempDir::new().unwrap();
+    let (d, m, k) = (4, 1, 5);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let mut state = 99u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let old_scale = [1.0, 10.0, 0.1, 1.0];
+    let new_scale = [0.1, 1.0, 10.0, 3.0];
+    let add = |idx: &mut LsmKdIndex, tx: &mut MmapColumnStore, ty: &mut MmapColumnStore, s: &[f64], next: &mut dyn FnMut() -> f64| {
+        let x = Array2::from_shape_fn((2000, d), |_| next());
+        let y = Array2::from_shape_fn((2000, m), |_| next());
+        tx.mmap_append(&x.view()).unwrap();
+        ty.mmap_append(&y.view()).unwrap();
+        idx.sync_from_stores(tx, ty, true, s, tx.nrows).unwrap();
+    };
+    for _ in 0..2 {
+        add(&mut idx, &mut train_x, &mut train_y, &old_scale, &mut next);
+    }
+    add(&mut idx, &mut train_x, &mut train_y, &new_scale, &mut next);
+    let q = Array2::from_shape_fn((30, d), |_| next());
+    let check = |idx: &LsmKdIndex, label: &str| {
+        let res = idx
+            .search(&train_x, &train_y, &q.view(), k, false, true, &new_scale)
+            .unwrap();
+        for r in 0..q.nrows() {
+            let want = brute_knn(&train_x, q.row(r).as_slice().unwrap(), &new_scale, k);
+            assert_eq!(res.indices.row(r).to_vec(), want, "{label}: row {r}");
+        }
+    };
+    check(&idx, "after scale change and add");
+    idx.persist(true, &new_scale).unwrap();
+    let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    assert!(reopened.adopt_persisted().unwrap());
+    check(&reopened, "after reopen");
+}
+
+#[test]
+fn manifest_adoption_follows_name_version_and_staging_rules() {
+    let dir = TempDir::new().unwrap();
+    let (d, m) = (2, 1);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let x = Array2::from_shape_fn((700, d), |(i, j)| (i * 3 + j) as f64);
+    train_x.mmap_append(&x.view()).unwrap();
+    train_y.mmap_append(&Array2::zeros((700, m)).view()).unwrap();
+    let idx_dir = dir.path().join("idx");
+    let mut idx = LsmKdIndex::new(idx_dir.clone(), d, m);
+    idx.sync_from_stores(&train_x, &train_y, false, &[1.0; 2], 700).unwrap();
+    idx.persist(false, &[1.0; 2]).unwrap();
+    let manifest = idx_dir.join(crate::lsm::MANIFEST_FILE);
+    let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
+    assert!(!idx_dir.join("header.json").exists(), "the manifest is the only metadata file");
+    assert!(adopts());
+    std::fs::write(idx_dir.join("lnn_manifest.json.tmp"), b"{").unwrap();
+    assert!(adopts(), "a half-written staged manifest is ignored");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("\"version\":1", "\"version\":2")).unwrap();
+    assert!(!adopts(), "a newer format version is not misread");
+    std::fs::remove_file(&manifest).unwrap();
+    std::fs::write(idx_dir.join("pages.bin"), &text).unwrap();
+    assert!(adopts(), "a manifest under the pre-v1 name is still read");
+    std::fs::write(idx_dir.join("pages.bin"), [0u8, 1, 2, 3]).unwrap();
+    assert!(!adopts(), "binary pages from the legacy tree index are not misread");
 }

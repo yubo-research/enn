@@ -2,7 +2,6 @@ pub mod bpann_backend;
 pub mod distance;
 pub mod error;
 pub mod index;
-pub mod large_n_search;
 pub mod lsm;
 pub mod merge;
 pub mod metric;
@@ -13,13 +12,11 @@ pub mod store_file;
 pub mod tuning;
 
 pub use bpann_backend::{
-    soft_sync_build, soft_sync_publish, BpannBackend, DEFAULT_PENDING_FLUSH_THRESHOLD,
+    BpannBackend, DEFAULT_PENDING_FLUSH_THRESHOLD,
     DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
 };
 pub use error::BpannError;
 pub use index::{BpannIndex, IncrementalIndex};
-pub use bpann_backend::search_indexed_and_pending;
-pub use large_n_search::SearchPendingArgs;
 pub use merge::{
     bpann_apply_exclude_nearest, bpann_merge_topk_candidates, merge_topk_precomputed_dist,
     merge_topk_precomputed_dist_with_self,
@@ -154,30 +151,7 @@ mod acceptance_tests {
         assert!(!work_dir.exists());
         let _newer = BpannBackend::new_empty(work_dir.clone(), 4, 1).unwrap();
         b.persist_index_to_disk().unwrap();
-        assert!(!work_dir.join("index").join("pages.bin").exists());
-    }
-
-    #[test]
-    fn test_y_yvar_not_in_index_pages() {
-        let dir = TempDir::new().unwrap();
-        let (x, y) = synthetic_train(64, 4, 7);
-        let y_sentinel = Array2::from_elem((64, 1), 12345.6789);
-        let mut b = BpannBackend::new(
-            dir.path().to_path_buf(),
-            x,
-            y_sentinel,
-            Some(y),
-            false,
-            Array1::ones(4),
-        )
-        .unwrap();
-        b.ensure_index_sync().unwrap();
-        let page_bytes = b.page_bytes();
-        let sentinel_bytes = 12345.6789f64.to_le_bytes();
-        assert!(
-            !page_bytes.windows(8).any(|w| w == sentinel_bytes),
-            "y payload found in index pages"
-        );
+        assert!(!work_dir.join("index").join("lnn_manifest.json").exists());
     }
 
     #[test]
@@ -390,8 +364,6 @@ mod acceptance_tests {
         }
         b.ensure_index_sync().unwrap();
         assert_eq!(b.indexed_rows(), n);
-        let tree = b.index_snapshot().expect("indexed snapshot");
-        assert_eq!(tree.header.indexed_rows, n);
         let mut total_recall = 0.0;
         for q in 0..num_queries {
             let query = x.row(q).to_owned();
@@ -435,7 +407,6 @@ mod acceptance_tests {
         }
         b.ensure_index_sync().unwrap();
         assert_eq!(b.indexed_rows(), n);
-        assert!(b.index.tree.is_some());
         let mut total_recall = 0.0;
         for q in 0..num_queries {
             let query = x.row(q).to_owned();
@@ -574,7 +545,7 @@ mod acceptance_tests {
         b.ensure_index_sync().unwrap();
         b.append_rows(&array![[2.0, 2.0]].view(), &array![[2.0]].view(), None)
             .unwrap();
-        let pages_path = dir.path().join("index/pages.bin");
+        let pages_path = dir.path().join("index/lnn_manifest.json");
         let size_before = fs::metadata(&pages_path).map(|m| m.len()).unwrap_or(0);
         let indexed_before = b.indexed_rows();
         b.search(&array![[0.5, 0.5]].view(), 1, false).unwrap();
@@ -698,7 +669,7 @@ mod acceptance_tests {
         assert_eq!(b.pending_rows(), 0);
         assert_eq!(b.indexed_rows(), 5);
 
-        assert!(!dir.path().join("index/pages.bin").exists());
+        assert!(!dir.path().join("index/lnn_manifest.json").exists());
     }
 
     #[test]
@@ -800,8 +771,9 @@ mod acceptance_tests {
                 .unwrap();
         }
         let mem1 = b.index_memory_bytes();
-        assert_eq!(mem0, mem1);
-        assert!(mem1 < 100 * 8 * 8);
+        // Small LNN runs live in memory (`profile::MEMORY_RUN_ROWS`); they may cost at most twice the raw x+y bytes.
+        assert!(mem1 >= mem0);
+        assert!(mem1 <= 2 * 100 * (8 + 1) * 8, "index memory {mem1} for 100 rows");
     }
 
     #[test]
@@ -856,11 +828,11 @@ mod acceptance_tests {
             b.append_rows(&x.view(), &y.view(), None).unwrap();
             b.ensure_index_sync().unwrap();
             b.persist_index_to_disk().unwrap();
-            fs::read(path.join("index/pages.bin")).unwrap()
+            fs::read(path.join("index/lnn_manifest.json")).unwrap()
         };
         let b2 = BpannBackend::reopen(path.clone()).unwrap();
         assert_eq!(b2.indexed_rows(), 24);
-        let checksum_after = fs::read(path.join("index/pages.bin")).unwrap();
+        let checksum_after = fs::read(path.join("index/lnn_manifest.json")).unwrap();
         assert_eq!(checksum_before, checksum_after);
     }
 

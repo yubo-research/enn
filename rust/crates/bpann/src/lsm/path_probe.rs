@@ -31,7 +31,7 @@ fn path_pages(run: &LsmRun, x: &[f64], inv: &[f64]) -> BTreeSet<usize> {
 #[ignore]
 fn print_path_pages() {
     let dir = PathBuf::from(std::env::var("PROBE_INDEX_DIR").expect("PROBE_INDEX_DIR"));
-    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("pages.bin")).unwrap()).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(crate::lsm::MANIFEST_FILE)).unwrap()).unwrap();
     let shape = |k: &str| manifest[k].as_u64().unwrap() as usize;
     let (d, m) = (shape("num_dim"), shape("num_metrics"));
     let mut index = LsmKdIndex::new(dir, d, m);

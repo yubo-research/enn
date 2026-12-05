@@ -49,7 +49,7 @@ fn build_multi_batch_disk_model(
 
 fn pages_checksum(work_dir: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
-    let bytes = fs::read(work_dir.join("index/pages.bin")).expect("pages.bin");
+    let bytes = fs::read(work_dir.join("index/lnn_manifest.json")).expect("manifest");
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     hasher.finish()
@@ -79,8 +79,8 @@ fn disk_persist_index_multi_batch_reopen_is_fast_and_correct() {
         pre_idx
     };
 
-    let header_text = fs::read_to_string(work_dir.join("index/header.json")).expect("header.json");
-    assert!(header_text.contains(&format!("\"indexed_rows\": {rows}")));
+    let header_text = fs::read_to_string(work_dir.join("index/lnn_manifest.json")).expect("manifest");
+    assert!(header_text.contains(&format!("\"indexed_rows\":{rows}")));
 
     let ref_dir = TempDir::new().expect("ref tempdir");
     let ref_model = build_reference_disk_model(ref_dir.path(), dim);
@@ -126,7 +126,7 @@ fn disk_tell_does_not_rewrite_index() {
     assert_eq!(
         checksum_after_persist,
         pages_checksum(&work_dir),
-        "ensure_sync must not rewrite pages.bin"
+        "ensure_sync must not rewrite the manifest"
     );
     let neighbors_after_sync = model.neighbors(&query.view(), 5, false).expect("neighbors");
     assert_eq!(neighbors_after_persist, neighbors_after_sync);
@@ -144,7 +144,7 @@ fn schedule_soft_sync_leaves_pages_unchanged_until_persist() {
         Some(50),
     )
     .expect("new_empty");
-    let pages = work_dir.join("index/pages.bin");
+    let pages = work_dir.join("index/lnn_manifest.json");
     assert!(!pages.exists());
 
     for start in [0usize, 50, 100] {
@@ -157,7 +157,7 @@ fn schedule_soft_sync_leaves_pages_unchanged_until_persist() {
     model.index_access().ensure_sync().expect("soft drain");
     assert!(
         !pages.exists(),
-        "schedule/wait soft sync must not write pages.bin"
+        "schedule/wait soft sync must not write the manifest"
     );
 
     let query = Array2::from_shape_fn((1, dim), |(_, j)| j as f64 * 0.01);

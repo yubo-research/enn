@@ -49,7 +49,7 @@ fn probe_merge() {
     let level: usize = std::env::var("ENN_PROBE_LEVEL").unwrap().parse().unwrap();
     let count: usize = std::env::var("ENN_PROBE_RUNS").unwrap().parse().unwrap();
     fs::create_dir_all(&work).unwrap();
-    let text = fs::read_to_string(src.join("pages.bin")).unwrap();
+    let text = fs::read_to_string(src.join(crate::lsm::MANIFEST_FILE)).unwrap();
     let m: serde_json::Value = serde_json::from_str(&text).unwrap();
     let d = m["num_dim"].as_u64().unwrap() as usize;
     let layout = LeafLayout::new(d, m["num_metrics"].as_u64().unwrap() as usize);

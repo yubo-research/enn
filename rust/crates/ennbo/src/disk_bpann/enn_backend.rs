@@ -159,20 +159,6 @@ impl DiskBpannEnnBackend {
         self.inner.defer_append_indexing()
     }
 
-    pub(crate) fn soft_sync_build_detached(
-        &self,
-    ) -> Result<Option<ennbo_bpann::IncrementalIndex>, ENNError> {
-        ennbo_bpann::soft_sync_build(&self.inner).map_err(bpann_err)
-    }
-
-    pub(crate) fn soft_sync_publish_detached(
-        &mut self,
-        built: ennbo_bpann::IncrementalIndex,
-    ) -> Result<(), ENNError> {
-        ennbo_bpann::soft_sync_publish(&mut self.inner, built);
-        Ok(())
-    }
-
     pub(crate) fn sync_pending_in_place(&mut self) -> Result<(), ENNError> {
         self.inner.ensure_index_sync().map_err(bpann_err)
     }
@@ -304,13 +290,9 @@ mod tests {
             .expect("append");
         backend.mark_index_stale();
         assert!(backend.pending_unindexed_count() > 0);
-        if let Some(built) = backend.soft_sync_build_detached().expect("build") {
-            backend.soft_sync_publish_detached(built).expect("publish");
-        } else {
-            backend.sync_pending_in_place().expect("sync");
-        }
+        backend.sync_pending_in_place().expect("sync");
         assert_eq!(backend.pending_unindexed_count(), 0);
-        assert!(!dir.path().join("index/pages.bin").exists());
+        assert!(!dir.path().join("index/lnn_manifest.json").exists());
         let _mapped = bpann_err(ennbo_bpann::BpannError::InvalidParameter("x".into()));
         assert!(matches!(_mapped, ENNError::InvalidParameter(_)));
         let _tuned = apply_config_flush_threshold(

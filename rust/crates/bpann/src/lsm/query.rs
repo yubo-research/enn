@@ -8,14 +8,15 @@ use crate::lsm::leaf::{score_leaf, LeafLayout, RowBatch, TopK};
 use crate::lsm::node_ref::{size_ranks, NodeRef};
 use crate::lsm::prefetch::{merge_adjacent, prefetch_coalesced};
 use crate::lsm::run::LsmRun;
-use crate::lsm::exact::{is_exact_self, score_l0, score_rows};
+use crate::distance::ScaledMetric;
+use crate::lsm::exact::{own_row_position, score_l0, score_rows};
 use crate::mmap_store::MmapColumnStore;
 use crate::ordered::OrderedFloat;
 
 const PREFETCH_WINDOW: usize = 128;
 const REFINE_LEAVES_PER_LN_N: f64 = 5.5;
 const REFINE_MAX_BYTES: usize = 8 << 20;
-const REFINE_MAX_QUERIES: usize = 8;
+const REFINE_CHUNK_QUERIES: usize = 256;
 
 pub type SearchWithYResult = (Array2<f64>, Array2<i64>, Option<Array2<f64>>);
 
@@ -226,16 +227,13 @@ fn route_until_full(
     }
 }
 
-fn refine_small_batch(
+fn refine_small_index(
     runs: &[&LsmRun],
     queries: &ArrayView2<f64>,
     inv_scale: &[f64],
     total_rows: usize,
     tops: &mut [TopK],
 ) -> Result<(), BpannError> {
-    if queries.nrows() > REFINE_MAX_QUERIES {
-        return Ok(());
-    }
     let leaves_bytes: usize = runs
         .iter()
         .map(|r| r.num_leaves * r.layout.page_bytes)
@@ -246,15 +244,22 @@ fn refine_small_batch(
     let refine_budget = ((REFINE_LEAVES_PER_LN_N * (total_rows.max(2) as f64).ln()).ceil()
         as usize)
         .max(runs.len() + 2);
-    let mut reqs: Vec<(u16, u32, u32)> = Vec::with_capacity(queries.nrows() * refine_budget);
-    let max_lbs: Vec<f64> = tops.iter().map(|t| t.limit()).collect();
-    let ctx = RouteCtx {
-        runs,
-        queries,
-        inv_scale,
-    };
-    route_batch(&ctx, &max_lbs, refine_budget, &mut reqs);
-    execute_batched_reads(runs, &mut reqs, queries, inv_scale, tops)
+    let chunk = REFINE_CHUNK_QUERIES.min(queries.nrows());
+    let mut reqs: Vec<(u16, u32, u32)> = Vec::with_capacity(chunk * refine_budget);
+    for (c, tops_c) in tops.chunks_mut(REFINE_CHUNK_QUERIES).enumerate() {
+        let start = c * REFINE_CHUNK_QUERIES;
+        let q_c = queries.slice(ndarray::s![start..start + tops_c.len(), ..]);
+        let max_lbs: Vec<f64> = tops_c.iter().map(|t| t.limit()).collect();
+        let ctx = RouteCtx {
+            runs,
+            queries: &q_c,
+            inv_scale,
+        };
+        reqs.clear();
+        route_batch(&ctx, &max_lbs, refine_budget, &mut reqs);
+        execute_batched_reads(runs, &mut reqs, &q_c, inv_scale, tops_c)?;
+    }
+    Ok(())
 }
 
 fn execute_batched_reads(
@@ -316,8 +321,7 @@ pub struct LsmSearchCtx<'a> {
     pub train_x: &'a MmapColumnStore,
     pub train_y: &'a MmapColumnStore,
     pub indexed_rows: usize,
-    pub scale_x: bool,
-    pub x_scale: &'a [f64],
+    pub metric: &'a ScaledMetric,
     pub leaf_budget: usize,
 }
 
@@ -345,12 +349,10 @@ fn finalize_results(
     let mut q_row = vec![0.0f64; ctx.layout.num_dim];
     for (q, top) in tops.into_iter().enumerate() {
         let mut sorted = top.into_sorted();
-        if exclude_nearest && !sorted.is_empty() {
+        if exclude_nearest {
             let q_slice = copy_query_row(queries.row(q), &mut q_row);
-            if sorted[0].1 <= 1e-15
-                || is_exact_self(ctx.train_x, sorted[0].0, q_slice, ctx.scale_x, ctx.x_scale)?
-            {
-                sorted.remove(0);
+            if let Some(pos) = own_row_position(ctx.train_x, &sorted, q_slice, ctx.metric)? {
+                sorted.remove(pos);
             }
         }
         for (j, (id, d2, y)) in sorted.into_iter().take(k_eff).enumerate() {
@@ -391,16 +393,12 @@ pub fn search_batch(
     } else {
         k_eff
     };
-    let inv_scale: Vec<f64> = if ctx.scale_x {
-        ctx.x_scale.iter().map(|&s| 1.0 / s).collect()
-    } else {
-        vec![1.0; ctx.layout.num_dim]
-    };
+    let inv_scale = ctx.metric.inv_scale();
     let mut tops: Vec<TopK> = (0..n_query).map(|_| TopK::new(pool_k)).collect();
     let mut q_row = vec![0.0f64; ctx.layout.num_dim];
     let exact = total_rows <= crate::lsm::profile::EXACT_SCAN_ROWS;
     let stores = (ctx.train_x, ctx.train_y);
-    let metric = (ctx.scale_x, ctx.x_scale);
+    let metric = ctx.metric;
     for (q, top) in tops.iter_mut().enumerate() {
         let q_slice = copy_query_row(queries.row(q), &mut q_row);
         if exact {
@@ -408,7 +406,7 @@ pub fn search_batch(
             continue;
         }
         if !ctx.l0.is_empty() {
-            score_l0(ctx.l0, q_slice, ctx.scale_x, ctx.x_scale, top);
+            score_l0(ctx.l0, q_slice, metric, top);
         }
         if ctx.indexed_rows < total_rows {
             score_rows(stores, ctx.indexed_rows..total_rows, q_slice, metric, top)?;
@@ -418,10 +416,10 @@ pub fn search_batch(
         let route_ctx = RouteCtx {
             runs: ctx.runs,
             queries,
-            inv_scale: &inv_scale,
+            inv_scale,
         };
         route_until_full(&route_ctx, ctx.leaf_budget, &mut tops)?;
-        refine_small_batch(ctx.runs, queries, &inv_scale, total_rows, &mut tops)?;
+        refine_small_index(ctx.runs, queries, inv_scale, total_rows, &mut tops)?;
     }
     finalize_results(ctx, queries, tops, k_eff, exclude_nearest)
 }

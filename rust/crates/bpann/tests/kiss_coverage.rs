@@ -188,7 +188,7 @@ fn backend_scale_and_row_accessors() {
 }
 
 #[test]
-fn large_n_search_indexed_and_pending_finds_nearest() {
+fn lnn_search_on_a_line_finds_nearest() {
     use ndarray::Array2;
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
@@ -202,25 +202,7 @@ fn large_n_search_indexed_and_pending_finds_nearest() {
     }
     b.append_rows(&xs.view(), &ys.view(), None).unwrap();
     b.ensure_index_sync().unwrap();
-    let mut dist2s = Array2::zeros((1, 1));
-    let mut indices = Array2::zeros((1, 1));
-    let x_scale = [1.0f64, 1.0];
-    ennbo_bpann::search_indexed_and_pending(
-        &b,
-        &[vec![10.0, 0.0]],
-        &mut dist2s,
-        &mut indices,
-        ennbo_bpann::SearchPendingArgs {
-            total: n,
-            k_eff: 1,
-            pool_k: 1,
-            exclude_nearest: false,
-            scale_x: false,
-            x_scale: &x_scale,
-            num_dim: 2,
-        },
-    )
-    .unwrap();
+    let (_, indices) = b.search(&ndarray::array![[10.0, 0.0]].view(), 1, false).unwrap();
     assert_eq!(indices[[0, 0]], 10);
 }
 
@@ -275,18 +257,18 @@ fn multi_fragment_persist_to_disk_reopen_matches_row_count() {
         assert_eq!(b.indexed_rows(), rows);
         b.persist_index_to_disk().unwrap();
     }
-    let header_text = fs::read_to_string(path.join("index/header.json")).expect("header.json");
+    let header_text = fs::read_to_string(path.join("index/lnn_manifest.json")).expect("manifest");
     assert!(
-        header_text.contains("\"indexed_rows\": 2500"),
+        header_text.contains("\"indexed_rows\":2500"),
         "header: {header_text}"
     );
     let b2 = BpannBackend::reopen(path.clone()).unwrap();
     assert_eq!(b2.indexed_rows(), rows);
-    let pages_first = fs::read(path.join("index/pages.bin")).unwrap();
+    let pages_first = fs::read(path.join("index/lnn_manifest.json")).unwrap();
     drop(b2);
     let b3 = BpannBackend::reopen(path.clone()).unwrap();
     assert_eq!(b3.indexed_rows(), rows);
-    let pages_second = fs::read(path.join("index/pages.bin")).unwrap();
+    let pages_second = fs::read(path.join("index/lnn_manifest.json")).unwrap();
     assert_eq!(pages_first, pages_second);
 }
 
@@ -303,10 +285,10 @@ fn ensure_index_sync_noop_and_soft_sync_skips_hard_persist() {
     .unwrap();
     b.ensure_index_sync().unwrap();
     assert_eq!(b.indexed_rows(), 3);
-    assert!(!dir.path().join("index/header.json").exists());
-    assert!(!dir.path().join("index/pages.bin").exists());
+    assert!(!dir.path().join("index/lnn_manifest.json").exists());
+    assert!(!dir.path().join("index/lnn_manifest.json").exists());
     b.persist_index_to_disk().unwrap();
-    assert!(dir.path().join("index/header.json").exists());
+    assert!(dir.path().join("index/lnn_manifest.json").exists());
 }
 
 #[test]

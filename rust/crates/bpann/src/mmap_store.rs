@@ -165,16 +165,6 @@ impl MmapColumnStore {
         Ok(())
     }
 
-    pub fn prefetch_rows(&self, rows: &[usize]) {
-        for &i in rows.iter().filter(|&&i| i < self.nrows) {
-            let _ = self.mmap.advise_range(
-                memmap2::Advice::WillNeed,
-                i * self.row_bytes(),
-                self.row_bytes(),
-            );
-        }
-    }
-
     pub fn mmap_row_slice(&self, i: usize) -> Result<&[f64], BpannError> {
         if i >= self.nrows {
             return Err(BpannError::InvalidParameter(format!(

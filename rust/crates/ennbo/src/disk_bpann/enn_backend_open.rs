@@ -21,9 +21,9 @@ impl DiskBpannEnnBackend {
             && train_y.nrows() == 0
             && work_dir.join("metadata.json").exists()
         {
-            BpannBackend::reopen_lsm(work_dir).map_err(bpann_err)?
+            BpannBackend::reopen(work_dir).map_err(bpann_err)?
         } else {
-            BpannBackend::new_lsm(
+            BpannBackend::new(
                 work_dir, train_x, train_y, train_yvar, scale_x, x_scale,
             )
             .map_err(bpann_err)?
@@ -50,7 +50,7 @@ impl DiskBpannEnnBackend {
         install_bpann_tuning_from_config();
         let Some(threshold) = pending_flush_threshold else {
             let inner = apply_config_flush_threshold(
-                BpannBackend::new_empty_lsm(work_dir, num_dim, num_metrics)
+                BpannBackend::new_empty(work_dir, num_dim, num_metrics)
                     .map_err(bpann_err)?,
             );
             return Ok(Self { inner, num_metrics });
@@ -107,7 +107,7 @@ impl DiskBpannEnnBackend {
                 "pending_hard_flush_threshold must be >= pending_flush_threshold".to_string(),
             ));
         }
-        let inner = BpannBackend::new_empty_lsm(work_dir, num_dim, num_metrics)
+        let inner = BpannBackend::new_empty(work_dir, num_dim, num_metrics)
             .map_err(bpann_err)?
             .with_pending_flush_threshold(pending_flush_threshold)
             .with_pending_hard_flush_threshold(pending_hard_flush_threshold)
