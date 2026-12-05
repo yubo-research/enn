@@ -144,9 +144,10 @@ pub(crate) fn advance_build_stack(
     }
     let b = frame.next_b;
     let count = frame.counts[b];
-    if count <= profile::SUB_BUILD_MAX {
+    let in_mem_rows = profile::in_mem_build_rows(d, m);
+    if count <= in_mem_rows {
         let next = (b + 1..frame_buckets).find(|&j| frame.counts[j] > 0);
-        if let Some(j) = next.filter(|&j| frame.counts[j] <= profile::SUB_BUILD_MAX) {
+        if let Some(j) = next.filter(|&j| frame.counts[j] <= in_mem_rows) {
             run::prefetch_file(&frame.paths[j]);
         }
         let batch = temp_rows::read_batch(&frame.paths[b], d, m, count, bucket_io::IO_BUF_BYTES)?;
@@ -157,10 +158,10 @@ pub(crate) fn advance_build_stack(
         return Ok((None, count.max(512)));
     }
     let path = frame.paths[b].clone();
-    let split_depth = profile::adaptive_compact_depth(count);
+    let split_depth = profile::adaptive_compact_depth(count, d, m);
     let n_buckets = 1usize << split_depth;
     let sample =
-        temp_rows::sample_rows(&path, d, m, count, profile::sample_cap_for(n_buckets))?;
+        temp_rows::sample_rows(&path, d, m, count, profile::sample_cap_for(n_buckets, d, m))?;
     let stree = SampleTree::build(&sample, inv_scale, split_depth);
     let io_buf = profile::compact_io_buf_for(n_buckets);
     let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, io_buf)?;

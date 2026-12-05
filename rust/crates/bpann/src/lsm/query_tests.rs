@@ -387,11 +387,73 @@ fn manifest_adoption_follows_name_version_and_staging_rules() {
     std::fs::write(idx_dir.join("lnn_manifest.json.tmp"), b"{").unwrap();
     assert!(adopts(), "a half-written staged manifest is ignored");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    std::fs::write(&manifest, text.replace("\"version\":1", "\"version\":2")).unwrap();
+    std::fs::write(&manifest, text.replace("\"version\":2", "\"version\":3")).unwrap();
     assert!(!adopts(), "a newer format version is not misread");
+    std::fs::write(&manifest, text.replace("\"version\":2", "\"version\":1")).unwrap();
+    assert!(adopts(), "a version-1 single-page layout is unchanged and still read");
     std::fs::remove_file(&manifest).unwrap();
     std::fs::write(idx_dir.join("pages.bin"), &text).unwrap();
     assert!(adopts(), "a manifest under the pre-v1 name is still read");
     std::fs::write(idx_dir.join("pages.bin"), [0u8, 1, 2, 3]).unwrap();
     assert!(!adopts(), "binary pages from the legacy tree index are not misread");
+}
+
+#[test]
+fn version_one_manifest_with_multi_page_leaves_is_rebuilt_not_misread() {
+    let dir = TempDir::new().unwrap();
+    let (d, m) = (100, 1);
+    assert!(LeafLayout::new(d, m).page_bytes > crate::lsm::leaf::PAGE_SIZE);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let x = Array2::from_shape_fn((700, d), |(i, j)| ((i * 7 + j * 3) % 101) as f64);
+    train_x.mmap_append(&x.view()).unwrap();
+    train_y.mmap_append(&Array2::zeros((700, m)).view()).unwrap();
+    let idx_dir = dir.path().join("idx");
+    let metric = crate::distance::ScaledMetric::unscaled(d);
+    let mut idx = LsmKdIndex::new(idx_dir.clone(), d, m);
+    idx.sync_from_stores(&train_x, &train_y, &metric, 700).unwrap();
+    idx.persist(&metric).unwrap();
+    let manifest = idx_dir.join(crate::lsm::MANIFEST_FILE);
+    let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
+    assert!(adopts());
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, text.replace("\"version\":2", "\"version\":1")).unwrap();
+    assert!(!adopts(), "version-1 leaves at this width stored targets out of line");
+}
+
+#[test]
+fn wide_rows_with_few_heavy_dims_stay_exact_and_return_inline_targets() {
+    let dir = TempDir::new().unwrap();
+    let (d, m, k) = (48, 1, 10);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut state = 7u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let n = 4000;
+    let x = Array2::from_shape_fn((n, d), |_| next());
+    let y = Array2::from_shape_fn((n, m), |(i, _)| i as f64);
+    train_x.mmap_append(&x.view()).unwrap();
+    train_y.mmap_append(&y.view()).unwrap();
+    let scale: Vec<f64> = (0..d).map(|j| if j < 5 { 0.1 } else { 30.0 }).collect();
+    let metric = crate::distance::ScaledMetric::scaled(&scale);
+    assert!(LeafLayout::new(d, m).inline_y && !metric.heavy_dims().dims().is_empty());
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    idx.sync_from_stores(&train_x, &train_y, &metric, n).unwrap();
+    let q = Array2::from_shape_fn((25, d), |_| next());
+    let res = idx.search(&train_x, &train_y, &q.view(), k, false, &metric).unwrap();
+    let ys = res.y_neighbors.expect("targets are stored inline in the leaves");
+    for r in 0..q.nrows() {
+        let want = brute_knn(&train_x, q.row(r).as_slice().unwrap(), &scale, k);
+        assert_eq!(res.indices.row(r).to_vec(), want, "row {r}");
+        for (j, &id) in want.iter().enumerate() {
+            assert_eq!(ys[[r * k + j, 0]], id as f64);
+        }
+    }
 }

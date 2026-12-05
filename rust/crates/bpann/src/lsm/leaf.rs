@@ -1,3 +1,4 @@
+use crate::distance::HeavyDims;
 use crate::lsm::quant;
 use crate::lsm::topk::{Bounds, TopK};
 
@@ -19,7 +20,7 @@ impl LeafLayout {
     pub fn new(num_dim: usize, num_metrics: usize) -> Self {
         let header_bytes = 4 + 16 * num_dim;
         let row_with_y = 4 + 2 * num_dim + 8 * num_metrics;
-        let inline_y = num_metrics > 0 && header_bytes + MIN_LEAF_ROWS * row_with_y <= PAGE_SIZE;
+        let inline_y = num_metrics > 0;
         let row_bytes = if inline_y {
             row_with_y
         } else {
@@ -230,6 +231,13 @@ pub fn unpack_leaf(layout: &LeafLayout, buf: &[u8], out: &mut RowBatch) {
 }
 
 #[inline]
+fn coded_term(coded: &[u8], j: usize, rel_query: &[f64], step: &[f64]) -> f64 {
+    let q = f64::from(i16::from_le_bytes([coded[2 * j], coded[2 * j + 1]]));
+    let delta = rel_query[j] - q * step[j];
+    delta * delta
+}
+
+#[inline]
 fn coded_sq_dist(coded: &[u8], rel_query: &[f64], step: &[f64]) -> f64 {
     let mut dist = 0.0f64;
     for ((pair, &rel), &st) in coded.chunks_exact(2).zip(rel_query).zip(step) {
@@ -238,6 +246,16 @@ fn coded_sq_dist(coded: &[u8], rel_query: &[f64], step: &[f64]) -> f64 {
         dist += delta * delta;
     }
     dist
+}
+
+#[inline]
+fn box_term(buf: &[u8], d: usize, j: usize, query: &[f64], inv_scale: &[f64]) -> (f64, f64, f64) {
+    let c = get_f64(buf, 4 + j * 8);
+    let h = get_f64(buf, 4 + d * 8 + j * 8);
+    let s = inv_scale[j];
+    let rel = (query[j] - c) * s;
+    let gap = (rel.abs() - h * s).max(0.0);
+    (rel, h, gap * gap)
 }
 
 fn leaf_frame(
@@ -251,14 +269,10 @@ fn leaf_frame(
     let mut box_lb = 0.0f64;
     let mut err2 = 0.0f64;
     for j in 0..d {
-        let c = get_f64(buf, 4 + j * 8);
-        let h = get_f64(buf, 4 + d * 8 + j * 8);
-        let s = inv_scale[j];
-        let rel = (query[j] - c) * s;
-        let gap = (rel.abs() - h * s).max(0.0);
-        box_lb += gap * gap;
+        let (rel, h, gap_sq) = box_term(buf, d, j, query, inv_scale);
+        box_lb += gap_sq;
         qr[j] = rel;
-        st[j] = quant::step(h) * s;
+        st[j] = quant::step(h) * inv_scale[j];
         err2 += st[j] * st[j];
     }
     (box_lb, quant::leaf_dist_err(err2))
@@ -270,6 +284,7 @@ pub fn score_leaf(
     buf: &[u8],
     query: &[f64],
     inv_scale: &[f64],
+    heavy: &HeavyDims,
     top: &mut TopK,
 ) {
     let d = layout.num_dim;
@@ -289,6 +304,9 @@ pub fn score_leaf(
         step_v = vec![0.0f64; d];
         (&mut q_rel_v, &mut step_v)
     };
+    if heavy.exceeds(top.limit(), |j| box_term(buf, d, j, query, inv_scale).2) {
+        return;
+    }
     let (box_lb, err) = leaf_frame(buf, query, inv_scale, qr, st);
     if box_lb > top.limit() {
         return;
@@ -300,7 +318,12 @@ pub fn score_leaf(
         let row_id = get_u32(buf, off);
         let x_off = off + 4;
         let admit = Bounds::admit_limit(top.limit(), err);
-        let dist = coded_sq_dist(&buf[x_off..x_off + 2 * d], qr, st);
+        let coded = &buf[x_off..x_off + 2 * d];
+        if heavy.exceeds(admit, |j| coded_term(coded, j, qr, st)) {
+            off += layout.row_bytes;
+            continue;
+        }
+        let dist = coded_sq_dist(coded, qr, st);
         if dist <= admit {
             let bounds = Bounds::quantised(dist, err);
             if layout.inline_y {

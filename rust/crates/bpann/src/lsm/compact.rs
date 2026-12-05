@@ -307,17 +307,19 @@ fn choose_phase(
     total_rows: usize,
     inv_scale: &[f64],
 ) -> Result<(JobPhase, Option<DirWriter>), BpannError> {
-    if total_rows <= profile::SUB_BUILD_MAX {
+    let (d, m) = (out.layout.num_dim, out.layout.num_metrics);
+    let in_mem_rows = profile::in_mem_build_rows(d, m);
+    if total_rows <= in_mem_rows {
         return Ok((JobPhase::Small, None));
     }
     if let Some(merge) = cell_plan::cell_merge(in_runs, out, inv_scale)? {
         return Ok((JobPhase::Cells { merge: Box::new(merge) }, None));
     }
-    let part_depth = profile::adaptive_compact_depth(total_rows);
+    let part_depth = profile::adaptive_compact_depth(total_rows, d, m);
     let n_buckets = 1usize << part_depth;
     let empty = RowBatch::with_capacity(out.layout.num_dim, out.layout.num_metrics, 0);
     let refs: Vec<&LsmRun> = in_runs.iter().collect();
-    let sample = bucket_io::sample_sources(&empty, &refs, total_rows, profile::sample_cap_for(n_buckets))?;
+    let sample = bucket_io::sample_sources(&empty, &refs, total_rows, profile::sample_cap_for(n_buckets, d, m))?;
     let scan = scan::scan_beats_temp_files(in_runs, n_buckets);
     let dyadic = cell_plan::dyadic_tree(in_runs, &sample, total_rows, inv_scale)
         .filter(|t| !scan || t.num_buckets() <= scan::SCAN_MAX_BUCKETS);
@@ -328,7 +330,7 @@ fn choose_phase(
     let stree = dyadic.unwrap_or_else(|| SampleTree::build(&sample, inv_scale, part_depth));
     let phase = if scan {
         let n = if stree.is_dyadic() { stree.num_buckets() } else { n_buckets };
-        JobPhase::Scan { merge: Box::new(scan::ScanMerge::new(stree, n, profile::SUB_BUILD_MAX)), part_depth }
+        JobPhase::Scan { merge: Box::new(scan::ScanMerge::new(stree, n, in_mem_rows)), part_depth }
     } else {
         partition_phase(dir, stree, part_depth)?
     };

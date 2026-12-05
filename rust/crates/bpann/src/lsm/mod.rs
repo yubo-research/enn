@@ -58,7 +58,8 @@ const BULK_CHUNK: usize = 16_384;
 pub const MANIFEST_FILE: &str = "lnn_manifest.json";
 const LEGACY_MANIFEST_FILE: &str = "pages.bin";
 const MANIFEST_FORMAT: &str = "lnn";
-const MANIFEST_VERSION: u32 = 1;
+const MANIFEST_VERSION: u32 = 2;
+const SINGLE_PAGE_LAYOUT_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct RunMeta {
@@ -180,6 +181,10 @@ impl LsmKdIndex {
             return Ok(false);
         };
         if m.num_dim != self.layout.num_dim || m.num_metrics != self.layout.num_metrics {
+            return Ok(false);
+        }
+        let single_page = self.layout.page_bytes == leaf::PAGE_SIZE || self.layout.num_metrics == 0;
+        if m.version <= SINGLE_PAGE_LAYOUT_VERSION && !single_page {
             return Ok(false);
         }
         let mut levels = Vec::with_capacity(m.levels.len());

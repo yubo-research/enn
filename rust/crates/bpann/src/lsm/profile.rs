@@ -1,10 +1,10 @@
-
 use crate::lsm::page_sink::RunMedium;
 
 pub const L0_CAP: usize = 64;
 pub const EXACT_SCAN_ROWS: usize = 512;
 pub const FAN_IN: usize = 8;
 pub const SUB_BUILD_MAX: usize = 131_072;
+pub const IN_MEM_BUILD_BYTES: usize = 16 << 20;
 pub const MAX_PARTITION_DEPTH: usize = 13;
 pub const COMPACT_WORK_RATE: usize = 8;
 pub const LEAF_BUDGET: usize = 1;
@@ -12,9 +12,26 @@ pub const MEMORY_RUN_ROWS: usize = 16_384;
 pub const PARTITION_BUF_BYTES: usize = 8 * 1024 * 1024;
 pub const BUCKET_BUF_MIN: usize = 1024;
 pub const STEP_ROWS: usize = 2_048;
+const MIN_SAMPLE_ROWS: usize = 4_096;
 
-pub const fn adaptive_compact_depth(total_rows: usize) -> usize {
-    let target = SUB_BUILD_MAX / 2;
+pub const fn mem_row_bytes(num_dim: usize, num_metrics: usize) -> usize {
+    4 + 8 * (num_dim + num_metrics) + 8
+}
+
+const fn min(a: usize, b: usize) -> usize {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+pub const fn in_mem_build_rows(num_dim: usize, num_metrics: usize) -> usize {
+    min(SUB_BUILD_MAX, IN_MEM_BUILD_BYTES / mem_row_bytes(num_dim, num_metrics))
+}
+
+pub const fn adaptive_compact_depth(total_rows: usize, num_dim: usize, num_metrics: usize) -> usize {
+    let target = in_mem_build_rows(num_dim, num_metrics) / 2;
     let mut d = 4;
     while d < MAX_PARTITION_DEPTH {
         if (1usize << d).saturating_mul(target) >= total_rows {
@@ -25,13 +42,10 @@ pub const fn adaptive_compact_depth(total_rows: usize) -> usize {
     MAX_PARTITION_DEPTH
 }
 
-pub const fn sample_cap_for(buckets: usize) -> usize {
+pub const fn sample_cap_for(buckets: usize, num_dim: usize, num_metrics: usize) -> usize {
     let want = buckets.saturating_mul(16);
-    if want > 4_096 {
-        want
-    } else {
-        4_096
-    }
+    let want = if want > MIN_SAMPLE_ROWS { want } else { MIN_SAMPLE_ROWS };
+    min(want, IN_MEM_BUILD_BYTES / mem_row_bytes(num_dim, num_metrics))
 }
 
 pub const fn compact_io_buf_for(n_buckets: usize) -> usize {
@@ -59,14 +73,27 @@ mod tests {
 
     #[test]
     fn adaptive_compact_depth_scales_with_row_count() {
-        assert_eq!(adaptive_compact_depth(100_000), 4);
-        assert_eq!(adaptive_compact_depth(10_000_000), 8);
-        assert_eq!(adaptive_compact_depth(67_108_864), 10);
-        assert_eq!(adaptive_compact_depth(100_000_000), 11);
-        assert_eq!(adaptive_compact_depth(134_217_728), 11);
-        assert_eq!(adaptive_compact_depth(268_435_456), 12);
-        assert_eq!(adaptive_compact_depth(536_870_912), 13);
-        assert_eq!(adaptive_compact_depth(1 << 30), 13);
+        let depth = |rows| adaptive_compact_depth(rows, 10, 1);
+        assert_eq!(depth(100_000), 4);
+        assert_eq!(depth(10_000_000), 8);
+        assert_eq!(depth(67_108_864), 10);
+        assert_eq!(depth(100_000_000), 11);
+        assert_eq!(depth(134_217_728), 11);
+        assert_eq!(depth(268_435_456), 12);
+        assert_eq!(depth(536_870_912), 13);
+        assert_eq!(depth(1 << 30), 13);
+    }
+
+    #[test]
+    fn in_mem_build_rows_bound_ram_at_any_dimension() {
+        assert_eq!(in_mem_build_rows(10, 1), SUB_BUILD_MAX);
+        for (d, m) in [(1, 1), (10, 1), (100, 1), (1_000, 1), (100, 8)] {
+            let rows = in_mem_build_rows(d, m);
+            assert!(rows * mem_row_bytes(d, m) <= IN_MEM_BUILD_BYTES);
+            assert!(sample_cap_for(1 << MAX_PARTITION_DEPTH, d, m) * mem_row_bytes(d, m) <= IN_MEM_BUILD_BYTES);
+        }
+        assert!(in_mem_build_rows(100, 1) < in_mem_build_rows(10, 1));
+        assert!(adaptive_compact_depth(10_000_000, 100, 1) > adaptive_compact_depth(10_000_000, 10, 1));
     }
 
     #[test]
@@ -101,7 +128,7 @@ mod tests {
                 if merge_rows > 1_000_000_000 {
                     break;
                 }
-                let depth = adaptive_compact_depth(merge_rows);
+                let depth = adaptive_compact_depth(merge_rows, 10, 1);
                 let mean_bucket = merge_rows.div_ceil(1 << depth);
                 assert!(2 * mean_bucket <= SUB_BUILD_MAX, "merge of {merge_rows} rows at depth {depth}");
                 level_rows = merge_rows;
@@ -111,7 +138,7 @@ mod tests {
 
     #[test]
     fn sample_cap_for_scales_above_floor() {
-        assert_eq!(sample_cap_for(64), 4_096);
-        assert_eq!(sample_cap_for(1024), 16_384);
+        assert_eq!(sample_cap_for(64, 10, 1), 4_096);
+        assert_eq!(sample_cap_for(1024, 10, 1), 16_384);
     }
 }

@@ -9,7 +9,7 @@ use crate::lsm::topk::TopK;
 use crate::lsm::node_ref::{size_ranks, NodeRef};
 use crate::lsm::prefetch::{merge_adjacent, prefetch_coalesced};
 use crate::lsm::run::LsmRun;
-use crate::distance::ScaledMetric;
+use crate::distance::{HeavyDims, ScaledMetric};
 use crate::lsm::exact::{own_row_position, score_l0, score_rows};
 use crate::mmap_store::MmapColumnStore;
 use crate::ordered::OrderedFloat;
@@ -155,6 +155,7 @@ struct RouteCtx<'a, 'r, 'v> {
     runs: &'a [&'r LsmRun],
     queries: &'a ArrayView2<'v, f64>,
     inv_scale: &'a [f64],
+    heavy: &'a HeavyDims,
 }
 
 fn new_routes(ctx: &RouteCtx<'_, '_, '_>, max_lbs: &[f64], limit: usize) -> Vec<Route> {
@@ -217,7 +218,7 @@ fn route_until_full(
         if requests.is_empty() {
             return Ok(());
         }
-        execute_batched_reads(ctx.runs, &mut requests, ctx.queries, ctx.inv_scale, tops)?;
+        execute_batched_reads(ctx.runs, &mut requests, ctx.queries, ctx.inv_scale, ctx.heavy, tops)?;
         requests.clear();
         for route in &mut routes {
             if !tops[route.q_idx as usize].is_full() && route.can_continue() {
@@ -232,6 +233,7 @@ fn refine_small_index(
     runs: &[&LsmRun],
     queries: &ArrayView2<f64>,
     inv_scale: &[f64],
+    heavy: &HeavyDims,
     total_rows: usize,
     tops: &mut [TopK],
 ) -> Result<(), BpannError> {
@@ -255,10 +257,11 @@ fn refine_small_index(
             runs,
             queries: &q_c,
             inv_scale,
+            heavy,
         };
         reqs.clear();
         route_batch(&ctx, &max_lbs, refine_budget, &mut reqs);
-        execute_batched_reads(runs, &mut reqs, &q_c, inv_scale, tops_c)?;
+        execute_batched_reads(runs, &mut reqs, &q_c, inv_scale, heavy, tops_c)?;
     }
     Ok(())
 }
@@ -268,6 +271,7 @@ fn execute_batched_reads(
     requests: &mut [(u16, u32, u32)],
     queries: &ArrayView2<f64>,
     inv_scale: &[f64],
+    heavy: &HeavyDims,
     tops: &mut [TopK],
 ) -> Result<(), BpannError> {
     if requests.is_empty() {
@@ -303,12 +307,12 @@ fn execute_batched_reads(
             let q_u = q_idx as usize;
             let row = queries.row(q_u);
             if let Some(s) = row.as_slice() {
-                score_leaf(&run.layout, &buf, s, inv_scale, &mut tops[q_u]);
+                score_leaf(&run.layout, &buf, s, inv_scale, heavy, &mut tops[q_u]);
             } else {
                 for (dst, &src) in q_row.iter_mut().zip(row.iter()) {
                     *dst = src;
                 }
-                score_leaf(&run.layout, &buf, &q_row, inv_scale, &mut tops[q_u]);
+                score_leaf(&run.layout, &buf, &q_row, inv_scale, heavy, &mut tops[q_u]);
             }
         }
     }
@@ -422,9 +426,10 @@ pub fn search_batch(
             runs: ctx.runs,
             queries,
             inv_scale,
+            heavy: ctx.metric.heavy_dims(),
         };
         route_until_full(&route_ctx, ctx.leaf_budget, &mut tops)?;
-        refine_small_index(ctx.runs, queries, inv_scale, total_rows, &mut tops)?;
+        refine_small_index(ctx.runs, queries, inv_scale, ctx.metric.heavy_dims(), total_rows, &mut tops)?;
     }
     finalize_results(ctx, queries, tops, k_eff, exclude_nearest)
 }

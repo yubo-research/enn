@@ -8,10 +8,10 @@ use crate::lsm::dyadic::{Cell, Grid};
 use crate::lsm::leaf::{unpack_leaf, RowBatch};
 use crate::lsm::node_id::cells_path;
 use crate::lsm::output::OutputWriter;
+use crate::lsm::profile::in_mem_build_rows;
 use crate::lsm::run::{self, LsmRun, Readahead};
 
-pub(crate) const UNIT_ROWS: usize = 131_072;
-pub(crate) const HELD_ROWS: usize = 2 * UNIT_ROWS;
+const HELD_UNITS: usize = 2;
 const LOOKAHEAD: usize = 64;
 const INPUT_READAHEAD: u64 = 2 << 20;
 
@@ -43,6 +43,7 @@ pub(crate) struct CellMerge {
     rows_out: usize,
     buf: Vec<u8>,
     span: Vec<u8>,
+    unit_rows: usize,
 }
 
 pub(crate) enum CellOutcome {
@@ -89,10 +90,11 @@ impl CellMerge {
             held_worst += s.max_rows;
             cover = Some(cover.map_or(s.cover.clone(), |c| grid.common_ancestor(&c, &s.cover)));
         }
-        let Some(cover) = cover.filter(|_| held_worst <= HELD_ROWS) else {
+        let d = out.layout.num_dim;
+        let unit_rows = in_mem_build_rows(d, out.layout.num_metrics);
+        let Some(cover) = cover.filter(|_| held_worst <= HELD_UNITS * unit_rows) else {
             return Ok(None);
         };
-        let d = out.layout.num_dim;
         let mut inputs = Vec::with_capacity(runs.len());
         for run in runs {
             let dir = DirReader::open(&cells_path(&run.path_nodes))?;
@@ -113,6 +115,7 @@ impl CellMerge {
             rows_out: 0,
             buf: vec![0u8; out.layout.page_bytes],
             span: Vec::new(),
+            unit_rows,
         }))
     }
 
@@ -129,7 +132,7 @@ impl CellMerge {
             let cell = f.cell.clone();
             let mut held = std::mem::replace(&mut f.held, RowBatch::with_capacity(0, 0, 0));
             self.absorb(runs, &cell, &mut held)?;
-            let finer = self.finer_rows(&cell, UNIT_ROWS.saturating_sub(held.len()))?;
+            let finer = self.finer_rows(&cell, self.unit_rows.saturating_sub(held.len()))?;
             if finer == Some(0) && held.is_empty() {
                 self.skip_empty(&cell)?;
                 self.stack.pop();

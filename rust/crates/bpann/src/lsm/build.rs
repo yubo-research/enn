@@ -8,8 +8,8 @@ use crate::lsm::output::OutputWriter;
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::sample_tree::{pick_split_dim, SampleTree};
 use crate::lsm::run::{io_err, run_paths, KdNode, LsmRun};
+use crate::lsm::profile::in_mem_build_rows;
 
-const IN_MEM_BUILD_MAX: usize = 131_072;
 const EXT_DEPTH: usize = 6;
 const EXT_BUCKETS: usize = 1 << EXT_DEPTH;
 const EXT_CHUNK_ROWS: usize = 4_096;
@@ -55,7 +55,7 @@ fn build_from_temp_chunks(
     let mut x = vec![0.0f64; d];
     let mut y = vec![0.0f64; m];
     while left_rows > 0 {
-        let take = left_rows.min(IN_MEM_BUILD_MAX);
+        let take = left_rows.min(in_mem_build_rows(d, m));
         let mut batch = RowBatch::with_capacity(d, m, take);
         for _ in 0..take {
             let id = r.next_row(&mut x, &mut y)?;
@@ -95,7 +95,7 @@ pub(crate) fn build_unsplittable(
     inv_scale: &[f64],
     out: &mut OutputWriter,
 ) -> Result<u32, BpannError> {
-    let root = if count <= IN_MEM_BUILD_MAX {
+    let root = if count <= in_mem_build_rows(out.layout.num_dim, out.layout.num_metrics) {
         let batch = read_batch(path, out.layout.num_dim, out.layout.num_metrics, count, IO_BUF_BYTES)?;
         let mut idx: Vec<usize> = (0..batch.len()).collect();
         build_in_mem_rec(&batch, &mut idx, inv_scale, out)?
@@ -115,7 +115,7 @@ fn build_from_temp_file(
 ) -> Result<u32, BpannError> {
     let d = out.layout.num_dim;
     let m = out.layout.num_metrics;
-    if count <= IN_MEM_BUILD_MAX {
+    if count <= in_mem_build_rows(d, m) {
         let batch = read_batch(path, d, m, count, IO_BUF_BYTES)?;
         let _ = fs::remove_file(path);
         let mut idx: Vec<usize> = (0..batch.len()).collect();
@@ -216,7 +216,7 @@ pub(crate) fn build_run(
     let total_rows = l0.len() + runs.iter().map(|r| r.num_rows).sum::<usize>();
     let (path_nodes, path_leaves) = run_paths(dir, gen_id);
     let mut out = OutputWriter::with_medium(&path_nodes, &path_leaves, layout, medium)?;
-    let root = if total_rows <= IN_MEM_BUILD_MAX {
+    let root = if total_rows <= in_mem_build_rows(layout.num_dim, layout.num_metrics) {
         let mut batch = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, total_rows);
         for i in 0..l0.len() {
             batch.push(l0.ids[i], l0.x_row(i), l0.y_row(i));
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn unsplittable_file_above_memory_limit_keeps_every_row() {
         let dir = TempDir::new().unwrap();
-        let count = IN_MEM_BUILD_MAX + 3_000;
+        let count = in_mem_build_rows(2, 1) + 3_000;
         let mut files = create_bucket_files(dir.path(), 1).unwrap();
         let mut rows = RowBatch::with_capacity(2, 1, count);
         for id in 0..count as u32 {

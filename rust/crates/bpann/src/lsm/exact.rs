@@ -6,8 +6,7 @@ use crate::mmap_store::MmapColumnStore;
 
 pub(crate) fn score_l0(l0: &RowBatch, query: &[f64], metric: &ScaledMetric, top: &mut TopK) {
     for i in 0..l0.len() {
-        let dist = metric.sq_dist(query, l0.x_row(i));
-        if dist <= top.limit() {
+        if let Some(dist) = metric.sq_dist_within(query, l0.x_row(i), top.limit()) {
             top.offer(l0.ids[i], dist, l0.y_row(i));
         }
     }
@@ -41,8 +40,7 @@ pub(crate) fn score_rows(
 ) -> Result<(), BpannError> {
     for row in rows {
         let x = train_x.mmap_row_slice(row)?;
-        let dist = metric.sq_dist(query, x);
-        if dist <= top.limit() {
+        if let Some(dist) = metric.sq_dist_within(query, x, top.limit()) {
             let y = train_y.mmap_row_slice(row)?;
             top.offer(row as u32, dist, y);
         }
