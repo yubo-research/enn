@@ -1,4 +1,6 @@
 use ndarray::ArrayView1;
+#[cfg(test)]
+use ndarray::Array1;
 
 #[cfg(test)]
 use crate::model::EpistemicNearestNeighbors;
@@ -51,10 +53,13 @@ pub(crate) fn row_dist2s_for_query(
     x_row: ArrayView1<f64>,
 ) -> Vec<f64> {
     let n_train = model.num_obs();
+    let scale = model.metric_scale();
+    let ones = Array1::ones(x_row.len());
+    let x_scale = scale.as_ref().unwrap_or(&ones);
     (0..n_train)
         .map(|j| {
             let t = model.rows().row_x(j).expect("row_x");
-            posterior_row_sq_l2(x_row, t.view(), model.scale_x, model.x_scale.view())
+            posterior_row_sq_l2(x_row, t.view(), scale.is_some(), x_scale.view())
         })
         .collect()
 }

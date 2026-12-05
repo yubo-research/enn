@@ -98,10 +98,9 @@ impl PyEpistemicNearestNeighbors {
         Ok(Self { inner })
     }
 
-    #[pyo3(signature = (x_scale, rebuild=false))]
-    fn set_metric_scale(&mut self, x_scale: PyReadonlyArray1<f64>, rebuild: bool) -> PyResult<()> {
+    fn set_metric_scale(&mut self, x_scale: PyReadonlyArray1<f64>) -> PyResult<()> {
         self.inner
-            .set_metric_scale(x_scale.as_array().to_owned(), rebuild)
+            .set_metric_scale(x_scale.as_array().to_owned())
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 

@@ -4,7 +4,8 @@ use std::collections::{BinaryHeap, HashSet};
 use ndarray::{Array2, ArrayView2};
 
 use crate::error::BpannError;
-use crate::lsm::leaf::{score_leaf, LeafLayout, RowBatch, TopK};
+use crate::lsm::leaf::{score_leaf, LeafLayout, RowBatch};
+use crate::lsm::topk::TopK;
 use crate::lsm::node_ref::{size_ranks, NodeRef};
 use crate::lsm::prefetch::{merge_adjacent, prefetch_coalesced};
 use crate::lsm::run::LsmRun;
@@ -348,9 +349,13 @@ fn finalize_results(
         .then(|| Array2::zeros((n_query * k_eff, ctx.layout.num_metrics)));
     let mut q_row = vec![0.0f64; ctx.layout.num_dim];
     for (q, top) in tops.into_iter().enumerate() {
-        let mut sorted = top.into_sorted();
+        let q_slice = copy_query_row(queries.row(q), &mut q_row);
+        let mut sorted = top.resolve(|row| {
+            ctx.train_x
+                .mmap_row_slice(row as usize)
+                .map(|rx| ctx.metric.sq_dist(q_slice, rx))
+        })?;
         if exclude_nearest {
-            let q_slice = copy_query_row(queries.row(q), &mut q_row);
             if let Some(pos) = own_row_position(ctx.train_x, &sorted, q_slice, ctx.metric)? {
                 sorted.remove(pos);
             }

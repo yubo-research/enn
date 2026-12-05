@@ -14,6 +14,13 @@ pub(crate) fn step(half: f64) -> f64 {
     half / Q_MAX
 }
 
+pub(crate) const ERR_SLACK: f64 = 1.0 + 1e-9;
+
+#[inline]
+pub(crate) fn leaf_dist_err(sum_sq_steps: f64) -> f64 {
+    0.5 * sum_sq_steps.sqrt() * ERR_SLACK
+}
+
 #[inline]
 pub(crate) fn dequantize(center: f64, step: f64, q: i16) -> f64 {
     center + f64::from(q) * step

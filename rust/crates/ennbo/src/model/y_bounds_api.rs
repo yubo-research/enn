@@ -63,8 +63,6 @@ impl EpistemicNearestNeighbors {
             num_obs: 0,
             num_dim,
             num_metrics,
-            scale_x: false,
-            x_scale: Array1::ones(num_dim),
             y_scale: Array1::ones(num_metrics),
             y_bounds,
             y_sum: Array1::zeros(num_metrics),

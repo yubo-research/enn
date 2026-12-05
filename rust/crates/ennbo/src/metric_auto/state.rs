@@ -17,7 +17,6 @@ pub(crate) struct AutoMetricState {
     seed: u64,
     capacity: usize,
     refit_growth: Option<f64>,
-    rebuild_drift: Option<f64>,
     next_refit: usize,
     heldout_gain: Option<f64>,
     counters: MetricCounters,
@@ -45,7 +44,6 @@ impl AutoMetric {
             seed: self.seed(),
             capacity: self.capacity(),
             refit_growth: Some(self.refit_growth),
-            rebuild_drift: Some(self.rebuild_drift),
             next_refit: self.next_refit,
             heldout_gain: self.heldout_gain,
             counters: self.counters,
@@ -107,7 +105,6 @@ impl AutoMetric {
     pub(crate) fn apply_policy(&mut self, state: &AutoMetricState) -> Result<(), ENNError> {
         self.configure(
             Some(state.refit_growth.unwrap_or(f64::INFINITY)),
-            Some(state.rebuild_drift.unwrap_or(f64::INFINITY)),
             Some(state.seed),
             Some(state.capacity),
         )
@@ -123,7 +120,6 @@ impl AutoMetric {
 
     pub(crate) fn restore_scale(&mut self, x_scale: &[f64]) {
         self.weights = x_scale.iter().map(|s| s.powi(-2)).collect();
-        self.built.clone_from(&self.weights);
     }
 
     pub(crate) fn restore_progress(&mut self, state: AutoMetricState) {
@@ -180,7 +176,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut saved = AutoMetric::new(2, 1, vec![], 3).unwrap();
         saved
-            .configure(Some(f64::INFINITY), Some(f64::INFINITY), Some(9), Some(5))
+            .configure(Some(f64::INFINITY), Some(9), Some(5))
             .unwrap();
         saved.heldout_gain = Some(f64::NEG_INFINITY);
         saved.next_refit = 77;
@@ -199,7 +195,6 @@ mod tests {
         assert_eq!(restored.seed(), 9);
         assert_eq!(restored.capacity(), 5);
         assert_eq!(restored.refit_growth, f64::INFINITY);
-        assert_eq!(restored.rebuild_drift, f64::INFINITY);
         assert_eq!(restored.next_refit, 77);
         assert_eq!(restored.heldout_gain, None);
         assert_eq!(restored.counters.num_refits, 4);
@@ -222,8 +217,8 @@ mod tests {
         let y: Vec<f64> = (0..20).map(f64::from).collect();
         let mut live = AutoMetric::new(2, 1, vec![], 1).unwrap();
         let mut replayed = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        live.configure(None, None, None, Some(4)).ok();
-        replayed.configure(None, None, None, Some(4)).ok();
+        live.configure(None, None, Some(4)).ok();
+        replayed.configure(None, None, Some(4)).ok();
         live.observe(&x, &y, 20).unwrap();
         replayed.replay_rows(&x, &y, 20);
         assert_eq!(live.rows.x(), replayed.rows.x());
@@ -231,7 +226,7 @@ mod tests {
         assert_eq!(live.num_seen(), replayed.num_seen());
         let dir = TempDir::new().unwrap();
         let mut part = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        part.configure(None, None, None, Some(4)).ok();
+        part.configure(None, None, Some(4)).ok();
         part.replay_rows(&x[..6], &y[..3], 3);
         part.save_reservoir_if_due(dir.path()).unwrap();
         assert!(part.saved_reservoir(dir.path(), 20).is_none());
@@ -240,7 +235,7 @@ mod tests {
         assert!(part.saved_reservoir(dir.path(), 20).is_none());
         part.save_reservoir(dir.path()).unwrap();
         let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        resumed.configure(None, None, None, Some(4)).ok();
+        resumed.configure(None, None, Some(4)).ok();
         assert!(resumed.saved_reservoir(dir.path(), 11).is_none());
         let state = resumed.saved_reservoir(dir.path(), 20).unwrap();
         let xs: Vec<f64> = state
@@ -262,11 +257,11 @@ mod tests {
         let y: Vec<f64> = (0..30).map(f64::from).collect();
         let dir = TempDir::new().unwrap();
         let mut live = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        live.configure(None, None, None, Some(4)).ok();
+        live.configure(None, None, Some(4)).ok();
         live.replay_rows(&x[..40], &y[..20], 20);
         live.save_reservoir(dir.path()).unwrap();
         let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        resumed.configure(None, None, None, Some(4)).ok();
+        resumed.configure(None, None, Some(4)).ok();
         let state = resumed.saved_reservoir(dir.path(), 20).unwrap();
         let (xs, ys) = resumed.saved_reservoir_rows(dir.path(), &state).unwrap();
         resumed.restore_reservoir(&state, &xs, &ys);
@@ -284,11 +279,26 @@ mod tests {
     }
 
     #[test]
-    fn restore_scale_sets_weights_and_marks_them_built() {
+    fn restore_scale_sets_weights() {
         let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
         metric.restore_scale(&[0.5, 2.0]);
         assert_eq!(metric.weights(), &[4.0, 0.25]);
-        assert_eq!(metric.built(), &[4.0, 0.25]);
+    }
+
+    #[test]
+    fn states_written_with_retired_rebuild_fields_still_load() {
+        let dir = TempDir::new().unwrap();
+        let metric = AutoMetric::new(2, 1, vec![], 3).unwrap();
+        metric.save_state(dir.path()).unwrap();
+        let path = dir.path().join(METRIC_STATE_FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let old = text
+            .replacen("\"next_refit\"", "\"rebuild_drift\":0.3,\"next_refit\"", 1)
+            .replacen("\"num_rescales\"", "\"num_rebuilds\":2,\"num_rescales\"", 1);
+        assert!(old.contains("rebuild_drift") && old.contains("num_rebuilds"));
+        std::fs::write(&path, old).unwrap();
+        let state = AutoMetricState::load(dir.path()).unwrap().unwrap();
+        assert_eq!(state.seed, 3);
     }
 
     #[test]

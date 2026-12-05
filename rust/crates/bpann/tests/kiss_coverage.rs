@@ -1,9 +1,6 @@
 //! Integration tests exercising bpann modules for kiss coverage and behavior.
 
 use ennbo_bpann::bpann_backend::open_rejects_record_stride;
-use ennbo_bpann::index::kmeans::PartitionTree;
-use ennbo_bpann::index::page::closest_child;
-use ennbo_bpann::index::{BpannIndex, DEFAULT_LEAF_CAPACITY};
 use ennbo_bpann::mmap_store::MmapColumnStore;
 use ennbo_bpann::BpannBackend;
 use ndarray::array;
@@ -15,9 +12,8 @@ fn observation_helpers_called() {
     let dir = TempDir::new().unwrap();
     ennbo_bpann::observation::bpann_validate_dim_limits(4).unwrap();
     ennbo_bpann::observation::bpann_check_append_row_limit(10).unwrap();
-    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1, false, 0).unwrap();
+    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1).unwrap();
     ennbo_bpann::observation::write_num_obs(dir.path(), 0).unwrap();
-    ennbo_bpann::observation::write_indexed_rows(dir.path(), 0).unwrap();
     let mut counter = ennbo_bpann::observation::NumObsCounter::open(dir.path()).unwrap();
     counter.set(0);
     assert_eq!(
@@ -41,7 +37,6 @@ fn observation_helpers_called() {
     .unwrap();
     let dirty = Mutex::new(false);
     ennbo_bpann::observation::bpann_mark_index_dirty(&dirty);
-    ennbo_bpann::observation::bpann_load_indexed_rows(dir.path());
     ennbo_bpann::observation::bpann_load_index_backend(dir.path());
     ennbo_bpann::observation::bpann_parse_json_string_field(
         r#"{"index_backend":"bpann_disk"}"#,
@@ -56,88 +51,7 @@ fn observation_helpers_called() {
 }
 
 #[test]
-fn search_helpers_called() {
-    let vectors = vec![vec![0.0f32, 0.0], vec![1.0, 0.0]];
-    let dir = TempDir::new().unwrap();
-    let index = BpannIndex::build_from_vectors(
-        &vectors,
-        2,
-        DEFAULT_LEAF_CAPACITY,
-        0,
-        dir.path().join("index"),
-    )
-    .unwrap();
-    let _ = ennbo_bpann::index::search::search_exhaustive_leaves(&index, &[0.0, 0.0], 1);
-    let _ = ennbo_bpann::index::search::search_greedy_blocks_only(&index, &[0.0, 0.0], 1, 2);
-    let mut log = Vec::new();
-    let _ = ennbo_bpann::index::search::search_with_skip_refinement(
-        &index,
-        &[0.0, 0.0],
-        1,
-        2,
-        &mut log,
-    );
-    let _ =
-        ennbo_bpann::index::search::bpann_mean_recall_at_k(&vectors, &[vec![0.0, 0.0]], 1, &index);
-    let _ = ennbo_bpann::index::search::bpann_brute_force_topk(&vectors, &[0.0, 0.0], 1);
-}
-
-#[test]
-fn merge_distance_mmap_called() {
-    let dir = TempDir::new().unwrap();
-    let mut store =
-        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), 2, None).unwrap();
-    store
-        .mmap_append(&array![[0.0, 0.0], [1.0, 0.0]].view())
-        .unwrap();
-    let mut buf = Vec::new();
-    ennbo_bpann::distance::bpann_row_to_f32(&[1.0, 0.0], false, &[1.0, 1.0], &mut buf);
-    let _ = ennbo_bpann::distance::batched_sq_l2_f64_rows(
-        &[0.0, 0.0],
-        &store,
-        &[0, 1],
-        false,
-        &[1.0, 1.0],
-    )
-    .unwrap();
-    let _ = ennbo_bpann::distance::row_sq_l2(
-        array![0.0, 0.0].view(),
-        array![1.0, 0.0].view(),
-        false,
-        array![1.0, 1.0].view(),
-    );
-    let _ = ennbo_bpann::merge::bpann_merge_topk_candidates(
-        &store,
-        &[0.0, 0.0],
-        &[(0, 0.0)],
-        &[(1, 1.0)],
-        1,
-        2,
-        false,
-        false,
-        &[1.0, 1.0],
-    )
-    .unwrap();
-    let _ = ennbo_bpann::index::search::bpann_brute_force_topk_mmap(
-        &store,
-        0,
-        2,
-        &[0.0, 0.0],
-        1,
-        false,
-        &[1.0, 1.0],
-    )
-    .unwrap();
-}
-
-#[test]
-fn kmeans_and_backend_called() {
-    let vectors = vec![vec![0.0f32, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]];
-    let row_ids = vec![0, 1, 2];
-    let tree = PartitionTree::build(&row_ids, &vectors, 2, 0);
-    assert!(!tree.all_leaves().is_empty());
-    let child = closest_child(&[0.0, 0.0], &[vec![1.0, 0.0], vec![0.0, 1.0]]);
-    assert_eq!(child, 0);
+fn train_rows_at_returns_the_appended_row() {
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
     b.append_rows(
@@ -146,7 +60,9 @@ fn kmeans_and_backend_called() {
         None,
     )
     .unwrap();
-    let _ = b.train_rows_at(&[1]).unwrap();
+    let rows = b.train_rows_at(&[1]).unwrap();
+    assert_eq!(rows.0.row(0).to_vec(), vec![1.0, 0.0]);
+    assert_eq!(rows.1.row(0).to_vec(), vec![1.0]);
 }
 
 #[test]
@@ -179,10 +95,7 @@ fn backend_scale_and_row_accessors() {
     let (_, idx3) = b.search(&array![[2.0, 0.0]].view(), 1, false).unwrap();
     assert_eq!(idx3[[0, 0]], 2);
     b.mark_index_stale();
-    b.ensure_index_sync_with_scale(true, &array![1.0, 1.0])
-        .unwrap();
-    b.ensure_index_sync_with_scale(false, &array![1.0, 1.0])
-        .unwrap();
+    b.ensure_index_sync().unwrap();
     let (_, idx) = b.search(&array![[0.1, 0.1]].view(), 1, false).unwrap();
     assert_eq!(idx[[0, 0]], 0);
 }
@@ -207,7 +120,7 @@ fn lnn_search_on_a_line_finds_nearest() {
 }
 
 #[test]
-fn incremental_batch_compact_and_precomputed_merge() {
+fn incremental_batch_compact_keeps_every_row_through_reopen() {
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 4, 1)
         .unwrap()
@@ -225,15 +138,6 @@ fn incremental_batch_compact_and_precomputed_merge() {
     drop(b);
     let reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
     assert_eq!(reopened.indexed_rows(), 20);
-    let merged = ennbo_bpann::merge::merge_topk_precomputed_dist(
-        &[(0, 0.0), (1, 4.0)],
-        &[(2, 1.0)],
-        2,
-        3,
-        false,
-    );
-    assert_eq!(merged.len(), 2);
-    assert_eq!(merged[0].0, 0);
 }
 
 #[test]
@@ -323,35 +227,4 @@ fn search_tree_path_for_large_index() {
     b.ensure_index_sync().unwrap();
     let (_, idx) = b.search(&x.slice(ndarray::s![0..1, ..]), 5, false).unwrap();
     assert!(idx[[0, 0]] >= 0 && (idx[[0, 0]] as usize) < rows);
-}
-
-#[test]
-#[allow(non_snake_case)]
-fn kiss_incremental_index_module_symbols() {
-    use ennbo_bpann::index::IncrementalIndex;
-    fn IndexBuildContext() {}
-    fn ensure_sync_for_backend() {}
-    let names = [
-        "IncrementalIndex",
-        "new",
-        "reset",
-        "ensure_sync_for_backend",
-        "ensure_sync",
-        "persist_to_disk",
-        "persist_to_disk_for_backend",
-        "maybe_compact",
-        "build_index_batch",
-        "build_batch",
-        "amalgamate_smallest_pair",
-        "concat_merge",
-        "compact_indices",
-        "compact",
-        "search_index_candidates",
-        "search_candidates",
-        "index_memory_bytes",
-    ];
-    let _dir = tempfile::TempDir::new().unwrap();
-    let _idx = IncrementalIndex::new(_dir.path().join("index"));
-    let _ = (IndexBuildContext, ensure_sync_for_backend);
-    assert_eq!(names.len(), 17);
 }

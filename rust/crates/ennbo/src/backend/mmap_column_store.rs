@@ -129,17 +129,6 @@ impl MmapColumnStore {
             unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f64, self.ncols) };
         Ok(slice)
     }
-
-    pub(crate) fn mmap_gather(&self, indices: &[usize]) -> Result<Array2<f64>, ENNError> {
-        let mut out = Array2::zeros((indices.len(), self.ncols));
-        for (new_i, &old_i) in indices.iter().enumerate() {
-            let row = self.mmap_row_slice(old_i)?;
-            for j in 0..self.ncols {
-                out[[new_i, j]] = row[j];
-            }
-        }
-        Ok(out)
-    }
 }
 
 #[cfg(test)]
@@ -248,7 +237,6 @@ mod tests {
             .mmap_append(&array![[1.0, 2.0], [3.0, 4.0]].view())
             .unwrap();
         assert_eq!(store.mmap_row_slice(1).unwrap()[0], 3.0);
-        let gathered = store.mmap_gather(&[0, 1]).unwrap();
-        assert_eq!(gathered.nrows(), 2);
+        assert_eq!(store.mmap_row_slice(0).unwrap(), &[1.0, 2.0]);
     }
 }

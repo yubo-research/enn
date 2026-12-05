@@ -20,8 +20,6 @@ fn continuous_differences_survive_tied_categorical_distances_at_every_size() {
             x,
             Array2::zeros((n, 1)),
             None,
-            false,
-            Array1::ones(2),
         )
         .unwrap();
         let query = array![[0.0, 0.0]];
@@ -48,8 +46,6 @@ fn self_exclusion_and_duplicate_ties_use_original_precision() {
         x,
         Array2::zeros((4, 1)),
         None,
-        false,
-        Array1::ones(1),
     )
     .unwrap();
     let (_, ids) = backend.search(&array![[1.0]].view(), 3, true).unwrap();
@@ -69,8 +65,6 @@ fn leaf_scoring_matches_f64_neighbours_and_distances_on_novel_queries() {
         x.clone(),
         Array2::zeros((10000, 1)),
         None,
-        false,
-        Array1::ones(16),
     )
     .unwrap();
     for _ in 0..30 {
@@ -119,8 +113,6 @@ fn underflowing_f32_distances_keep_the_f64_boundary() {
         x,
         Array2::zeros((100, 1)),
         None,
-        false,
-        Array1::ones(1),
     )
     .unwrap();
     let (_, ids) = backend.search(&array![[0.0]].view(), 3, false).unwrap();

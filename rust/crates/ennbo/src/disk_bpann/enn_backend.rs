@@ -57,31 +57,20 @@ impl DiskBpannEnnBackend {
         self.inner.append_rows(x, y, yvar).map_err(bpann_err)
     }
 
-    pub fn ensure_index_sync(
-        &mut self,
-        scale_x: bool,
-        x_scale: &Array1<f64>,
-    ) -> Result<(), ENNError> {
-        self.inner
-            .ensure_index_sync_with_scale(scale_x, x_scale)
-            .map_err(bpann_err)
+    pub fn ensure_index_sync(&mut self) -> Result<(), ENNError> {
+        self.inner.ensure_index_sync().map_err(bpann_err)
+    }
+
+    pub fn indexed_rows(&self) -> usize {
+        self.inner.indexed_rows()
     }
 
     pub fn metric_scale(&self) -> Option<Array1<f64>> {
-        self.inner.metric_scale().cloned()
+        self.inner.metric_scale().map(|s| Array1::from(s.to_vec()))
     }
 
-    pub fn set_metric_scale(
-        &mut self,
-        x_scale: &Array1<f64>,
-        rebuild: bool,
-    ) -> Result<(), ENNError> {
-        let result = if rebuild {
-            self.inner.rebuild_metric(x_scale)
-        } else {
-            self.inner.rescale_metric(x_scale)
-        };
-        result.map_err(bpann_err)
+    pub fn set_metric_scale(&mut self, x_scale: &Array1<f64>) -> Result<(), ENNError> {
+        self.inner.rescale_metric(x_scale).map_err(bpann_err)
     }
 
     pub fn release_observation_pages(&mut self) -> Result<(), ENNError> {
@@ -213,8 +202,6 @@ mod tests {
             array![[0.0, 0.0], [1.0, 0.0]],
             array![[0.0], [1.0]],
             None,
-            false,
-            array![1.0, 1.0],
         )
         .expect("fresh");
         drop(fresh);
@@ -223,8 +210,6 @@ mod tests {
             Array2::zeros((0, 2)),
             Array2::zeros((0, 1)),
             None,
-            false,
-            array![1.0, 1.0],
         )
         .expect("reopen");
         assert_eq!(reopened.len(), 2);
@@ -239,8 +224,6 @@ mod tests {
             array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             array![[0.0, 1.0], [1.0, 2.0], [1.0, 3.0]],
             None,
-            false,
-            array![1.0, 1.0],
         )
         .expect("fresh");
         drop(fresh);
@@ -249,8 +232,6 @@ mod tests {
             Array2::zeros((0, 2)),
             Array2::zeros((0, 1)),
             None,
-            false,
-            array![1.0, 1.0],
         )
         .expect("reopen");
         assert_eq!(reopened.num_metrics(), 2);

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use ennbo_bpann::BpannBackend;
-use ndarray::{Array1, Array2};
+use ndarray::Array2;
 
 use super::enn_backend::{apply_config_flush_threshold, bpann_err, DiskBpannEnnBackend};
 use crate::error::ENNError;
@@ -13,8 +13,6 @@ impl DiskBpannEnnBackend {
         train_x: Array2<f64>,
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
-        scale_x: bool,
-        x_scale: Array1<f64>,
     ) -> Result<Self, ENNError> {
         install_bpann_tuning_from_config();
         let inner = if train_x.nrows() == 0
@@ -24,7 +22,10 @@ impl DiskBpannEnnBackend {
             BpannBackend::reopen(work_dir).map_err(bpann_err)?
         } else {
             BpannBackend::new(
-                work_dir, train_x, train_y, train_yvar, scale_x, x_scale,
+                work_dir,
+                train_x,
+                train_y,
+                train_yvar,
             )
             .map_err(bpann_err)?
         };

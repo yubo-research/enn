@@ -35,6 +35,7 @@ pub mod run;
 pub mod sample_tree;
 pub mod scan;
 pub mod temp_rows;
+pub mod topk;
 
 
 use std::fs;
@@ -306,14 +307,12 @@ impl LsmKdIndex {
         &mut self,
         train_x: &MmapColumnStore,
         train_y: &MmapColumnStore,
-        scale_x: bool,
-        x_scale: &[f64],
+        metric: &ScaledMetric,
         end: usize,
     ) -> Result<(), BpannError> {
         if self.indexed_rows >= end {
             return Ok(());
         }
-        let metric = ScaledMetric::new(scale_x, x_scale, self.layout.num_dim);
         let inv_scale = metric.inv_scale();
         let l0_cap = profile::L0_CAP;
         let work_rate = profile::COMPACT_WORK_RATE;
@@ -349,8 +348,7 @@ impl LsmKdIndex {
         Ok(())
     }
 
-    pub fn persist(&mut self, scale_x: bool, x_scale: &[f64]) -> Result<(), BpannError> {
-        let metric = ScaledMetric::new(scale_x, x_scale, self.layout.num_dim);
+    pub fn persist(&mut self, metric: &ScaledMetric) -> Result<(), BpannError> {
         let inv_scale = metric.inv_scale();
         if !self.l0.is_empty() && self.indexed_rows >= profile::L0_CAP {
             self.flush_l0_only(inv_scale)?;
@@ -418,11 +416,9 @@ impl LsmKdIndex {
         queries: &ArrayView2<f64>,
         search_k: usize,
         exclude_nearest: bool,
-        scale_x: bool,
-        x_scale: &[f64],
+        metric: &ScaledMetric,
     ) -> Result<LsmSearchResult, BpannError> {
         let runs = self.all_runs();
-        let metric = ScaledMetric::new(scale_x, x_scale, self.layout.num_dim);
         let ctx = query::LsmSearchCtx {
             l0: &self.l0,
             runs: &runs,
@@ -430,13 +426,12 @@ impl LsmKdIndex {
             train_x,
             train_y,
             indexed_rows: self.indexed_rows,
-            metric: &metric,
+            metric,
             leaf_budget: profile::LEAF_BUDGET,
         };
         search_batch(&ctx, queries, search_k, exclude_nearest)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn search_trimmed(
         &self,
         train_x: &MmapColumnStore,
@@ -444,18 +439,9 @@ impl LsmKdIndex {
         queries: &ArrayView2<f64>,
         search_k: usize,
         exclude_nearest: bool,
-        scale_x: bool,
-        x_scale: &[f64],
+        metric: &ScaledMetric,
     ) -> Result<query::SearchWithYResult, BpannError> {
-        let res = self.search(
-            train_x,
-            train_y,
-            queries,
-            search_k,
-            exclude_nearest,
-            scale_x,
-            x_scale,
-        )?;
+        let res = self.search(train_x, train_y, queries, search_k, exclude_nearest, metric)?;
         let orig_k = res.indices.ncols();
         let (d, i) = query::trim_trailing_invalid_neighbor_cols(res.dist2s, res.indices);
         let y = res

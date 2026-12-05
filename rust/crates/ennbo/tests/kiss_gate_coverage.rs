@@ -21,16 +21,6 @@ kiss_unit_refs!(
 );
 
 #[test]
-fn search_controls_round_trip() {
-    ennbo::set_leaf_coefficient(30.0);
-    assert_eq!(ennbo::leaf_coefficient(), 30.0);
-    ennbo::set_exact_fallback(true);
-    assert!(ennbo::exact_fallback());
-    let _ = ennbo::take_walk_totals();
-    assert_eq!(ennbo::take_walk_totals().f32_walks, 0);
-}
-
-#[test]
 fn identity_calibrator_combines_standard_errors() {
     use ndarray::array;
     let cal = ennbo::calibration::AffineCalibrator::identity(1);

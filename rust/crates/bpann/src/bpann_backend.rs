@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use ndarray::{Array1, Array2, ArrayView2};
 
+use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
@@ -24,15 +25,13 @@ pub struct BpannBackend {
     train_yvar: Option<MmapColumnStore>,
     pub(crate) num_dim: usize,
     num_metrics: usize,
-    pub(crate) scale_x: bool,
-    pub(crate) x_scale: Array1<f64>,
+    pub(crate) metric: ScaledMetric,
     pub(crate) lsm: LsmKdIndex,
     pending_flush_threshold: usize,
     pending_hard_flush_threshold: usize,
     defer_append_indexing: bool,
     pending_unindexed: AtomicUsize,
     rows_since_release: usize,
-    indexed_rows_written: usize,
     index_dirty: Mutex<bool>,
     num_obs_counter: obs::NumObsCounter,
     store_lock: fs::File,
@@ -67,17 +66,6 @@ impl BpannBackend {
 
     pub fn mark_index_stale(&mut self) {
         self.reset_index();
-    }
-
-    pub fn ensure_index_sync_with_scale(
-        &mut self,
-        scale_x: bool,
-        x_scale: &Array1<f64>,
-    ) -> Result<(), BpannError> {
-        if self.scale_x != scale_x || self.x_scale != *x_scale {
-            (self.scale_x, self.x_scale) = (scale_x, x_scale.to_owned());
-        }
-        self.ensure_index_sync()
     }
 
     fn reset_index(&mut self) {
@@ -141,8 +129,7 @@ impl BpannBackend {
         self.lsm.sync_from_stores(
             &self.train_x,
             &self.train_y,
-            self.scale_x,
-            self.x_scale.as_slice().unwrap(),
+            &self.metric,
             end,
         )?;
         self.pending_unindexed.store(0, Ordering::Relaxed);
@@ -158,11 +145,6 @@ impl BpannBackend {
             self.insert_unindexed_rows()?;
         }
         self.pending_unindexed.store(0, Ordering::Relaxed);
-        let idx_rows = self.indexed_rows();
-        if idx_rows.abs_diff(self.indexed_rows_written) >= self.pending_hard_flush_threshold {
-            obs::write_indexed_rows(&self.work_dir, idx_rows)?;
-            self.indexed_rows_written = idx_rows;
-        }
         Ok(())
     }
 
@@ -187,16 +169,13 @@ impl BpannBackend {
         }
         self.insert_unindexed_rows()?;
         self.lsm
-            .persist(self.scale_x, self.x_scale.as_slice().unwrap())?;
+            .persist(&self.metric)?;
         obs::bpann_write_metadata(
             &self.work_dir,
             self.train_x.nrows,
             self.num_dim,
             self.num_metrics,
-            self.scale_x,
-            self.indexed_rows(),
         )?;
-        self.indexed_rows_written = self.indexed_rows();
         self.pending_unindexed.store(0, Ordering::Relaxed);
         *self.index_dirty.lock().expect("index_dirty") = false;
         Ok(())
@@ -224,8 +203,7 @@ impl BpannBackend {
             queries,
             search_k,
             exclude_nearest,
-            self.scale_x,
-            self.x_scale.as_slice().unwrap(),
+            &self.metric,
         )
     }
 

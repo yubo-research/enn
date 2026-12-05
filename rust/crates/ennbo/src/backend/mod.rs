@@ -1,4 +1,3 @@
-pub mod disk_observation;
 mod flush_controller;
 pub(crate) mod mmap_column_store;
 
@@ -36,9 +35,8 @@ impl EnnBackend {
         train_x: Array2<f64>,
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
-        x_scale: Array1<f64>,
     ) -> Result<Self, ENNError> {
-        let inner = DiskBpannEnnBackend::new(work_dir, train_x, train_y, train_yvar, false, x_scale)?;
+        let inner = DiskBpannEnnBackend::new(work_dir, train_x, train_y, train_yvar)?;
         Ok(Self {
             handle: DiskBackendHandle::new(inner),
         })
@@ -118,18 +116,22 @@ impl EnnBackend {
         self.write()?.append_rows(x, y, yvar)
     }
 
-    pub fn ensure_index_sync(&self, scale_x: bool, x_scale: &Array1<f64>) -> Result<(), ENNError> {
+    pub fn ensure_index_sync(&self) -> Result<(), ENNError> {
         self.handle.wait_for_flush()?;
-        self.write()?.ensure_index_sync(scale_x, x_scale)
+        self.write()?.ensure_index_sync()
+    }
+
+    pub fn indexed_rows(&self) -> Result<usize, ENNError> {
+        Ok(self.read()?.indexed_rows())
     }
 
     pub fn metric_scale(&self) -> Result<Option<Array1<f64>>, ENNError> {
         Ok(self.read()?.metric_scale())
     }
 
-    pub fn set_metric_scale(&self, x_scale: &Array1<f64>, rebuild: bool) -> Result<(), ENNError> {
+    pub fn set_metric_scale(&self, x_scale: &Array1<f64>) -> Result<(), ENNError> {
         self.handle.wait_for_flush()?;
-        self.write()?.set_metric_scale(x_scale, rebuild)
+        self.write()?.set_metric_scale(x_scale)
     }
 
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
@@ -216,7 +218,6 @@ mod backend_tests {
             array![[0.0, 0.0], [1.0, 0.0]],
             array![[0.0], [1.0]],
             None,
-            Array1::ones(2),
         )
         .unwrap()
     }
@@ -225,7 +226,7 @@ mod backend_tests {
     fn disk_backend_reports_rows_and_searches() {
         let dir = tempfile::TempDir::new().unwrap();
         let backend = two_row_backend(&dir);
-        backend.ensure_index_sync(false, &Array1::ones(2)).unwrap();
+        backend.ensure_index_sync().unwrap();
         assert_eq!(backend.len(), 2);
         assert_eq!(backend.index_len(), backend.len());
         assert_eq!((backend.num_dim(), backend.num_metrics()), (2, 1));

@@ -23,10 +23,10 @@ fn stores_up_to_the_exact_scan_size_return_exact_neighbors() {
     train_y.mmap_append(&y.view()).unwrap();
     let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
     let scale = vec![1.0; d];
-    idx.sync_from_stores(&train_x, &train_y, false, &scale, n).unwrap();
+    idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), n).unwrap();
     assert!(!idx.all_runs().is_empty());
     let q = Array2::from_shape_fn((64, d), |_| next());
-    let res = idx.search(&train_x, &train_y, &q.view(), k, false, false, &scale).unwrap();
+    let res = idx.search(&train_x, &train_y, &q.view(), k, false, &crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
     for i in 0..q.nrows() {
         let mut d2: Vec<(f64, usize)> = (0..n)
             .map(|r| {

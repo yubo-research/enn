@@ -29,6 +29,15 @@ fn pairwise_sq_l2(
     d2.mapv(|v| v.max(0.0))
 }
 
+fn model_pairwise_sq_l2(
+    model: &EpistemicNearestNeighbors,
+    x: &ArrayView2<f64>,
+    y: &ArrayView2<f64>,
+) -> Array2<f64> {
+    let x_scale = model.x_scale_row().row(0).to_owned();
+    pairwise_sq_l2(x, y, model.is_scale_x(), &x_scale.view())
+}
+
 pub(crate) fn dist2s_for_neighbor_indices(
     model: &EpistemicNearestNeighbors,
     x: &ArrayView2<f64>,
@@ -36,6 +45,8 @@ pub(crate) fn dist2s_for_neighbor_indices(
 ) -> Array2<f64> {
     let (n_query, k) = idx.dim();
     let mut out = Array2::from_elem((n_query, k), f64::INFINITY);
+    let scale = model.metric_scale();
+    let x_scale = model.x_scale_row().row(0).to_owned();
     for i in 0..n_query {
         let ids: Vec<usize> = idx
             .row(i)
@@ -56,8 +67,8 @@ pub(crate) fn dist2s_for_neighbor_indices(
                 out[[i, j]] = posterior_row_sq_l2(
                     x.row(i),
                     train_x.row(pos),
-                    model.scale_x,
-                    model.x_scale.view(),
+                    scale.is_some(),
+                    x_scale.view(),
                 );
                 pos += 1;
             }
@@ -205,7 +216,7 @@ pub(crate) fn exact_f64_batch_topk(
 
     let all_indices: Vec<usize> = (0..n_train).collect();
     let (train_x, _, _) = model.rows().train_rows_at(&all_indices)?;
-    let dist_mat = pairwise_sq_l2(x, &train_x.view(), model.scale_x, &model.x_scale.view());
+    let dist_mat = model_pairwise_sq_l2(model, x, &train_x.view());
     for i in 0..n_query {
         let row = dist_mat.row(i);
         let mut pairs: Vec<(f64, i64)> = row
@@ -423,7 +434,7 @@ pub(crate) fn get_conditional_neighbor_data(
     };
 
     let dist2_whatif = if n_whatif > 0 {
-        pairwise_sq_l2(x, x_whatif, model.scale_x, &model.x_scale.view())
+        model_pairwise_sq_l2(model, x, x_whatif)
     } else {
         Array2::zeros((batch_size, 0))
     };

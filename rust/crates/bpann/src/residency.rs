@@ -5,7 +5,6 @@ use memmap2::{MmapMut, UncheckedAdvice};
 pub const DEFAULT_RESIDENT_BUDGET_BYTES: usize = 256 << 20;
 pub const UNIT_BYTES: usize = 64 << 10;
 const TOUCH_BITS_LOG2: u32 = 23;
-const COPY_CHUNK_BYTES: usize = 8 << 20;
 
 pub struct Residency {
     bits: Vec<AtomicU64>,
@@ -94,19 +93,6 @@ impl Residency {
         self.bits.iter().for_each(|w| w.store(0, Ordering::Relaxed));
         self.bytes.store(0, Ordering::Relaxed);
     }
-
-    pub fn copy_released(src: &MmapMut, dst: &mut MmapMut, len: usize) {
-        let mut off = 0;
-        while off < len {
-            let end = (off + COPY_CHUNK_BYTES).min(len);
-            dst[off..end].copy_from_slice(&src[off..end]);
-            unsafe {
-                let _ = src.unchecked_advise_range(UncheckedAdvice::DontNeed, off, end - off);
-                let _ = dst.unchecked_advise_range(UncheckedAdvice::DontNeed, off, end - off);
-            }
-            off = end;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -144,21 +130,5 @@ mod tests {
         assert_eq!(r.estimate(), UNIT_BYTES);
         r.forget();
         assert_eq!(r.estimate(), 0);
-    }
-
-    #[test]
-    fn copy_released_copies_every_byte() {
-        let ((_a, mut src), (_b, mut dst)) =
-            (maps(COPY_CHUNK_BYTES + 4096), maps(COPY_CHUNK_BYTES + 8192));
-        src.iter_mut()
-            .enumerate()
-            .for_each(|(i, b)| *b = (i % 251) as u8);
-        Residency::copy_released(&src, &mut dst, src.len());
-        assert!(src.iter().zip(dst.iter()).all(|(a, b)| a == b));
-        release_map(&dst);
-        assert_eq!(
-            dst[COPY_CHUNK_BYTES + 5],
-            ((COPY_CHUNK_BYTES + 5) % 251) as u8
-        );
     }
 }

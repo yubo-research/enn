@@ -14,8 +14,6 @@ pub struct MetricSnapshot {
     #[pyo3(get)]
     pub num_rescales: usize,
     #[pyo3(get)]
-    pub num_rebuilds: usize,
-    #[pyo3(get)]
     pub heldout_gain: Option<f64>,
     #[pyo3(get)]
     pub gain_se: Option<f64>,
@@ -23,8 +21,6 @@ pub struct MetricSnapshot {
     pub uses_learned_metric: bool,
     #[pyo3(get)]
     pub weights: Vec<f64>,
-    #[pyo3(get)]
-    pub built: Vec<f64>,
 }
 
 #[pyfunction]
@@ -33,27 +29,23 @@ pub fn metric_snapshot(model: PyRef<'_, PyEpistemicNearestNeighbors>) -> Option<
         num_seen: snap.num_seen,
         num_refits: snap.counters.num_refits,
         num_rescales: snap.counters.num_rescales,
-        num_rebuilds: snap.counters.num_rebuilds,
         heldout_gain: snap.heldout_gain,
         gain_se: snap.gain_se,
         uses_learned_metric: snap.uses_learned,
         weights: snap.weights,
-        built: snap.built,
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (model, weights, rebuild_drift=None))]
 pub fn metric_set_weights(
     mut model: PyRefMut<'_, PyEpistemicNearestNeighbors>,
     weights: PyReadonlyArray1<f64>,
-    rebuild_drift: Option<f64>,
-) -> PyResult<bool> {
+) -> PyResult<()> {
     let w = weights.as_array();
     let flat: Vec<f64> = w.iter().copied().collect();
     model
         .inner
-        .metric_set_weights(&flat, rebuild_drift)
+        .metric_set_weights(&flat)
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
@@ -153,20 +145,6 @@ pub fn sobol_index<'py>(
 }
 
 #[pyfunction]
-pub fn weight_drift(weights: PyReadonlyArray1<f64>, built: PyReadonlyArray1<f64>) -> PyResult<f64> {
-    let w: Vec<f64> = weights.as_array().iter().copied().collect();
-    let b: Vec<f64> = built.as_array().iter().copied().collect();
-    if w.len() != b.len() {
-        return Err(PyValueError::new_err(format!(
-            "weights length {} != built length {}",
-            w.len(),
-            b.len()
-        )));
-    }
-    Ok(ennbo::metric_auto::weight_drift(&w, &b))
-}
-
-#[pyfunction]
 pub fn auto_uses_learned_metric(heldout_gain: f64) -> bool {
     ennbo::metric_auto::auto_uses_learned_metric(heldout_gain)
 }
@@ -181,11 +159,10 @@ pub fn metric_tied(model: PyRef<'_, PyEpistemicNearestNeighbors>) -> PyResult<Ve
 }
 
 #[pyfunction]
-#[pyo3(signature = (model, refit_growth=None, rebuild_drift=None, seed=None, reservoir_capacity=None, tied_dims=None))]
+#[pyo3(signature = (model, refit_growth=None, seed=None, reservoir_capacity=None, tied_dims=None))]
 pub fn metric_configure(
     mut model: PyRefMut<'_, PyEpistemicNearestNeighbors>,
     refit_growth: Option<f64>,
-    rebuild_drift: Option<f64>,
     seed: Option<i64>,
     reservoir_capacity: Option<usize>,
     tied_dims: Option<Vec<Vec<usize>>>,
@@ -213,7 +190,7 @@ pub fn metric_configure(
     }
     model
         .inner
-        .metric_configure(refit_growth, rebuild_drift, seed, reservoir_capacity)
+        .metric_configure(refit_growth, seed, reservoir_capacity)
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 

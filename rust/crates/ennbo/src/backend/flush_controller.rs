@@ -342,7 +342,7 @@ mod tests {
             ga.sync_pending_in_place().expect("sync a");
         }
         write_backend(b.data())
-            .ensure_index_sync(false, &ndarray::Array1::ones(3))
+            .ensure_index_sync()
             .expect("ensure b");
 
         let q = Array2::from_shape_fn((4, 3), |(i, j)| ((i + 2) + j) as f64);

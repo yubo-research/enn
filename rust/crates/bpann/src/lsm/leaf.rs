@@ -1,7 +1,5 @@
-use std::collections::BinaryHeap;
-
 use crate::lsm::quant;
-use crate::ordered::OrderedFloat;
+use crate::lsm::topk::{Bounds, TopK};
 
 pub const PAGE_SIZE: usize = 4096;
 const MIN_LEAF_ROWS: usize = 32;
@@ -101,107 +99,6 @@ impl RowBatch {
         self.ids.clear();
         self.xs.clear();
         self.ys.clear();
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct TopKItem {
-    pub dist: OrderedFloat<f64>,
-    pub row_id: u32,
-    pub y: Vec<f64>,
-}
-
-impl PartialEq for TopKItem {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist == other.dist && self.row_id == other.row_id
-    }
-}
-impl Eq for TopKItem {}
-
-impl PartialOrd for TopKItem {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TopKItem {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.dist
-            .cmp(&other.dist)
-            .then_with(|| self.row_id.cmp(&other.row_id))
-    }
-}
-
-pub struct TopK {
-    pub k: usize,
-    heap: BinaryHeap<TopKItem>,
-}
-
-impl TopK {
-    pub fn new(k: usize) -> Self {
-        Self {
-            k,
-            heap: BinaryHeap::with_capacity(k + 1),
-        }
-    }
-
-    #[inline]
-    pub fn is_full(&self) -> bool {
-        self.heap.len() >= self.k
-    }
-
-    pub fn limit(&self) -> f64 {
-        if self.heap.len() < self.k {
-            f64::INFINITY
-        } else {
-            self.heap.peek().map_or(f64::INFINITY, |p| p.dist.0)
-        }
-    }
-
-    #[inline]
-    pub fn offer(&mut self, row_id: u32, dist: f64, y: &[f64]) {
-        let key = (OrderedFloat(dist), row_id);
-        if self.heap.len() < self.k {
-            if !self.contains(row_id) {
-                self.heap.push(TopKItem {
-                    dist: key.0,
-                    row_id,
-                    y: y.to_vec(),
-                });
-            }
-            return;
-        }
-        let beats_worst = self
-            .heap
-            .peek()
-            .is_some_and(|worst| key < (worst.dist, worst.row_id));
-        if !beats_worst || self.contains(row_id) {
-            return;
-        }
-        if let Some(mut worst) = self.heap.peek_mut() {
-            worst.dist = key.0;
-            worst.row_id = row_id;
-            worst.y.clear();
-            worst.y.extend_from_slice(y);
-        }
-    }
-
-    fn contains(&self, row_id: u32) -> bool {
-        self.heap.iter().any(|it| it.row_id == row_id)
-    }
-
-    pub fn into_sorted(self) -> Vec<(u32, f64, Vec<f64>)> {
-        let mut out: Vec<(u32, f64, Vec<f64>)> = self
-            .heap
-            .into_iter()
-            .map(|it| (it.row_id, it.dist.0, it.y))
-            .collect();
-        out.sort_by(|a, b| {
-            OrderedFloat(a.1)
-                .cmp(&OrderedFloat(b.1))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        out
     }
 }
 
@@ -343,6 +240,30 @@ fn coded_sq_dist(coded: &[u8], rel_query: &[f64], step: &[f64]) -> f64 {
     dist
 }
 
+fn leaf_frame(
+    buf: &[u8],
+    query: &[f64],
+    inv_scale: &[f64],
+    qr: &mut [f64],
+    st: &mut [f64],
+) -> (f64, f64) {
+    let d = qr.len();
+    let mut box_lb = 0.0f64;
+    let mut err2 = 0.0f64;
+    for j in 0..d {
+        let c = get_f64(buf, 4 + j * 8);
+        let h = get_f64(buf, 4 + d * 8 + j * 8);
+        let s = inv_scale[j];
+        let rel = (query[j] - c) * s;
+        let gap = (rel.abs() - h * s).max(0.0);
+        box_lb += gap * gap;
+        qr[j] = rel;
+        st[j] = quant::step(h) * s;
+        err2 += st[j] * st[j];
+    }
+    (box_lb, quant::leaf_dist_err(err2))
+}
+
 #[inline(never)]
 pub fn score_leaf(
     layout: &LeafLayout,
@@ -368,19 +289,8 @@ pub fn score_leaf(
         step_v = vec![0.0f64; d];
         (&mut q_rel_v, &mut step_v)
     };
-    let limit = top.limit();
-    let mut box_lb = 0.0f64;
-    for j in 0..d {
-        let c = get_f64(buf, 4 + j * 8);
-        let h = get_f64(buf, 4 + d * 8 + j * 8);
-        let s = inv_scale[j];
-        let rel = (query[j] - c) * s;
-        let gap = (rel.abs() - h * s).max(0.0);
-        box_lb += gap * gap;
-        qr[j] = rel;
-        st[j] = quant::step(h) * s;
-    }
-    if box_lb > limit {
+    let (box_lb, err) = leaf_frame(buf, query, inv_scale, qr, st);
+    if box_lb > top.limit() {
         return;
     }
     let mut y_buf = [0.0f64; 8];
@@ -389,9 +299,10 @@ pub fn score_leaf(
     for _ in 0..count {
         let row_id = get_u32(buf, off);
         let x_off = off + 4;
-        let limit = top.limit();
+        let admit = Bounds::admit_limit(top.limit(), err);
         let dist = coded_sq_dist(&buf[x_off..x_off + 2 * d], qr, st);
-        if dist <= limit {
+        if dist <= admit {
+            let bounds = Bounds::quantised(dist, err);
             if layout.inline_y {
                 let y_off = x_off + 2 * d;
                 let y_slice: &mut [f64] = if m <= 8 {
@@ -403,9 +314,9 @@ pub fn score_leaf(
                 for (j, yv) in y_slice.iter_mut().enumerate() {
                     *yv = get_f64(buf, y_off + j * 8);
                 }
-                top.offer(row_id, dist, y_slice);
+                top.offer_bounded(row_id, bounds, y_slice);
             } else {
-                top.offer(row_id, dist, &[]);
+                top.offer_bounded(row_id, bounds, &[]);
             }
         }
         off += layout.row_bytes;

@@ -1,13 +1,12 @@
 pub mod bpann_backend;
 pub mod distance;
 pub mod error;
-pub mod index;
 pub mod lsm;
-pub mod merge;
 pub mod metric;
 pub mod mmap_store;
 pub mod observation;
 pub mod ordered;
+pub mod residency;
 pub mod store_file;
 pub mod tuning;
 
@@ -16,27 +15,17 @@ pub use bpann_backend::{
     DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
 };
 pub use error::BpannError;
-pub use index::{BpannIndex, IncrementalIndex};
-pub use merge::{
-    bpann_apply_exclude_nearest, bpann_merge_topk_candidates, merge_topk_precomputed_dist,
-    merge_topk_precomputed_dist_with_self,
-};
 pub use observation::{bpann_remove_store, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 pub use ordered::OrderedF32;
 pub use store_file::{
     bpann_lock_store, bpann_read_json, bpann_replace_json_text, bpann_write_json,
 };
-pub use tuning::{
-    clear_tuning_provider, current_tuning, set_tuning_provider, BpannTuning,
-    DEFAULT_EXHAUSTIVE_SEARCH_ROW_LIMIT, DEFAULT_SKIP_REFINEMENT_ROW_LIMIT,
-    DEFAULT_STRUCTURED_BUILD_ROW_LIMIT, INDEX_COMPACT_FRAGMENT_MAX_MIN,
-};
+pub use tuning::{clear_tuning_provider, current_tuning, set_tuning_provider, BpannTuning};
 
 #[cfg(test)]
 mod acceptance_tests {
     use super::*;
     use crate::distance::row_sq_l2;
-    use crate::index::bpann_mean_recall_at_k;
     use ndarray::{array, Array1, Array2};
     use rand::Rng;
     use rand::SeedableRng;
@@ -46,11 +35,6 @@ mod acceptance_tests {
     use tempfile::TempDir;
 
     const DATA_SEED: u64 = 42;
-    const QUERY_SEED: u64 = 1;
-    const N: usize = 128;
-    const D: usize = 32;
-    const K: usize = 10;
-    const NUM_RECALL_QUERIES: usize = 5;
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -61,13 +45,6 @@ mod acceptance_tests {
         let x: Array2<f64> = Array2::from_shape_fn((n, d), |_| rng.gen::<f64>());
         let y: Array2<f64> = Array2::from_shape_fn((n, 1), |_| rng.gen::<f64>());
         (x, y)
-    }
-
-    fn synthetic_f32(n: usize, d: usize, seed: u64) -> Vec<Vec<f32>> {
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        (0..n)
-            .map(|_| (0..d).map(|_| rng.gen::<f32>()).collect())
-            .collect()
     }
 
     #[test]
@@ -174,7 +151,7 @@ mod acceptance_tests {
     fn test_search_returns_correct_shapes() {
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(32, 8, 1);
-        let mut b = BpannBackend::new(dir.path().to_path_buf(), x, y, None, false, Array1::ones(8))
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x, y, None)
             .unwrap();
         b.ensure_index_sync().unwrap();
         let queries = Array2::zeros((3, 8));
@@ -209,8 +186,6 @@ mod acceptance_tests {
             x.clone(),
             y,
             None,
-            false,
-            Array1::ones(8),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();
@@ -319,8 +294,6 @@ mod acceptance_tests {
             x.clone(),
             y,
             None,
-            false,
-            Array1::ones(6),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();
@@ -423,23 +396,6 @@ mod acceptance_tests {
     }
 
     #[test]
-    fn test_cp0_bpann_ram_recall() {
-        let vectors = synthetic_f32(N, D, DATA_SEED);
-        let queries = synthetic_f32(NUM_RECALL_QUERIES, D, QUERY_SEED);
-        let dir = TempDir::new().unwrap();
-        let index = BpannIndex::build_from_vectors(
-            &vectors,
-            D,
-            crate::index::DEFAULT_LEAF_CAPACITY,
-            0,
-            dir.path().join("index"),
-        )
-        .unwrap();
-        let recall = bpann_mean_recall_at_k(&vectors, &queries, K, &index);
-        assert!(recall >= 0.90, "recall@10 = {recall}");
-    }
-
-    #[test]
     fn test_search_scaled_l2_consistent_with_enn() {
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(16, 4, 5);
@@ -449,10 +405,9 @@ mod acceptance_tests {
             x.clone(),
             y,
             None,
-            true,
-            scale.clone(),
         )
         .unwrap();
+        b.rescale_metric(&scale).unwrap();
         b.ensure_index_sync().unwrap();
         let q = x.row(0);
         let (d, idx) = b
@@ -493,10 +448,9 @@ mod acceptance_tests {
             array![[0.0, 0.0], [10.0, 10.0]],
             array![[0.0], [1.0]],
             None,
-            true,
-            scale.clone(),
         )
         .unwrap();
+        b.rescale_metric(&scale).unwrap();
         b.ensure_index_sync().unwrap();
 
         b.append_rows(
@@ -518,8 +472,6 @@ mod acceptance_tests {
             array![[0.0, 0.0], [1.0, 0.0]],
             array![[0.0], [1.0]],
             None,
-            false,
-            Array1::ones(2),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();
@@ -538,8 +490,6 @@ mod acceptance_tests {
             array![[0.0, 0.0], [1.0, 0.0]],
             array![[0.0], [1.0]],
             None,
-            false,
-            Array1::ones(2),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();
@@ -562,8 +512,6 @@ mod acceptance_tests {
             array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             array![[0.0], [1.0], [2.0]],
             None,
-            false,
-            Array1::ones(2),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();
@@ -880,8 +828,6 @@ mod acceptance_tests {
             x.clone(),
             y,
             None,
-            false,
-            Array1::ones(d),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();
@@ -911,8 +857,6 @@ mod acceptance_tests {
             x.clone(),
             y,
             None,
-            false,
-            Array1::ones(d),
         )
         .unwrap();
         b.ensure_index_sync().unwrap();

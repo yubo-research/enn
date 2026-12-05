@@ -4,8 +4,6 @@ import numpy as np
 
 from enn import _rust
 
-DEFAULT_REBUILD_DRIFT = float(_rust.DEFAULT_REBUILD_DRIFT)
-DRIFT_WEIGHT_FLOOR = float(_rust.DRIFT_WEIGHT_FLOOR)
 AUTO_MIN_HELDOUT_GAIN = float(_rust.AUTO_MIN_HELDOUT_GAIN)
 AUTO_RESERVOIR_CAPACITY = int(_rust.AUTO_RESERVOIR_CAPACITY)
 AUTO_K = int(_rust.AUTO_K)
@@ -22,7 +20,6 @@ class MBPANNMetric:
         self,
         model,
         *,
-        rebuild_drift: float | None = None,
         refit_growth: float | None = None,
         tied_dims=None,
         seed: int | None = None,
@@ -33,7 +30,6 @@ class MBPANNMetric:
         _rust.metric_configure(
             self._inner,
             None if refit_growth is None else float(refit_growth),
-            None if rebuild_drift is None else float(rebuild_drift),
             None if seed is None else int(seed),
             None if reservoir_capacity is None else int(reservoir_capacity),
             groups,
@@ -55,11 +51,5 @@ class MBPANNMetric:
     def weights(self) -> np.ndarray:
         return np.asarray(self._snapshot().weights, dtype=float)
 
-    def set_weights(self, weights: np.ndarray) -> bool:
-        w = np.asarray(weights, dtype=float)
-        return bool(_rust.metric_set_weights(self._inner, w, None))
-
-    def drift(self, weights: np.ndarray) -> float:
-        w = np.asarray(weights, dtype=float)
-        built = np.asarray(self._snapshot().built, dtype=float)
-        return float(_rust.weight_drift(w, built))
+    def set_weights(self, weights: np.ndarray) -> None:
+        _rust.metric_set_weights(self._inner, np.asarray(weights, dtype=float))

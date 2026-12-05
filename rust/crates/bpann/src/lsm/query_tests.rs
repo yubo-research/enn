@@ -26,7 +26,7 @@ fn disjoint_region_runs_route_by_bbox_and_survive_reopen() {
     }
     train_x.mmap_append(&x1.view()).unwrap();
     train_y.mmap_append(&y1.view()).unwrap();
-    idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+    idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
         .unwrap();
 
     let mut x2 = Array2::zeros((600, d));
@@ -38,21 +38,21 @@ fn disjoint_region_runs_route_by_bbox_and_survive_reopen() {
     }
     train_x.mmap_append(&x2.view()).unwrap();
     train_y.mmap_append(&y2.view()).unwrap();
-    idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+    idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
         .unwrap();
 
     let q = Array2::from_shape_vec((2, d), vec![0.05, 0.0, 100.03, 0.0]).unwrap();
     let res = idx
-        .search(&train_x, &train_y, &q.view(), 3, false, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 3, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
     assert!(res.indices[[0, 0]] < 1200);
     assert!(res.indices[[1, 0]] >= 1200);
 
-    idx.persist(false, &scale).unwrap();
+    idx.persist(&crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
     let res2 = reopened
-        .search(&train_x, &train_y, &q.view(), 3, false, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 3, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
     assert!(res2.indices[[0, 0]] < 1200);
     assert!(res2.indices[[1, 0]] >= 1200);
@@ -79,7 +79,7 @@ fn lnn_memory_runs_survive_persist_and_reopen() {
         let y = Array2::from_shape_fn((1000, m), |_| next());
         train_x.mmap_append(&x.view()).unwrap();
         train_y.mmap_append(&y.view()).unwrap();
-        idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+        idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
             .unwrap();
     }
     let runs = idx.all_runs();
@@ -87,15 +87,15 @@ fn lnn_memory_runs_survive_persist_and_reopen() {
     assert!(runs.iter().all(|r| r.is_in_memory() == (r.num_rows <= crate::lsm::profile::MEMORY_RUN_ROWS)));
     let q = Array2::from_shape_fn((40, d), |_| next());
     let before = idx
-        .search(&train_x, &train_y, &q.view(), 5, false, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 5, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
-    idx.persist(false, &scale).unwrap();
+    idx.persist(&crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
     let mut reopened =
         LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
     assert!(reopened.all_runs().iter().all(|r| !r.is_in_memory()));
     let after = reopened
-        .search(&train_x, &train_y, &q.view(), 5, false, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 5, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
     assert_eq!(before.indices, after.indices);
 }
@@ -121,17 +121,17 @@ fn batched_routing_answers_each_query_as_a_smaller_batch_would() {
         let y = Array2::from_shape_fn((1500, m), |_| next());
         train_x.mmap_append(&x.view()).unwrap();
         train_y.mmap_append(&y.view()).unwrap();
-        idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+        idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
             .unwrap();
     }
     let q = Array2::from_shape_fn((64, d), |_| next());
     let all = idx
-        .search(&train_x, &train_y, &q.view(), 5, false, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 5, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
     for half in 0..2 {
         let part = q.slice(ndarray::s![half * 32..(half + 1) * 32, ..]).to_owned();
         let res = idx
-            .search(&train_x, &train_y, &part.view(), 5, false, false, &scale)
+            .search(&train_x, &train_y, &part.view(), 5, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
             .unwrap();
         for r in 0..32 {
             assert_eq!(res.indices.row(r), all.indices.row(half * 32 + r));
@@ -176,7 +176,7 @@ fn query_landing_in_an_empty_leaf_still_gets_k_neighbours() {
         train_x: &train_x,
         train_y: &train_y,
         indexed_rows: 50,
-        metric: &crate::distance::ScaledMetric::new(false, &[1.0, 1.0], 2),
+        metric: &crate::distance::ScaledMetric::unscaled(2),
         leaf_budget: 1,
     };
     let q = Array2::from_shape_vec((20, d), (0..40).map(|i| 0.6 + 0.01 * i as f64).collect())
@@ -202,18 +202,18 @@ fn lnn_profile_persists_and_compacts_with_lnn_fan_in() {
     let y = Array2::from_shape_fn((640, m), |(i, _)| (i as f64) * 0.01);
     train_x.mmap_append(&x.view()).unwrap();
     train_y.mmap_append(&y.view()).unwrap();
-    idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+    idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
         .unwrap();
     let fan_in = crate::lsm::profile::FAN_IN;
     assert!(idx.levels.first().map_or(0, Vec::len) < fan_in);
     assert!(idx.levels.len() >= 2 || !idx.compactions.is_empty());
-    idx.persist(false, &scale).unwrap();
+    idx.persist(&crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
 
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
     let q = Array2::from_shape_vec((1, d), vec![0.25, 0.25, 0.25]).unwrap();
     let res = reopened
-        .search(&train_x, &train_y, &q.view(), 5, false, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 5, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
     assert_eq!(res.indices.ncols(), 5);
     assert!(res.y_neighbors.is_some());
@@ -246,10 +246,10 @@ fn exclude_nearest_drops_own_row_even_when_a_lower_id_twin_ties_it() {
     }
     train_x.mmap_append(&x.view()).unwrap();
     train_y.mmap_append(&y.view()).unwrap();
-    idx.sync_from_stores(&train_x, &train_y, false, &scale, n).unwrap();
+    idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), n).unwrap();
     let q = Array2::from_shape_fn((pairs.len(), d), |(r, c)| x[[pairs[r].1, c]]);
     let res = idx
-        .search(&train_x, &train_y, &q.view(), 3, true, false, &scale)
+        .search(&train_x, &train_y, &q.view(), 3, true, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
     for (r, &(low, high, eps)) in pairs.iter().enumerate() {
         let row: Vec<i64> = res.indices.row(r).to_vec();
@@ -284,7 +284,7 @@ fn each_row_gets_the_same_neighbours_at_every_batch_size() {
         let y = Array2::from_shape_fn((1500, m), |_| next());
         train_x.mmap_append(&x.view()).unwrap();
         train_y.mmap_append(&y.view()).unwrap();
-        idx.sync_from_stores(&train_x, &train_y, false, &scale, train_x.nrows)
+        idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
             .unwrap();
     }
     let q = Array2::from_shape_fn((40, d), |_| next());
@@ -293,7 +293,7 @@ fn each_row_gets_the_same_neighbours_at_every_batch_size() {
         .map(|r| {
             let one = q.slice(ndarray::s![r..r + 1, ..]).to_owned();
             let res = idx
-                .search(&train_x, &train_y, &one.view(), k, false, false, &scale)
+                .search(&train_x, &train_y, &one.view(), k, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
                 .unwrap();
             res.indices.row(0).to_vec()
         })
@@ -301,7 +301,7 @@ fn each_row_gets_the_same_neighbours_at_every_batch_size() {
     for batch in [8, 9, 40] {
         let part = q.slice(ndarray::s![..batch, ..]).to_owned();
         let res = idx
-            .search(&train_x, &train_y, &part.view(), k, false, false, &scale)
+            .search(&train_x, &train_y, &part.view(), k, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
             .unwrap();
         for (r, want) in alone.iter().take(batch).enumerate() {
             assert_eq!(&res.indices.row(r).to_vec(), want, "row {r} in a batch of {batch}");
@@ -342,7 +342,7 @@ fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
         let y = Array2::from_shape_fn((2000, m), |_| next());
         tx.mmap_append(&x.view()).unwrap();
         ty.mmap_append(&y.view()).unwrap();
-        idx.sync_from_stores(tx, ty, true, s, tx.nrows).unwrap();
+        idx.sync_from_stores(tx, ty, &crate::distance::ScaledMetric::scaled(s), tx.nrows).unwrap();
     };
     for _ in 0..2 {
         add(&mut idx, &mut train_x, &mut train_y, &old_scale, &mut next);
@@ -351,7 +351,7 @@ fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
     let q = Array2::from_shape_fn((30, d), |_| next());
     let check = |idx: &LsmKdIndex, label: &str| {
         let res = idx
-            .search(&train_x, &train_y, &q.view(), k, false, true, &new_scale)
+            .search(&train_x, &train_y, &q.view(), k, false, &crate::distance::ScaledMetric::scaled(&new_scale))
             .unwrap();
         for r in 0..q.nrows() {
             let want = brute_knn(&train_x, q.row(r).as_slice().unwrap(), &new_scale, k);
@@ -359,7 +359,7 @@ fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
         }
     };
     check(&idx, "after scale change and add");
-    idx.persist(true, &new_scale).unwrap();
+    idx.persist(&crate::distance::ScaledMetric::scaled(&new_scale)).unwrap();
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
     check(&reopened, "after reopen");
@@ -378,8 +378,8 @@ fn manifest_adoption_follows_name_version_and_staging_rules() {
     train_y.mmap_append(&Array2::zeros((700, m)).view()).unwrap();
     let idx_dir = dir.path().join("idx");
     let mut idx = LsmKdIndex::new(idx_dir.clone(), d, m);
-    idx.sync_from_stores(&train_x, &train_y, false, &[1.0; 2], 700).unwrap();
-    idx.persist(false, &[1.0; 2]).unwrap();
+    idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(2), 700).unwrap();
+    idx.persist(&crate::distance::ScaledMetric::unscaled(2)).unwrap();
     let manifest = idx_dir.join(crate::lsm::MANIFEST_FILE);
     let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
     assert!(!idx_dir.join("header.json").exists(), "the manifest is the only metadata file");

@@ -12,8 +12,6 @@ pub(crate) use state::{
     AutoMetricState, METRIC_STATE_FILE, RESERVOIR_ROWS_FILE, RESERVOIR_STATE_FILE,
 };
 
-pub const DEFAULT_REBUILD_DRIFT: f64 = std::f64::consts::LN_2;
-pub const DRIFT_WEIGHT_FLOOR: f64 = 9.210_340_371_976_184;
 pub const AUTO_MIN_HELDOUT_GAIN: f64 = 0.0;
 pub const AUTO_SWITCH_Z: f64 = 3.0;
 pub const AUTO_RESERVOIR_CAPACITY: usize = 10_000;
@@ -38,15 +36,6 @@ impl MetricLearning {
     }
 }
 
-fn floored_log(w: &[f64]) -> Vec<f64> {
-    let log_w: Vec<f64> = w.iter().map(|v| v.ln()).collect();
-    let max = log_w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    log_w
-        .into_iter()
-        .map(|v| v.max(max - DRIFT_WEIGHT_FLOOR))
-        .collect()
-}
-
 pub(crate) fn release_free_heap() {
     #[cfg(target_os = "linux")]
     {
@@ -57,16 +46,6 @@ pub(crate) fn release_free_heap() {
             malloc_trim(0);
         }
     }
-}
-
-pub fn weight_drift(weights: &[f64], built: &[f64]) -> f64 {
-    let a = floored_log(weights);
-    let b = floored_log(built);
-    0.5 * a
-        .iter()
-        .zip(b.iter())
-        .map(|(u, v)| (u - v).abs())
-        .fold(0.0, f64::max)
 }
 
 pub fn auto_uses_learned_metric(heldout_gain: f64) -> bool {
@@ -163,7 +142,6 @@ fn fit_metric(
 pub struct MetricCounters {
     pub num_refits: usize,
     pub num_rescales: usize,
-    pub num_rebuilds: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -174,20 +152,16 @@ pub struct MetricSnapshot {
     pub gain_se: Option<f64>,
     pub uses_learned: bool,
     pub weights: Vec<f64>,
-    pub built: Vec<f64>,
 }
 
 pub struct ScaleUpdate {
     pub x_scale: Vec<f64>,
-    pub rebuild: bool,
 }
 
 pub struct AutoMetric {
     rows: RowReservoir,
     tied: Vec<Vec<usize>>,
     weights: Vec<f64>,
-    built: Vec<f64>,
-    pub rebuild_drift: f64,
     refit_growth: f64,
     next_refit: usize,
     pub heldout_gain: Option<f64>,
@@ -214,8 +188,6 @@ impl AutoMetric {
             rows: RowReservoir::new(AUTO_RESERVOIR_CAPACITY, num_dim, num_outputs, seed)?,
             tied,
             weights: vec![1.0; num_dim],
-            built: vec![1.0; num_dim],
-            rebuild_drift: DEFAULT_REBUILD_DRIFT,
             refit_growth: AUTO_REFIT_GROWTH,
             next_refit: MIN_DEPENDENCE_ROWS,
             heldout_gain: None,
@@ -234,7 +206,6 @@ impl AutoMetric {
     pub fn configure(
         &mut self,
         refit_growth: Option<f64>,
-        rebuild_drift: Option<f64>,
         seed: Option<u64>,
         capacity: Option<usize>,
     ) -> Result<(), ENNError> {
@@ -242,13 +213,6 @@ impl AutoMetric {
             if growth <= 1.0 {
                 return Err(ENNError::InvalidParameter(format!(
                     "refit_growth must be > 1, got {growth}"
-                )));
-            }
-        }
-        if let Some(drift) = rebuild_drift {
-            if drift.is_nan() || drift < 0.0 {
-                return Err(ENNError::InvalidParameter(format!(
-                    "rebuild_drift must be >= 0, got {drift}"
                 )));
             }
         }
@@ -260,9 +224,6 @@ impl AutoMetric {
         }
         if let Some(growth) = refit_growth {
             self.reschedule_refit(growth);
-        }
-        if let Some(drift) = rebuild_drift {
-            self.rebuild_drift = drift;
         }
         Ok(())
     }
@@ -287,10 +248,6 @@ impl AutoMetric {
         &self.weights
     }
 
-    pub fn built(&self) -> &[f64] {
-        &self.built
-    }
-
     pub fn num_seen(&self) -> usize {
         self.rows.num_seen()
     }
@@ -307,7 +264,6 @@ impl AutoMetric {
             gain_se: self.gain_se,
             uses_learned: self.uses_learned_metric(),
             weights: self.weights.clone(),
-            built: self.built.clone(),
         }
     }
 
@@ -323,16 +279,10 @@ impl AutoMetric {
                 "weights must be finite, > 0, and match the dimension".into(),
             ));
         }
-        let rebuild = weight_drift(weights, &self.built) > self.rebuild_drift;
         let x_scale: Vec<f64> = weights.iter().map(|w| 1.0 / w.sqrt()).collect();
         self.weights = weights.to_vec();
-        if rebuild {
-            self.built = weights.to_vec();
-            self.counters.num_rebuilds += 1;
-        } else {
-            self.counters.num_rescales += 1;
-        }
-        Ok(ScaleUpdate { x_scale, rebuild })
+        self.counters.num_rescales += 1;
+        Ok(ScaleUpdate { x_scale })
     }
 
     fn confirming(&self) -> Option<&PrevFit> {
@@ -433,20 +383,19 @@ mod tests {
     fn configure_updates_growth_seed_and_capacity_before_replacement() {
         let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
         metric
-            .configure(Some(3.0), Some(0.25), Some(7), Some(4))
+            .configure(Some(3.0), Some(7), Some(4))
             .unwrap();
         assert_eq!(metric.refit_growth, 3.0);
-        assert_eq!(metric.rebuild_drift, 0.25);
         assert_eq!(metric.seed(), 7);
         assert_eq!(metric.capacity(), 4);
         assert!(metric
-            .configure(Some(3.0), Some(0.25), Some(7), Some(0))
+            .configure(Some(3.0), Some(7), Some(0))
             .is_err());
         metric
             .observe(&[0.0, 1.0, 0.2, 0.3], &[0.0, 1.0], 2)
             .unwrap();
         assert!(metric
-            .configure(Some(3.0), Some(0.25), Some(7), Some(1))
+            .configure(Some(3.0), Some(7), Some(1))
             .is_err());
     }
 
@@ -462,11 +411,11 @@ mod tests {
         let fits = metric.counters.num_refits;
         assert!(fits >= 1);
         let pending = metric.next_refit;
-        metric.configure(Some(1e12), None, None, None).unwrap();
+        metric.configure(Some(1e12), None, None).unwrap();
         assert!(metric.next_refit > 1000 * pending);
         metric.observe(&x, &y, n).unwrap();
         assert_eq!(metric.counters.num_refits, fits);
-        metric.configure(Some(2.0), None, None, None).unwrap();
+        metric.configure(Some(2.0), None, None).unwrap();
         assert!(metric.next_refit >= MIN_DEPENDENCE_ROWS);
     }
 
@@ -475,15 +424,13 @@ mod tests {
         let mut metric = AutoMetric::new(2, 1, vec![], 4).unwrap();
         let seed = metric.seed();
         let capacity = metric.capacity();
-        let drift = metric.rebuild_drift;
-        metric.configure(Some(3.0), None, None, None).unwrap();
+        metric.configure(Some(3.0), None, None).unwrap();
         assert_eq!(metric.refit_growth, 3.0);
-        assert_eq!(metric.rebuild_drift, drift);
         assert_eq!(metric.seed(), seed);
         assert_eq!(metric.capacity(), capacity);
-        metric.configure(None, Some(0.1), None, None).unwrap();
+        metric.configure(None, Some(seed + 1), None).unwrap();
         assert_eq!(metric.refit_growth, 3.0);
-        assert_eq!(metric.seed(), seed);
+        assert_eq!(metric.seed(), seed + 1);
         assert_eq!(metric.capacity(), capacity);
     }
 
@@ -555,7 +502,7 @@ mod tests {
 
     fn metric_past_capacity(prev: PrevFit, learned: bool) -> (AutoMetric, MetricFit) {
         let mut metric = AutoMetric::new(3, 1, vec![], 5).unwrap();
-        metric.configure(None, None, None, Some(200)).unwrap();
+        metric.configure(None, None, Some(200)).unwrap();
         let (x, y) = one_axis_stream(300, 0);
         for i in 0..300 {
             metric.rows.push_row(&x[3 * i..3 * i + 3], &y[i..i + 1]);

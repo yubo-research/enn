@@ -9,8 +9,6 @@ from enn.enn.mbpann import (
     AUTO_MIN_HELDOUT_GAIN,
     AUTO_REFIT_GROWTH,
     AUTO_RESERVOIR_CAPACITY,
-    DEFAULT_REBUILD_DRIFT,
-    DRIFT_WEIGHT_FLOOR,
     MBPANNMetric,
     auto_uses_learned_metric,
 )
@@ -46,12 +44,13 @@ def test_metric_learning_enum_names() -> None:
     assert [s.name for s in ENNMetricLearning] == ["NONE", "AUTO"]
 
 
-def test_set_weights_rescales_or_rebuilds_and_neighbors_follow_metric(tmp_path) -> None:
+def test_set_weights_rescales_and_neighbors_follow_metric(tmp_path) -> None:
     x, _y, model = _model(tmp_path)
     metric = model.metric
-    assert metric.set_weights(np.array([4.0, 1.0, 0.1])) is True
-    assert metric.set_weights(np.array([4.0, 1.0, 0.12])) is False
-    assert (metric.num_rebuilds, metric.num_rescales) == (1, 1)
+    assert metric.set_weights(np.array([4.0, 1.0, 0.1])) is None
+    metric.set_weights(np.array([4.0, 1.0, 0.12]))
+    assert metric.num_rescales == 2
+    assert not hasattr(metric, "num_rebuilds")
     np.testing.assert_allclose(metric.weights, [4.0, 1.0, 0.12])
     model.add(*_data(40, seed=1))
     x_all = np.vstack([x, _data(40, seed=1)[0]])
@@ -61,36 +60,16 @@ def test_set_weights_rescales_or_rebuilds_and_neighbors_follow_metric(tmp_path) 
     )
 
 
-def test_drift_threshold_extremes(tmp_path) -> None:
+def test_retired_rebuild_drift_option_is_rejected(tmp_path) -> None:
     _, _, model = _model(tmp_path)
-    always = MBPANNMetric(model, rebuild_drift=0.0)
+    with pytest.raises(TypeError, match="rebuild_drift"):
+        MBPANNMetric(model, rebuild_drift=0.3)
     with pytest.raises(AttributeError, match="missing_field"):
-        always.__getattr__("missing_field")
-    assert always.set_weights(np.array([1.0, 1.0, 1.01])) is True
-    # A later view that sets no fields must keep the drift threshold at 0.
-    again = MBPANNMetric(model)
-    assert again.set_weights(np.array([1.0, 1.0, 1.02])) is True
-    never = MBPANNMetric(model, rebuild_drift=np.inf)
-    assert never.set_weights(np.array([1e4, 1.0, 1e-4])) is False
-    assert never.drift(np.array([4.0, 1.0, 1.0])) == pytest.approx(np.log(2.0))
-    assert DEFAULT_REBUILD_DRIFT == pytest.approx(np.log(2.0))
-
-
-def test_drift_ignores_negligible_dimensions(tmp_path) -> None:
-    _, _, model = _model(tmp_path)
-    metric = model.metric
-    assert metric.set_weights(np.array([1e6, 1e6, 1e-5])) is True
-    assert metric.drift(np.array([1e6, 1e6, 1e-3])) == 0.0
-    assert metric.set_weights(np.array([1e6, 1e6, 1e-3])) is False
-    edge = 1e6 * np.exp(-DRIFT_WEIGHT_FLOOR)
-    assert metric.drift(np.array([1e6, 1e6, 4.0 * edge])) == pytest.approx(np.log(2.0))
-    assert metric.drift(np.array([4e6, 1e6, 1e-5])) == pytest.approx(np.log(2.0))
+        MBPANNMetric(model).__getattr__("missing_field")
 
 
 def test_mbpann_metric_validation(tmp_path) -> None:
     _, _, model = _model(tmp_path)
-    with pytest.raises(ValueError, match="rebuild_drift"):
-        MBPANNMetric(model, rebuild_drift=-1.0)
     with pytest.raises(ValueError, match="refit_growth"):
         MBPANNMetric(model, refit_growth=1.0)
     metric = model.metric

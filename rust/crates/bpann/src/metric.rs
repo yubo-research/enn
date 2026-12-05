@@ -1,6 +1,7 @@
 use ndarray::Array1;
 
 use crate::bpann_backend::BpannBackend;
+use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::store_file::{bpann_read_json, bpann_write_json};
 
@@ -22,30 +23,15 @@ impl BpannBackend {
         Ok(())
     }
 
-    fn write_metric_marker(&self) -> Result<(), BpannError> {
-        bpann_write_json(
-            &self.work_dir.join(METRIC_MARKER_FILE),
-            &self.x_scale.to_vec(),
-        )
+    fn write_metric_marker(&self, x_scale: &[f64]) -> Result<(), BpannError> {
+        bpann_write_json(&self.work_dir.join(METRIC_MARKER_FILE), &x_scale.to_vec())
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
         self.validate_metric_scale(x_scale)?;
-        self.scale_x = true;
-        self.x_scale = x_scale.to_owned();
-        self.write_metric_marker()
-    }
-
-    pub fn rebuild_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
-        self.rescale_metric(x_scale)
-    }
-
-    pub fn restore_metric_on_reopen(&mut self) -> Result<bool, BpannError> {
-        let restored = self.load_metric_marker()?;
-        if restored {
-            self.mark_index_stale();
-        }
-        Ok(restored)
+        self.write_metric_marker(x_scale.as_slice().unwrap())?;
+        self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
+        Ok(())
     }
 
     pub(crate) fn load_metric_marker(&mut self) -> Result<bool, BpannError> {
@@ -55,13 +41,12 @@ impl BpannBackend {
         };
         let x_scale = Array1::from(x_scale);
         self.validate_metric_scale(&x_scale)?;
-        self.scale_x = true;
-        self.x_scale = x_scale;
+        self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
         Ok(true)
     }
 
-    pub fn metric_scale(&self) -> Option<&Array1<f64>> {
-        self.scale_x.then_some(&self.x_scale)
+    pub fn metric_scale(&self) -> Option<&[f64]> {
+        self.metric.scale()
     }
 }
 
@@ -95,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn rescale_and_rebuild_give_exact_neighbors_small_n() {
+    fn rescale_before_or_after_the_first_search_gives_exact_neighbors() {
         let x = random_rows(3000, 4, 11);
         let scale = Array1::from(vec![0.2, 1.0, 3.0, 0.7]);
         let q = random_rows(20, 4, 12);
@@ -106,7 +91,7 @@ mod tests {
         let (_, ia) = a.search(&q.view(), 5, false).unwrap();
         let dir_b = TempDir::new().unwrap();
         let mut b = backend_with_rows(&dir_b, &x);
-        b.rebuild_metric(&scale).unwrap();
+        b.rescale_metric(&scale).unwrap();
         let (_, ib) = b.search(&q.view(), 5, false).unwrap();
         assert!(dir_a.path().join(METRIC_MARKER_FILE).exists());
         for r in 0..q.nrows() {
@@ -157,7 +142,7 @@ mod tests {
         let q = random_rows(10, 3, 22);
         let dir = TempDir::new().unwrap();
         let mut b = backend_with_rows(&dir, &x.slice(ndarray::s![..n0, ..]).to_owned());
-        b.rebuild_metric(&Array1::from(scale.to_vec())).unwrap();
+        b.rescale_metric(&Array1::from(scale.to_vec())).unwrap();
         assert_exact_top5(&mut b, &x, n0, &scale, &q);
         let y = Array2::zeros((500, 1));
         let mut n = n0;
@@ -182,18 +167,16 @@ mod tests {
         assert_eq!(b.metric_scale(), None);
         b.rescale_metric(&scale).unwrap();
         drop(b);
-        let mut reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
-        assert!(reopened.restore_metric_on_reopen().unwrap());
-        assert_eq!(reopened.indexed_rows(), 0);
-        assert_eq!(reopened.metric_scale(), Some(&scale));
+        let reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert_eq!(reopened.metric_scale(), Some(scale.as_slice().unwrap()));
+        assert_eq!(reopened.len(), 50);
     }
 
     #[test]
     fn reopen_without_a_learned_metric_restores_nothing() {
         let dir = TempDir::new().unwrap();
         drop(backend_with_rows(&dir, &random_rows(50, 2, 3)));
-        let mut reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
-        assert!(!reopened.restore_metric_on_reopen().unwrap());
+        let reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
         assert_eq!(reopened.metric_scale(), None);
     }
 

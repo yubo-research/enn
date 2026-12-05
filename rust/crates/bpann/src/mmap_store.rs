@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
 use crate::error::BpannError;
-use crate::index::tree_residency::{Residency, DEFAULT_RESIDENT_BUDGET_BYTES};
+use crate::residency::{Residency, DEFAULT_RESIDENT_BUDGET_BYTES};
 
 pub(crate) const MMAP_GROW_ROWS: usize = 64;
 

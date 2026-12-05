@@ -1,7 +1,6 @@
 //! Kiss static coverage: test files must reference private helper names from knn backends.
 
 const DISK_BPANN_SRC: &str = include_str!("../src/disk_bpann/enn_backend.rs");
-const DISK_OBSERVATION_SRC: &str = include_str!("../src/backend/disk_observation.rs");
 const MMAP_COLUMN_STORE_SRC: &str = include_str!("../src/backend/mmap_column_store.rs");
 
 #[test]
@@ -11,7 +10,6 @@ fn kiss_mmap_column_store_helper_names_in_source() {
         "mmap_open_or_create",
         "mmap_append",
         "mmap_row_slice",
-        "mmap_gather",
     ] {
         assert!(
             MMAP_COLUMN_STORE_SRC.contains(name),
@@ -41,15 +39,10 @@ fn kiss_disk_bpann_helper_names_in_source() {
             "missing {name} in disk_bpann/enn_backend.rs"
         );
     }
-    for name in [
-        "append_rows",
-        "train_rows_at",
-        "load_indexed_rows",
-        "mmap_gather",
-    ] {
+    for name in ["append_rows", "train_rows_at", "indexed_rows"] {
         assert!(
-            DISK_BPANN_SRC.contains(name) || DISK_OBSERVATION_SRC.contains(name),
-            "missing {name} in disk bpann/observation sources"
+            DISK_BPANN_SRC.contains(name),
+            "missing {name} in disk_bpann/enn_backend.rs"
         );
     }
 }

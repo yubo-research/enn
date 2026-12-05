@@ -80,7 +80,7 @@ def test_reopen_restores_metric_policy_and_sample(tmp_path):
     model = EpistemicNearestNeighbors(
         x[:1], y[:1], work_dir=tmp_path / "w", weighting=True
     )
-    MBPANNMetric(model, seed=7, reservoir_capacity=500, rebuild_drift=0.3)
+    MBPANNMetric(model, seed=7, reservoir_capacity=500)
     model.add(x[1:], y[1:])
     seen = model.metric.num_seen
     gain = model.metric.heldout_gain
@@ -88,7 +88,7 @@ def test_reopen_restores_metric_policy_and_sample(tmp_path):
     reopened = EpistemicNearestNeighbors.open(tmp_path / "w")
     assert reopened.metric.num_seen == seen == 2000
     assert reopened.metric.heldout_gain == gain
-    MBPANNMetric(reopened, seed=7, reservoir_capacity=500, rebuild_drift=0.3)
+    MBPANNMetric(reopened, seed=7, reservoir_capacity=500)
 
 
 @pytest.mark.parametrize(

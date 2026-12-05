@@ -37,8 +37,6 @@ pub struct EpistemicNearestNeighbors {
     pub(crate) num_obs: usize,
     pub(crate) num_dim: usize,
     pub(crate) num_metrics: usize,
-    pub(crate) scale_x: bool,
-    pub(crate) x_scale: Array1<f64>,
     pub(crate) y_scale: Array1<f64>,
     pub(crate) y_bounds: Array2<f64>,
     y_sum: Array1<f64>,
@@ -140,7 +138,6 @@ impl EpistemicNearestNeighbors {
         let num_obs = train_x.nrows();
         let (y_sum, y_sumsq) = column_sums_and_sumsq(train_y.view());
         let y_scale = scale_from_moments(num_obs, num_metrics, &y_sum, &y_sumsq, 0.0);
-        let x_scale = Array1::ones(num_dim);
         let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &tied_dims, &y_bounds);
         if !reopen {
             identity.record(work_dir)?;
@@ -150,7 +147,6 @@ impl EpistemicNearestNeighbors {
             train_x,
             train_y,
             train_yvar,
-            x_scale.clone(),
         )?;
 
         let mut model = Self {
@@ -160,8 +156,6 @@ impl EpistemicNearestNeighbors {
             num_obs,
             num_dim,
             num_metrics,
-            scale_x: false,
-            x_scale,
             y_scale,
             y_bounds,
             y_sum,
@@ -169,10 +163,6 @@ impl EpistemicNearestNeighbors {
             auto_metric: None,
             tied_groups: Vec::new(),
         };
-        if let Some(scale) = model.backend.metric_scale()? {
-            model.scale_x = true;
-            model.x_scale = scale;
-        }
         if reopen || model.num_obs != model.backend.len() {
             sync_obs_stats_from_backend(&mut model)?;
         }
@@ -247,8 +237,12 @@ impl EpistemicNearestNeighbors {
         self.num_metrics
     }
 
+    pub fn metric_scale(&self) -> Option<Array1<f64>> {
+        self.backend.metric_scale().ok().flatten()
+    }
+
     pub fn is_scale_x(&self) -> bool {
-        self.scale_x
+        self.metric_scale().is_some()
     }
 
     pub fn neighbors(
@@ -302,7 +296,9 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn x_scale_row(&self) -> Array2<f64> {
-        self.x_scale.clone().insert_axis(ndarray::Axis(0))
+        self.metric_scale()
+            .unwrap_or_else(|| Array1::ones(self.num_dim))
+            .insert_axis(ndarray::Axis(0))
     }
 
     pub fn y_scale_row(&self) -> Array2<f64> {
@@ -362,9 +358,7 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
     model.y_sum = y_sum;
     model.y_sumsq = y_sumsq;
     model.y_scale = scale_from_moments(n, model.num_metrics, &model.y_sum, &model.y_sumsq, 0.0);
-    model
-        .backend
-        .ensure_index_sync(model.scale_x, &model.x_scale)?;
+    model.backend.ensure_index_sync()?;
     Ok(())
 }
 

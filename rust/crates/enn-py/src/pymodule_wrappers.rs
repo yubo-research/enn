@@ -79,7 +79,6 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_set_weights, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_configure, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_tied, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_metric::weight_drift, m)?)?;
     m.add_function(wrap_pyfunction!(
         crate::py_metric::auto_uses_learned_metric,
         m
@@ -93,11 +92,6 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::py_metric::loo_loglik, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::validate_tied_dims, m)?)?;
     m.add_class::<crate::py_metric::PyReservoir>()?;
-    m.add(
-        "DEFAULT_REBUILD_DRIFT",
-        ennbo::metric_auto::DEFAULT_REBUILD_DRIFT,
-    )?;
-    m.add("DRIFT_WEIGHT_FLOOR", ennbo::metric_auto::DRIFT_WEIGHT_FLOOR)?;
     m.add(
         "AUTO_MIN_HELDOUT_GAIN",
         ennbo::metric_auto::AUTO_MIN_HELDOUT_GAIN,

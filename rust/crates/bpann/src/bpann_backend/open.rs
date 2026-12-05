@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::Mutex;
 
-use ndarray::{Array1, Array2};
+use ndarray::Array2;
 
 use super::BpannBackend;
+use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
@@ -18,27 +19,17 @@ impl BpannBackend {
         train_x: Array2<f64>,
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
-        scale_x: bool,
-        x_scale: Array1<f64>,
     ) -> Result<Self, BpannError> {
-        Self::open_stores(
-            work_dir,
-            train_x,
-            train_y,
-            train_yvar,
-            (scale_x, x_scale),
-        )?
-        .finish_open()
+        Self::open_stores(work_dir, train_x, train_y, train_yvar)?.finish_open()
     }
 
     pub fn reopen(work_dir: PathBuf) -> Result<Self, BpannError> {
-        let (num_dim, num_metrics, scale_x) = read_reopen_metadata(&work_dir)?;
+        let (num_dim, num_metrics) = read_reopen_metadata(&work_dir)?;
         let mut backend = Self::open_stores(
             work_dir,
             Array2::zeros((0, num_dim)),
             Array2::zeros((0, num_metrics)),
             None,
-            (scale_x, Array1::ones(num_dim)),
         )?;
         backend.load_metric_marker()?;
         backend.finish_open()
@@ -49,7 +40,6 @@ impl BpannBackend {
         train_x: Array2<f64>,
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
-        (scale_x, x_scale): (bool, Array1<f64>),
     ) -> Result<Self, BpannError> {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
         fs::create_dir_all(&work_dir).map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
@@ -92,8 +82,8 @@ impl BpannBackend {
 
         let n = train_x_store.nrows;
         let index_dir = work_dir.join("index");
-        let indexed_rows = obs::bpann_load_indexed_rows(&work_dir).unwrap_or(0).min(n);
         let lsm = open_lsm_index(index_dir, num_dim, num_metrics, n)?;
+        let indexed_rows = lsm.indexed_rows().min(n);
         Ok(Self {
             work_dir,
             train_x: train_x_store,
@@ -101,15 +91,13 @@ impl BpannBackend {
             train_yvar: train_yvar_store,
             num_dim,
             num_metrics,
-            scale_x,
-            x_scale,
+            metric: ScaledMetric::unscaled(num_dim),
             lsm,
             pending_flush_threshold: DEFAULT_PENDING_FLUSH_THRESHOLD,
             pending_hard_flush_threshold: DEFAULT_PENDING_HARD_FLUSH_THRESHOLD,
             defer_append_indexing: true,
             pending_unindexed: AtomicUsize::new(n.saturating_sub(indexed_rows)),
             rows_since_release: 0,
-            indexed_rows_written: indexed_rows,
             index_dirty: Mutex::new(indexed_rows < n),
             num_obs_counter,
             store_lock,
@@ -119,15 +107,8 @@ impl BpannBackend {
     fn finish_open(mut self) -> Result<Self, BpannError> {
         let n = self.train_x.nrows;
         self.insert_unindexed_rows()?;
-        self.indexed_rows_written = self.indexed_rows();
-        obs::bpann_write_metadata(
-            &self.work_dir,
-            n,
-            self.num_dim,
-            self.num_metrics,
-            self.scale_x,
-            self.indexed_rows(),
-        )?;
+        obs::bpann_write_metadata(&self.work_dir, n, self.num_dim, self.num_metrics)?;
+        obs::remove_retired_index_count(&self.work_dir)?;
         self.num_obs_counter.set(n);
         Ok(self)
     }
@@ -142,14 +123,12 @@ impl BpannBackend {
             Array2::zeros((0, num_dim)),
             Array2::zeros((0, num_metrics)),
             None,
-            false,
-            Array1::ones(num_dim),
         )
     }
 
 }
 
-fn read_reopen_metadata(work_dir: &std::path::Path) -> Result<(usize, usize, bool), BpannError> {
+fn read_reopen_metadata(work_dir: &std::path::Path) -> Result<(usize, usize), BpannError> {
     let bad = |e: String| BpannError::InvalidParameter(format!("metadata.json: {e}"));
     let text = fs::read_to_string(work_dir.join("metadata.json")).map_err(|e| bad(e.to_string()))?;
     let meta: serde_json::Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
@@ -159,8 +138,7 @@ fn read_reopen_metadata(work_dir: &std::path::Path) -> Result<(usize, usize, boo
             .map(|v| v as usize)
             .ok_or_else(|| bad(format!("missing {name}")))
     };
-    let scale_x = meta.get("scale_x").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    Ok((usize_field("num_dim")?, usize_field("num_metrics")?, scale_x))
+    Ok((usize_field("num_dim")?, usize_field("num_metrics")?))
 }
 
 fn open_lsm_index(

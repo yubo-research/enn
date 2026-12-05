@@ -20,7 +20,7 @@ impl EpistemicNearestNeighbors {
         let update = metric.observe(&x_flat, &y_flat, x.nrows())?;
         let refitted = metric.num_refits() != refits_before;
         if let Some(update) = update {
-            self.set_metric_scale(Array1::from(update.x_scale), update.rebuild)?;
+            self.set_metric_scale(Array1::from(update.x_scale))?;
         }
         if refitted {
             self.save_auto_metric_state()?;
@@ -89,8 +89,8 @@ impl EpistemicNearestNeighbors {
             metric.apply_policy(state)?;
         }
         self.replay_stored_rows(&mut metric)?;
-        if self.scale_x {
-            metric.restore_scale(&self.x_scale.to_vec());
+        if let Some(scale) = self.metric_scale() {
+            metric.restore_scale(&scale.to_vec());
         }
         if let Some(state) = state {
             metric.restore_progress(state);
@@ -130,38 +130,27 @@ impl EpistemicNearestNeighbors {
     pub fn metric_configure(
         &mut self,
         refit_growth: Option<f64>,
-        rebuild_drift: Option<f64>,
         seed: Option<u64>,
         capacity: Option<usize>,
     ) -> Result<(), ENNError> {
         let metric = self.auto_metric.as_mut().ok_or_else(|| {
             ENNError::InvalidParameter("metric policy requires metric_learning=AUTO".into())
         })?;
-        metric.configure(refit_growth, rebuild_drift, seed, capacity)?;
-        if refit_growth.is_some() || rebuild_drift.is_some() || seed.is_some() || capacity.is_some()
-        {
+        metric.configure(refit_growth, seed, capacity)?;
+        if refit_growth.is_some() || seed.is_some() || capacity.is_some() {
             self.save_auto_metric_state()?;
         }
         Ok(())
     }
 
-    pub fn metric_set_weights(
-        &mut self,
-        weights: &[f64],
-        rebuild_drift: Option<f64>,
-    ) -> Result<bool, ENNError> {
+    pub fn metric_set_weights(&mut self, weights: &[f64]) -> Result<(), ENNError> {
         let update = {
             let metric = self.auto_metric.as_mut().ok_or_else(|| {
                 ENNError::InvalidParameter("set_weights requires metric_learning=AUTO".into())
             })?;
-            if let Some(drift) = rebuild_drift {
-                metric.rebuild_drift = drift;
-            }
             metric.set_weights(weights)?
         };
-        let rebuild = update.rebuild;
-        self.set_metric_scale(Array1::from(update.x_scale), rebuild)?;
-        self.save_auto_metric_state()?;
-        Ok(rebuild)
+        self.set_metric_scale(Array1::from(update.x_scale))?;
+        self.save_auto_metric_state()
     }
 }

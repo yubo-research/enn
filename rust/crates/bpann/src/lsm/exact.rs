@@ -1,6 +1,7 @@
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
-use crate::lsm::leaf::{RowBatch, TopK};
+use crate::lsm::leaf::RowBatch;
+use crate::lsm::topk::TopK;
 use crate::mmap_store::MmapColumnStore;
 
 pub(crate) fn score_l0(l0: &RowBatch, query: &[f64], metric: &ScaledMetric, top: &mut TopK) {

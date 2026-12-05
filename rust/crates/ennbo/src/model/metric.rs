@@ -26,11 +26,7 @@ impl EpistemicNearestNeighbors {
         &self.tied_groups
     }
 
-    pub fn set_metric_scale(
-        &mut self,
-        x_scale: Array1<f64>,
-        rebuild: bool,
-    ) -> Result<(), ENNError> {
+    pub fn set_metric_scale(&mut self, x_scale: Array1<f64>) -> Result<(), ENNError> {
         if self.auto_metric.is_none() {
             return Err(ENNError::InvalidParameter(
                 "set_metric_scale requires metric_learning=AUTO".into(),
@@ -47,10 +43,7 @@ impl EpistemicNearestNeighbors {
                 "metric x_scale entries must be finite and > 0".to_string(),
             ));
         }
-        self.backend.set_metric_scale(&x_scale, rebuild)?;
-        self.scale_x = true;
-        self.x_scale = x_scale;
-        Ok(())
+        self.backend.set_metric_scale(&x_scale)
     }
 }
 
@@ -93,10 +86,10 @@ mod tests {
         )
         .unwrap();
         assert!(model
-            .set_metric_scale(Array1::from(vec![1.0]), false)
+            .set_metric_scale(Array1::from(vec![1.0]))
             .is_err());
         assert!(model
-            .set_metric_scale(Array1::from(vec![1.0, -1.0, 1.0]), false)
+            .set_metric_scale(Array1::from(vec![1.0, -1.0, 1.0]))
             .is_err());
         model
             .enable_auto_metric(
@@ -106,7 +99,7 @@ mod tests {
             )
             .unwrap();
         let scale = Array1::from(vec![0.25, 1.0, 4.0]);
-        model.set_metric_scale(scale.clone(), false).unwrap();
+        model.set_metric_scale(scale.clone()).unwrap();
         model
             .add(
                 &x.slice(ndarray::s![300.., ..]),
@@ -122,7 +115,7 @@ mod tests {
             assert_eq!(got.row(r).to_vec(), exact);
         }
         model
-            .set_metric_scale(Array1::from(vec![1.0, 1.0, 0.5]), true)
+            .set_metric_scale(Array1::from(vec![1.0, 1.0, 0.5]))
             .unwrap();
         assert!(model.is_scale_x());
     }
@@ -132,7 +125,7 @@ mod tests {
         let mut model =
             crate::test_helpers::test_model(rows(10, 2, 3), Array2::zeros((10, 1)), None, false);
         assert!(model
-            .set_metric_scale(Array1::from(vec![1.0, 1.0]), false)
+            .set_metric_scale(Array1::from(vec![1.0, 1.0]))
             .is_err());
     }
 }

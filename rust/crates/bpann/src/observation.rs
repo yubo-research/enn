@@ -52,12 +52,14 @@ pub fn bpann_validate_index_backend(work_dir: &Path, expected: &str) -> Result<(
 
 pub const METRIC_MARKER_FILE: &str = "metric_x_scale.json";
 
+const RETIRED_INDEX_COUNT_FILE: &str = "indexed_rows.bin";
+
 const STORE_FILES: &[&str] = &[
     "train_x.bin",
     "train_y.bin",
     "train_yvar.bin",
     "num_obs.bin",
-    "indexed_rows.bin",
+    RETIRED_INDEX_COUNT_FILE,
     "metadata.json",
     METRIC_MARKER_FILE,
 ];
@@ -142,23 +144,13 @@ impl NumObsCounter {
     }
 }
 
-pub fn write_indexed_rows(work_dir: &Path, indexed_rows: usize) -> Result<(), BpannError> {
-    fs::write(
-        work_dir.join("indexed_rows.bin"),
-        (indexed_rows as u64).to_le_bytes(),
-    )
-    .map_err(|e| BpannError::InvalidParameter(e.to_string()))
-}
-
-pub fn bpann_load_indexed_rows(work_dir: &Path) -> Option<usize> {
-    let sidecar = work_dir.join("indexed_rows.bin");
-    if let Ok(data) = fs::read(&sidecar) {
-        if data.len() == 8 {
-            return Some(u64::from_le_bytes(data.try_into().ok()?) as usize);
+pub fn remove_retired_index_count(work_dir: &Path) -> Result<(), BpannError> {
+    match fs::remove_file(work_dir.join(RETIRED_INDEX_COUNT_FILE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(BpannError::InvalidParameter(e.to_string()))
         }
+        _ => Ok(()),
     }
-    let text = fs::read_to_string(work_dir.join("metadata.json")).ok()?;
-    parse_json_usize_field(&text, "indexed_rows")
 }
 
 pub fn bpann_load_index_backend(work_dir: &Path) -> Option<String> {
@@ -171,8 +163,6 @@ pub fn bpann_write_metadata(
     num_obs: usize,
     num_dim: usize,
     num_metrics: usize,
-    scale_x: bool,
-    indexed_rows: usize,
 ) -> Result<(), BpannError> {
     let meta_path = work_dir.join("metadata.json");
 
@@ -181,10 +171,10 @@ pub fn bpann_write_metadata(
         .and_then(|text| preserve_metadata_extension_fields(&text));
     let json = match preserved.as_deref() {
         Some(extra) if !extra.is_empty() => format!(
-            "{{\"format_version\":{FORMAT_VERSION},\"num_obs\":{num_obs},\"num_dim\":{num_dim},\"num_metrics\":{num_metrics},\"scale_x\":{scale_x},\"index_backend\":\"{INDEX_BACKEND}\",\"indexed_rows\":{indexed_rows},{extra}}}"
+            "{{\"format_version\":{FORMAT_VERSION},\"num_obs\":{num_obs},\"num_dim\":{num_dim},\"num_metrics\":{num_metrics},\"index_backend\":\"{INDEX_BACKEND}\",{extra}}}"
         ),
         _ => format!(
-            "{{\"format_version\":{FORMAT_VERSION},\"num_obs\":{num_obs},\"num_dim\":{num_dim},\"num_metrics\":{num_metrics},\"scale_x\":{scale_x},\"index_backend\":\"{INDEX_BACKEND}\",\"indexed_rows\":{indexed_rows}}}"
+            "{{\"format_version\":{FORMAT_VERSION},\"num_obs\":{num_obs},\"num_dim\":{num_dim},\"num_metrics\":{num_metrics},\"index_backend\":\"{INDEX_BACKEND}\"}}"
         ),
     };
     crate::store_file::bpann_replace_json_text(&meta_path, &json)
@@ -392,8 +382,7 @@ mod kiss_coverage_tests {
             crate::observation::bpann_validate_index_backend,
             crate::observation::bpann_load_num_obs,
             crate::observation::write_num_obs,
-            crate::observation::write_indexed_rows,
-            crate::observation::bpann_load_indexed_rows,
+            crate::observation::remove_retired_index_count,
             crate::observation::bpann_load_index_backend,
             crate::observation::bpann_write_metadata,
             crate::observation::bpann_open_or_append_yvar,
@@ -421,16 +410,11 @@ mod kiss_coverage_tests {
                 .is_err()
         );
         crate::observation::bpann_check_append_row_limit(10).unwrap();
-        crate::observation::bpann_write_metadata(dir.path(), 0, 4, 1, false, 0).unwrap();
+        crate::observation::bpann_write_metadata(dir.path(), 0, 4, 1).unwrap();
         crate::observation::write_num_obs(dir.path(), 0).unwrap();
-        crate::observation::write_indexed_rows(dir.path(), 0).unwrap();
         let mut counter = crate::observation::NumObsCounter::open(dir.path()).unwrap();
         counter.set(0);
         assert_eq!(crate::observation::bpann_load_num_obs(dir.path()), Some(0));
-        assert_eq!(
-            crate::observation::bpann_load_indexed_rows(dir.path()),
-            Some(0)
-        );
         assert_eq!(
             crate::observation::bpann_load_index_backend(dir.path()).as_deref(),
             Some(INDEX_BACKEND)

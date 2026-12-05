@@ -115,6 +115,16 @@ mod tests {
     }
 
     #[test]
+    fn deserialize_rebuilds_a_float_from_its_bit_pattern() {
+        use serde::de::IntoDeserializer;
+        let value = 0.1 + 0.2;
+        let d: serde::de::value::U64Deserializer<serde::de::value::Error> =
+            value.to_repr().into_deserializer();
+        let back: f64 = deserialize(d).unwrap();
+        assert_eq!(back.to_bits(), value.to_bits());
+    }
+
+    #[test]
     fn floats_survive_json_bit_for_bit_including_non_finite_values() {
         for value in [0.1 + 0.2, -0.0, f64::INFINITY, f64::NEG_INFINITY, 1e-320] {
             assert_eq!(round_trip(&value).to_bits(), value.to_bits());

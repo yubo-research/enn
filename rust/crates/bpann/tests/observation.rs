@@ -20,7 +20,7 @@ fn bpann_check_append_row_limit() {
 #[test]
 fn bpann_validate_index_backend() {
     let dir = TempDir::new().unwrap();
-    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1, false, 0).unwrap();
+    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1).unwrap();
     ennbo_bpann::observation::bpann_validate_index_backend(
         dir.path(),
         ennbo_bpann::observation::INDEX_BACKEND,
@@ -29,19 +29,26 @@ fn bpann_validate_index_backend() {
 }
 
 #[test]
-fn bpann_load_indexed_rows() {
+fn metadata_no_longer_records_an_index_row_count() {
     let dir = TempDir::new().unwrap();
-    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1, false, 2).unwrap();
-    assert_eq!(
-        ennbo_bpann::observation::bpann_load_indexed_rows(dir.path()),
-        Some(2)
-    );
+    std::fs::write(
+        dir.path().join("metadata.json"),
+        r#"{"format_version":1,"num_obs":3,"indexed_rows":2,"index_backend":"bpann_disk"}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("indexed_rows.bin"), 2u64.to_le_bytes()).unwrap();
+    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 3, 4, 1).unwrap();
+    ennbo_bpann::observation::remove_retired_index_count(dir.path()).unwrap();
+    ennbo_bpann::observation::remove_retired_index_count(dir.path()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("metadata.json")).unwrap();
+    assert!(!text.contains("indexed_rows"), "{text}");
+    assert!(!dir.path().join("indexed_rows.bin").exists());
 }
 
 #[test]
 fn bpann_load_index_backend() {
     let dir = TempDir::new().unwrap();
-    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1, false, 0).unwrap();
+    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 0, 4, 1).unwrap();
     assert_eq!(
         ennbo_bpann::observation::bpann_load_index_backend(dir.path()).as_deref(),
         Some(ennbo_bpann::observation::INDEX_BACKEND)
@@ -51,7 +58,7 @@ fn bpann_load_index_backend() {
 #[test]
 fn bpann_write_metadata() {
     let dir = TempDir::new().unwrap();
-    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 1, 2, 1, false, 0).unwrap();
+    ennbo_bpann::observation::bpann_write_metadata(dir.path(), 1, 2, 1).unwrap();
 }
 
 #[test]
@@ -110,11 +117,6 @@ fn num_obs_counter_and_sidecars() {
     assert_eq!(
         ennbo_bpann::observation::bpann_load_num_obs(dir.path()),
         Some(7)
-    );
-    ennbo_bpann::observation::write_indexed_rows(dir.path(), 5).unwrap();
-    assert_eq!(
-        ennbo_bpann::observation::bpann_load_indexed_rows(dir.path()),
-        Some(5)
     );
 }
 

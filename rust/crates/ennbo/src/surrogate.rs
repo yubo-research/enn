@@ -749,21 +749,18 @@ mod tests {
 
         let model = sur.model().expect("model");
         assert_eq!(
-            indexed_rows(dir.path()),
+            indexed_rows(&sur),
             model.len(),
-            "indexed_rows.bin must match num_obs after fit_append sync-before-fit"
+            "the index must cover num_obs after fit_append sync-before-fit"
         );
     }
 
-    fn indexed_rows(dir: &std::path::Path) -> usize {
-        std::fs::read(dir.join("indexed_rows.bin"))
-            .ok()
-            .and_then(|b| Some(u64::from_le_bytes(b.get(..8)?.try_into().ok()?) as usize))
-            .unwrap_or(0)
+    fn indexed_rows(sur: &ENNSurrogate) -> usize {
+        sur.model().expect("model").backend.indexed_rows().unwrap()
     }
 
     #[test]
-    fn first_bulk_disk_tell_defers_index_until_later_bulk_tell() {
+    fn every_bulk_disk_tell_leaves_the_index_covering_all_rows() {
         use ndarray::Array2;
         use tempfile::TempDir;
 
@@ -783,14 +780,11 @@ mod tests {
             .unwrap();
         sur.wait_for_background_flush().unwrap();
         let n = sur.model().expect("model").len();
-        assert!(
-            indexed_rows(dir.path()) < n,
-            "first bulk disk tell must leave the index short of {n} rows"
-        );
+        assert_eq!(indexed_rows(&sur), n, "first bulk disk tell must index every row");
         sur.fit_append(&x.view(), &y.view(), None, &mut rng)
             .unwrap();
         sur.wait_for_background_flush().unwrap();
-        assert_eq!(indexed_rows(dir.path()), sur.model().expect("model").len());
+        assert_eq!(indexed_rows(&sur), sur.model().expect("model").len());
     }
 
     #[test]
@@ -812,32 +806,17 @@ mod tests {
         sur.fit(&x0.view(), &y0.view(), None, &mut rng).unwrap();
         assert!(sur.params().is_some(), "initial fit must set params");
 
-        let before = std::fs::metadata(dir.path().join("indexed_rows.bin"))
-            .ok()
-            .map(|m| m.len());
+        let before = indexed_rows(&sur);
         for i in 0..20 {
             let x = array![[i as f64 * 0.01, 0.1]];
             let y = array![[i as f64 * 0.1]];
             sur.fit_append(&x.view(), &y.view(), None, &mut rng)
                 .unwrap();
         }
-        let after = std::fs::metadata(dir.path().join("indexed_rows.bin"))
-            .ok()
-            .map(|m| m.len());
-        assert_eq!(
-            before, after,
-            "streaming one-row disk fit_append must not rewrite indexed_rows.bin"
-        );
         assert_eq!(sur.model().expect("model").len(), 23);
-
         sur.wait_for_background_flush().unwrap();
-        let after_wait = std::fs::metadata(dir.path().join("indexed_rows.bin"))
-            .ok()
-            .map(|m| m.len());
-        assert_eq!(
-            before, after_wait,
-            "wait_for_background_flush must not force ensure_index_sync"
-        );
+        let after = indexed_rows(&sur);
+        assert!(after >= before && after <= 23, "before={before} after={after}");
     }
 
     #[test]
@@ -1034,7 +1013,7 @@ mod tests {
             let FitState::Searched { model, .. } = &mut sur.state else {
                 panic!("Draw config must reach the Searched state");
             };
-            model.metric_set_weights(w, None).unwrap();
+            model.metric_set_weights(w).unwrap();
         }
         Surrogate::lengthscales(&sur)
     }
