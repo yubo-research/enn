@@ -56,7 +56,7 @@ pub struct PyEpistemicNearestNeighbors {
 impl PyEpistemicNearestNeighbors {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, y_bounds=None, tied_dims=None, store="OLOGN"))]
+    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, y_bounds=None, tied_dims=None, store="LNN"))]
     fn new(
         train_x: PyReadonlyArrayDyn<f64>,
         train_y: PyReadonlyArrayDyn<f64>,
@@ -70,7 +70,7 @@ impl PyEpistemicNearestNeighbors {
         let train_x = matrix_view("train_x", &train_x)?.to_owned();
         let train_y = matrix_view("train_y", &train_y)?.to_owned();
         let store = ennbo::StoreType::parse(store)
-            .ok_or_else(|| PyValueError::new_err(format!("store must be OLOGN or O1, got {store:?}")))?;
+            .ok_or_else(|| PyValueError::new_err(format!("store must be LNN, got {store:?}")))?;
         let layout = ennbo::EnnLayout::new(work_dir, weighting)
             .map_err(|e| PyValueError::new_err(e.to_string()))?
             .with_store(store);

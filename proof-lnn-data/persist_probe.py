@@ -22,7 +22,7 @@ def main():
     d = 10
     X = rng.random((N + 1, d))
     Y = rng.random((N + 1, 1))
-    m = ENN(X[:1], Y[:1], work_dir=wd, store="LNN")
+    m = ENN(X[:1], Y[:1], work_dir=wd, store="LNN", weighting=True)
     t0 = time.perf_counter()
     marks = {}
     for i in range(1, N + 1):

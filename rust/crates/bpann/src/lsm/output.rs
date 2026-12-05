@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
 use crate::lsm::block_build::{self, BlockWriter};
-use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat};
 use crate::lsm::leaf::{pack_leaf_into_bbox, LeafLayout, RowBatch};
 use crate::lsm::page_sink::{PageSink, RunMedium};
 use crate::lsm::run::{self, io_err, KdNode, LsmRun, LEAF_BIT};
@@ -12,13 +11,12 @@ use crate::lsm::run::{self, io_err, KdNode, LsmRun, LEAF_BIT};
 pub(crate) struct OutputWriter {
     pub(crate) layout: LeafLayout,
     medium: RunMedium,
-    fill: LeafFill,
     path_nodes: PathBuf,
     path_leaves: PathBuf,
     band_writers: Vec<PageSink>,
     band_counts: Vec<u32>,
     pending_heights: HashMap<u32, u32>,
-    blocks: Option<BlockWriter>,
+    blocks: BlockWriter,
     leaves_writer: PageSink,
     num_leaves: u32,
     leaf_buf: Vec<u8>,
@@ -33,32 +31,27 @@ impl OutputWriter {
         path_leaves: &Path,
         layout: LeafLayout,
     ) -> Result<Self, BpannError> {
-        Self::with_format(path_nodes, path_leaves, layout, RunFormat::DISK_MEDIAN)
+        Self::with_medium(path_nodes, path_leaves, layout, RunMedium::Disk)
     }
 
-    pub(crate) fn with_format(
+    pub(crate) fn with_medium(
         path_nodes: &Path,
         path_leaves: &Path,
         layout: LeafLayout,
-        format: RunFormat,
+        medium: RunMedium,
     ) -> Result<Self, BpannError> {
-        let medium = format.medium;
         if medium == RunMedium::Disk {
             run::remove_node_files(path_nodes);
         }
         Ok(Self {
             layout,
             medium,
-            fill: format.fill,
             path_nodes: path_nodes.to_path_buf(),
             path_leaves: path_leaves.to_path_buf(),
             band_writers: vec![PageSink::create(path_nodes, medium, 32 * 1024)?],
             band_counts: vec![0],
             pending_heights: HashMap::new(),
-            blocks: match format.nodes {
-                NodeLayout::Banded => None,
-                NodeLayout::Blocked => Some(BlockWriter::create(path_nodes, medium, layout.num_dim)?),
-            },
+            blocks: BlockWriter::create(path_nodes, medium, layout.num_dim)?,
             leaves_writer: PageSink::create(path_leaves, medium, 32 * 1024)?,
             num_leaves: 0,
             leaf_buf: vec![0u8; layout.page_bytes],
@@ -76,10 +69,7 @@ impl OutputWriter {
     }
 
     pub(crate) fn split_point(&self, n: usize) -> usize {
-        match self.fill {
-            LeafFill::Median => n / 2,
-            LeafFill::Full => crate::lsm::leaf::full_leaf_split(n, self.layout.capacity),
-        }
+        crate::lsm::leaf::full_leaf_split(n, self.layout.capacity)
     }
 
     pub(crate) fn emit_leaf(&mut self, batch: &RowBatch, indices: &[usize]) -> Result<u32, BpannError> {
@@ -123,14 +113,13 @@ impl OutputWriter {
 
     pub(crate) fn push_node(&mut self, mut node: KdNode) -> Result<u32, BpannError> {
         let num_dim = self.layout.num_dim;
-        if let Some(bw) = self.blocks.as_mut() {
-            let (left, right) = (bw.take(node.left), bw.take(node.right));
-            match block_build::join(&node, left, right, num_dim) {
-                Ok(b) => return bw.hold(b),
-                Err((left, right)) => {
-                    node.left = bw.place(left)?;
-                    node.right = bw.place(right)?;
-                }
+        let bw = &mut self.blocks;
+        let (left, right) = (bw.take(node.left), bw.take(node.right));
+        match block_build::join(&node, left, right, num_dim) {
+            Ok(b) => return bw.hold(b),
+            Err((left, right)) => {
+                node.left = bw.place(left)?;
+                node.right = bw.place(right)?;
             }
         }
         self.write_node(node)
@@ -146,20 +135,12 @@ impl OutputWriter {
         Ok(id)
     }
 
-    pub(crate) fn into_run(mut self, num_rows: usize, root: u32) -> Result<LsmRun, BpannError> {
-        let (root, blocks) = match self.blocks.take() {
-            Some(mut bw) => {
-                let s = bw.take(root);
-                let root = bw.place(s)?;
-                debug_assert!(bw.pending.is_empty() && bw.flushed.is_empty());
-                (root, Some((bw.len, bw.sink)))
-            }
-            None => (root, None),
-        };
-        let (block_bytes, blocks) = match blocks {
-            Some((len, sink)) => (len, sink.into_bytes()?),
-            None => (0, Vec::new()),
-        };
+    pub(crate) fn into_run(self, num_rows: usize, root: u32) -> Result<LsmRun, BpannError> {
+        let mut bw = self.blocks;
+        let s = bw.take(root);
+        let root = bw.place(s)?;
+        debug_assert!(bw.pending.is_empty() && bw.flushed.is_empty());
+        let (block_bytes, blocks) = (bw.len, bw.sink.into_bytes()?);
         let leaves_bytes = (self.num_leaves as usize) * self.layout.page_bytes;
         let leaves = match self.leaves_writer {
             PageSink::File(mut w) => {

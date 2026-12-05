@@ -12,27 +12,26 @@ import numpy as np
 
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_fitter import ENNStatefulFitter
-from enn.enn.enn_store import ENNStore
+from enn.enn.mbpann import MBPANNMetric
 from evals.harness.cold_cache import CallProbe, ColdStore
-from evals.harness.metric_12d import NUM_FIT_CANDIDATES, NUM_FIT_SAMPLES, K, build_model
-from evals.harness.metrics import format_directed, format_plain, gaussian_loglik, rmse
-from evals.harness.o1_measure import (
+from evals.harness.measure import (
     IO_KEYS,
     fs_type,
     io_counters,
     io_delta,
     work_parent,
 )
-from evals.harness.o1_workloads import Workload, queries, rows
+from evals.harness.metric_12d import NUM_FIT_CANDIDATES, NUM_FIT_SAMPLES, K
+from evals.harness.metrics import format_directed, format_plain, gaussian_loglik, rmse
 from evals.harness.scaling_fit import ShapeFit, shape_fit
 from evals.harness.work_dirs import scoped_work_dir
+from evals.harness.workloads import Workload, queries, rows
 from ops.cgroup import cgroup_limits, cgroup_mib, cgroup_stall_seconds, cgroup_stat_mib
 from ops.stress import DRAW_FLAGS, STRESS_QUERY_N
 
-MODEL = "bpann_disk_auto"
-STORES = tuple(s.value for s in ENNStore)
-O1_KINDS = ("", "graph", "lsm", "hlsm")
-O1_KIND_ENV = "ENN_O1_KIND"
+MODEL = "LNN"
+REFIT_GROWTH = 10.0
+RESERVOIR_CAPACITY = 3000
 PATTERN_KINDS = {"uniform": "uniform", "optimizer": "trajectory"}
 GRID_MAX_N = 10**9
 DEFAULT_MAX_N = 10**6
@@ -84,8 +83,6 @@ class LnNConfig:
     num_fit_candidates: int = NUM_FIT_CANDIDATES
     num_fit_samples: int = NUM_FIT_SAMPLES
     seed: int = 0
-    store: str = ENNStore.OLOGN.value
-    o1_kind: str = ""
     weighting: bool = True
     cold_queries: bool = False
     cold_reps: int = DEFAULT_COLD_REPS
@@ -93,12 +90,6 @@ class LnNConfig:
     def __post_init__(self) -> None:
         if self.pattern not in PATTERN_KINDS:
             raise ValueError(f"pattern must be one of {sorted(PATTERN_KINDS)}")
-        if self.store not in STORES or self.o1_kind not in O1_KINDS:
-            raise ValueError(f"store must be in {STORES}, o1_kind in {O1_KINDS}")
-        if self.o1_kind and self.store != ENNStore.O1F.value:
-            raise ValueError("o1_kind applies only to the O1F store")
-        if not self.weighting and self.store != ENNStore.OLOGN.value:
-            raise ValueError("weighting=False applies only to the OLOGN store")
         if min(self.max_n, self.num_test, self.num_draws, self.k, self.cold_reps) < 1:
             raise ValueError("max_n, num_test, num_draws, k and cold_reps must be >= 1")
 
@@ -108,31 +99,12 @@ class LnNConfig:
 
     @property
     def model_name(self) -> str:
-        if self.store == ENNStore.OLOGN.value:
-            return MODEL if self.weighting else "bpann_disk"
-        return self.store + (f"_{self.o1_kind}" if self.o1_kind else "")
+        return MODEL if self.weighting else f"{MODEL}_unweighted"
 
     @property
     def workload(self) -> Workload:
         kind = PATTERN_KINDS[self.pattern]
         return Workload(kind=kind, num_dim=self.num_dim, seed=self.seed)
-
-
-def _set_o1_kind_env(value: str | None) -> None:
-    if value:
-        os.environ[O1_KIND_ENV] = value
-    else:
-        os.environ.pop(O1_KIND_ENV, None)
-
-
-@contextlib.contextmanager
-def _scoped_o1_kind(o1_kind: str):
-    prev = os.environ.get(O1_KIND_ENV)
-    _set_o1_kind_env(o1_kind or None)
-    try:
-        yield
-    finally:
-        _set_o1_kind_env(prev)
 
 
 def time_counters() -> dict[str, float]:
@@ -159,13 +131,18 @@ class LnNRun:
 
     def build(self, x: np.ndarray, y: np.ndarray, parent: str | None = None):
         parent = parent or self.work_dir
-        if self.config.store == ENNStore.OLOGN.value:
-            return build_model(self.config.model_name, x, y, parent)
         model_dir = os.path.join(parent, self.config.model_name)
         os.makedirs(model_dir, exist_ok=True)
-        return EpistemicNearestNeighbors(
-            x, y, work_dir=model_dir, store=self.config.store
+        model = EpistemicNearestNeighbors(
+            x, y, work_dir=model_dir, weighting=self.config.weighting
         )
+        if self.config.weighting:
+            MBPANNMetric(
+                model,
+                refit_growth=REFIT_GROWTH,
+                reservoir_capacity=max(RESERVOIR_CAPACITY, len(x)),
+            )
+        return model
 
     def num_rows(self) -> int:
         return 0 if self.model is None else len(self.model)
@@ -406,10 +383,7 @@ def _run_checkpoints(
     config: LnNConfig, out: TextIO | None, parent: str | None
 ) -> list[dict[str, float]]:
     done: list[dict[str, float]] = []
-    with (
-        _scoped_o1_kind(config.o1_kind),
-        scoped_work_dir(WORK_DIR_PREFIX, work_parent(parent)) as work_dir,
-    ):
+    with scoped_work_dir(WORK_DIR_PREFIX, work_parent(parent)) as work_dir:
         print(header(config, work_dir), flush=True)
         run = LnNRun(config, work_dir)
         for n in config.n_grid:

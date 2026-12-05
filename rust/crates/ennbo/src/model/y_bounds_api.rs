@@ -49,30 +49,12 @@ impl EpistemicNearestNeighbors {
         let y_bounds = resolve_y_bounds(y_bounds.as_ref(), num_metrics)?;
         let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &[], &y_bounds);
         identity.record(work_dir)?;
-        let backend = match layout.store() {
-            crate::layout::StoreType::OLogN => EnnBackend::new_empty_disk(
-                work_dir.to_path_buf(),
-                num_dim,
-                num_metrics,
-                pending_flush_threshold,
-                ennbo_bpann::lsm::LsmProfile::Standard,
-            )?,
-            crate::layout::StoreType::Lnn => EnnBackend::new_empty_disk(
-                work_dir.to_path_buf(),
-                num_dim,
-                num_metrics,
-                pending_flush_threshold,
-                ennbo_bpann::lsm::LsmProfile::Lnn,
-            )?,
-            crate::layout::StoreType::O1 | crate::layout::StoreType::O1Forest => {
-                EnnBackend::new_empty_o1(crate::o1::O1Store::open_for(
-                    layout.store(),
-                    work_dir.to_path_buf(),
-                    num_dim,
-                    num_metrics,
-                )?)
-            }
-        };
+        let backend = EnnBackend::new_empty_disk(
+            work_dir.to_path_buf(),
+            num_dim,
+            num_metrics,
+            pending_flush_threshold,
+        )?;
         let auto = layout.metric_learning() == MetricLearning::Auto;
         let mut model = Self {
             original_y: None,

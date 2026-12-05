@@ -218,7 +218,7 @@ impl ScanMerge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat, RunMedium};
+    use crate::lsm::page_sink::RunMedium;
     use crate::lsm::build::build_run;
     use tempfile::TempDir;
 
@@ -227,11 +227,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let layout = LeafLayout::new(2, 1);
         let inv = [1.0, 1.0];
-        let disk = RunFormat {
-            medium: RunMedium::Disk,
-            fill: LeafFill::Full,
-            nodes: NodeLayout::Blocked,
-        };
+        let disk = RunMedium::Disk;
         let runs: Vec<LsmRun> = (0..2u32)
             .map(|r| {
                 let mut rows = RowBatch::with_capacity(2, 1, 3_000);

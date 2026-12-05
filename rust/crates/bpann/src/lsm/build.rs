@@ -210,12 +210,12 @@ pub(crate) fn build_run(
     l0: &RowBatch,
     runs: &[&LsmRun],
     inv_scale: &[f64],
-    format: crate::lsm::bucket_io::RunFormat,
+    medium: crate::lsm::page_sink::RunMedium,
 ) -> Result<LsmRun, BpannError> {
     fs::create_dir_all(dir).map_err(io_err)?;
     let total_rows = l0.len() + runs.iter().map(|r| r.num_rows).sum::<usize>();
     let (path_nodes, path_leaves) = run_paths(dir, gen_id);
-    let mut out = OutputWriter::with_format(&path_nodes, &path_leaves, layout, format)?;
+    let mut out = OutputWriter::with_medium(&path_nodes, &path_leaves, layout, medium)?;
     let root = if total_rows <= IN_MEM_BUILD_MAX {
         let mut batch = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, total_rows);
         for i in 0..l0.len() {

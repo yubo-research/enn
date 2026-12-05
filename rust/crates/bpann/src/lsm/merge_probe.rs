@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use crate::lsm::compact::{CompactionJob, StepOutcome};
 use crate::lsm::leaf::LeafLayout;
-use crate::lsm::profile::LsmProfile;
 use crate::lsm::run::{self, LsmRun, RunShape};
 
 fn cpu_s() -> f64 {
@@ -75,7 +74,7 @@ fn probe_merge() {
     let rows: usize = runs.iter().map(|r| r.num_rows).sum();
     let (t0, c0, io0) = (Instant::now(), cpu_s(), io_bytes());
     let mut job =
-        CompactionJob::start(level, runs, work.clone(), 9_999_999, layout, vec![1.0; d], LsmProfile::Lnn).unwrap();
+        CompactionJob::start(level, runs, work.clone(), 9_999_999, layout, vec![1.0; d]).unwrap();
     let mut acc: BTreeMap<&'static str, [f64; 5]> = BTreeMap::new();
     let mut last = (Instant::now(), cpu_s(), io_bytes());
     let mut record = |name: &'static str, last: &mut (Instant, f64, (f64, f64))| {

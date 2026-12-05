@@ -9,7 +9,12 @@ pub mod cell_emit;
 pub mod cell_merge;
 #[cfg(test)]
 mod cell_merge_tests;
+#[cfg(test)]
+mod exact_scan_tests;
+#[cfg(test)]
+mod query_tests;
 pub mod cell_plan;
+mod exact;
 pub mod compact;
 pub mod dyadic;
 #[cfg(test)]
@@ -31,7 +36,6 @@ pub mod sample_tree;
 pub mod scan;
 pub mod temp_rows;
 
-pub use profile::LsmProfile;
 
 use std::fs;
 use std::path::PathBuf;
@@ -76,14 +80,11 @@ struct Manifest {
     indexed_rows: usize,
     next_gen: u64,
     levels: Vec<Vec<RunMeta>>,
-    #[serde(default)]
-    profile: LsmProfile,
 }
 
 pub struct LsmKdIndex {
     index_dir: PathBuf,
     layout: LeafLayout,
-    profile: LsmProfile,
     l0: RowBatch,
     levels: Vec<Vec<LsmRun>>,
     compactions: Vec<CompactionJob>,
@@ -93,21 +94,11 @@ pub struct LsmKdIndex {
 
 impl LsmKdIndex {
     pub fn new(index_dir: PathBuf, num_dim: usize, num_metrics: usize) -> Self {
-        Self::new_with_profile(index_dir, num_dim, num_metrics, LsmProfile::Standard)
-    }
-
-    pub fn new_with_profile(
-        index_dir: PathBuf,
-        num_dim: usize,
-        num_metrics: usize,
-        profile: LsmProfile,
-    ) -> Self {
         let layout = LeafLayout::new(num_dim, num_metrics);
         Self {
             index_dir,
             layout,
-            profile,
-            l0: RowBatch::with_capacity(num_dim, num_metrics, profile.l0_cap()),
+            l0: RowBatch::with_capacity(num_dim, num_metrics, profile::L0_CAP),
             levels: Vec::new(),
             compactions: Vec::new(),
             indexed_rows: 0,
@@ -197,7 +188,6 @@ impl LsmKdIndex {
         self.levels = levels;
         self.indexed_rows = m.indexed_rows;
         self.next_gen = m.next_gen;
-        self.profile = m.profile;
         Ok(true)
     }
 
@@ -212,12 +202,10 @@ impl LsmKdIndex {
         if self.l0.is_empty() {
             return Ok(());
         }
-        let l0_cap = self.profile.l0_cap();
-        let fan_in = self.profile.fan_in();
-        let level = (self.l0.len() / l0_cap).max(1).ilog(fan_in) as usize;
+        let level = (self.l0.len() / profile::L0_CAP).max(1).ilog(profile::FAN_IN) as usize;
         let gen_id = self.next_gen;
         self.next_gen += 1;
-        let format = self.profile.run_format(self.l0.len());
+        let medium = profile::run_medium(self.l0.len());
         let run = build_run(
             &self.index_dir,
             gen_id,
@@ -225,7 +213,7 @@ impl LsmKdIndex {
             &self.l0,
             &[],
             inv_scale,
-            format,
+            medium,
         )?;
         self.l0.clear();
         self.push_run(level, run);
@@ -237,7 +225,7 @@ impl LsmKdIndex {
         inv_scale: &[f64],
         init_credit: usize,
     ) -> Result<(), BpannError> {
-        let fan_in = self.profile.fan_in();
+        let fan_in = profile::FAN_IN;
         for lvl in 0..self.levels.len() {
             if self.levels[lvl].len() < fan_in {
                 continue;
@@ -255,7 +243,6 @@ impl LsmKdIndex {
                 gen_id,
                 self.layout,
                 inv_scale.to_vec(),
-                self.profile,
             )?;
             job.credit = init_credit;
             self.compactions.push(job);
@@ -307,8 +294,8 @@ impl LsmKdIndex {
         } else {
             vec![1.0; self.layout.num_dim]
         };
-        let l0_cap = self.profile.l0_cap();
-        let work_rate = self.profile.compact_work_rate();
+        let l0_cap = profile::L0_CAP;
+        let work_rate = profile::COMPACT_WORK_RATE;
         let bulk = end - self.indexed_rows >= 2 * l0_cap;
         while self.indexed_rows < end {
             let rem = end - self.indexed_rows;
@@ -347,7 +334,7 @@ impl LsmKdIndex {
         } else {
             vec![1.0; self.layout.num_dim]
         };
-        if !self.l0.is_empty() && self.indexed_rows >= self.profile.l0_cap() {
+        if !self.l0.is_empty() && self.indexed_rows >= profile::L0_CAP {
             self.flush_l0_only(&inv_scale)?;
         }
         for job in self.compactions.drain(..) {
@@ -395,7 +382,6 @@ impl LsmKdIndex {
             indexed_rows: persisted_rows,
             next_gen: self.next_gen,
             levels,
-            profile: self.profile,
         };
         let text = serde_json::to_string(&manifest)
             .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
@@ -426,7 +412,7 @@ impl LsmKdIndex {
             indexed_rows: self.indexed_rows,
             scale_x,
             x_scale,
-            leaf_budget: self.profile.leaf_budget(train_x.nrows),
+            leaf_budget: profile::LEAF_BUDGET,
         };
         search_batch(&ctx, queries, search_k, exclude_nearest)
     }

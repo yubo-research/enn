@@ -82,8 +82,6 @@ mod numpy_ziggurat_ki;
 pub mod numpy_ziggurat_tables;
 mod numpy_ziggurat_wi;
 #[allow(missing_docs)]
-pub mod o1;
-#[allow(missing_docs)]
 pub mod optimizer;
 #[allow(missing_docs)]
 pub mod optimizer_factory;

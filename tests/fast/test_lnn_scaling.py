@@ -93,17 +93,9 @@ def test_decade_ratio_is_ln_ratio_for_ln_cost_and_ten_for_linear() -> None:
         assert math.isnan(d["draw_s"])
 
 
-def test_config_rejects_invalid_store_combinations() -> None:
-    with pytest.raises(ValueError, match="O1F"):
-        mod.LnNConfig(o1_kind="graph")
-    with pytest.raises(ValueError, match="O1F"):
-        mod.LnNConfig(store="O1", o1_kind="graph")
-    with pytest.raises(ValueError, match="OLOGN"):
-        mod.LnNConfig(store="O1F", weighting=False)
-    cfg = mod.LnNConfig(store="O1F", o1_kind="graph")
-    assert cfg.model_name == "O1F_graph"
-    assert mod.LnNConfig().model_name == mod.MODEL
-    assert mod.LnNConfig(weighting=False).model_name == "bpann_disk"
+def test_model_name_reflects_weighting() -> None:
+    assert mod.LnNConfig().model_name == mod.MODEL == "LNN"
+    assert mod.LnNConfig(weighting=False).model_name == "LNN_unweighted"
 
 
 def test_scope_command_wraps_with_limits_and_env() -> None:
@@ -210,33 +202,21 @@ def test_cli_has_only_the_two_commands_and_no_pattern_option() -> None:
     assert result.exit_code == 2
 
 
-def test_run_lnn_scaling_graph_store_reports_io_and_restores_env(
-    tmp_path, monkeypatch
-) -> None:
-    monkeypatch.setenv(mod.O1_KIND_ENV, "lsm")
-    cfg = mod.LnNConfig(store="O1F", o1_kind="graph", **TINY)
+@pytest.mark.parametrize("weighting", [True, False])
+def test_run_lnn_scaling_reports_io_and_finite_times(tmp_path, weighting) -> None:
+    cfg = mod.LnNConfig(weighting=weighting, **TINY)
     rows = mod.run_lnn_scaling(cfg, parent=str(tmp_path))
     assert [r["n"] for r in rows] == [1.0, 3.0, 10.0, 30.0]
     for key in (
         "add_row_s",
+        "post_s",
+        "draw_s",
         "add_per_row_write_bytes",
         "post_per_point_read_bytes",
         "draw_per_point_read_bytes",
         "query_per_point_read_bytes",
     ):
         assert math.isfinite(rows[-1][key])
-    assert mod.os.environ[mod.O1_KIND_ENV] == "lsm"
-
-
-def test_run_lnn_scaling_o1_and_o1f_default_stores(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv(mod.O1_KIND_ENV, "graph")
-    for store in ("O1", "O1F", "LNN"):
-        cfg = mod.LnNConfig(store=store, **TINY)
-        rows = mod.run_lnn_scaling(cfg, parent=str(tmp_path))
-        assert [r["n"] for r in rows] == [1.0, 3.0, 10.0, 30.0]
-        assert math.isfinite(rows[-1]["post_s"])
-        assert math.isfinite(rows[-1]["draw_s"])
-    assert mod.os.environ[mod.O1_KIND_ENV] == "graph"
 
 
 def test_lnn_store_reopens_with_same_store_type(tmp_path) -> None:
@@ -254,3 +234,20 @@ def test_lnn_store_reopens_with_same_store_type(tmp_path) -> None:
     reopened = EpistemicNearestNeighbors.open(model_dir)
     assert reopened.store == ENNStore.LNN
     assert len(reopened) == 200
+
+
+def test_build_applies_the_scaling_metric_policy(tmp_path, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(mod, "MBPANNMetric", lambda model, **kw: calls.append(kw))
+    x = np.random.default_rng(0).random((5, 3))
+    run = mod.LnNRun(mod.LnNConfig(**TINY), str(tmp_path))
+    assert run.build(x, x[:, :1]).weighting
+    assert calls == [
+        {
+            "refit_growth": mod.REFIT_GROWTH,
+            "reservoir_capacity": mod.RESERVOIR_CAPACITY,
+        }
+    ]
+    unweighted = mod.LnNRun(mod.LnNConfig(weighting=False, **TINY), str(tmp_path / "u"))
+    assert not unweighted.build(x, x[:, :1]).weighting
+    assert len(calls) == 1

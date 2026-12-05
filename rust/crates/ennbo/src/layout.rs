@@ -6,12 +6,6 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StoreType {
     #[default]
-    #[serde(rename = "OLOGN")]
-    OLogN,
-    #[serde(rename = "O1")]
-    O1,
-    #[serde(rename = "O1F")]
-    O1Forest,
     #[serde(rename = "LNN")]
     Lnn,
 }
@@ -19,9 +13,6 @@ pub enum StoreType {
 impl StoreType {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
-            "OLOGN" | "ologn" | "OLogN" => Some(Self::OLogN),
-            "O1" | "o1" => Some(Self::O1),
-            "O1F" | "o1f" => Some(Self::O1Forest),
             "LNN" | "lnn" => Some(Self::Lnn),
             _ => None,
         }
@@ -29,9 +20,6 @@ impl StoreType {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::OLogN => "OLOGN",
-            Self::O1 => "O1",
-            Self::O1Forest => "O1F",
             Self::Lnn => "LNN",
         }
     }
@@ -55,7 +43,7 @@ impl EnnLayout {
         Ok(Self {
             work_dir,
             weighting,
-            store: StoreType::OLogN,
+            store: StoreType::Lnn,
         })
     }
 
@@ -75,10 +63,6 @@ impl EnnLayout {
 
     pub fn weighting(&self) -> bool {
         self.weighting
-            || matches!(
-                self.store,
-                StoreType::O1 | StoreType::O1Forest | StoreType::Lnn
-            )
     }
 
     pub fn work_dir(&self) -> &Path {
@@ -116,22 +100,17 @@ mod tests {
     }
 
     #[test]
-    fn o1_store_always_learns_its_metric() {
+    fn lnn_is_the_only_store_and_honors_weighting() {
         let layout = EnnLayout::new("rows", false)
             .unwrap()
-            .with_store(StoreType::O1);
-        assert_eq!(layout.store(), StoreType::O1);
-        assert!(layout.weighting());
-        assert_eq!(layout.metric_learning(), MetricLearning::Auto);
-        for t in [
-            StoreType::OLogN,
-            StoreType::O1,
-            StoreType::O1Forest,
-            StoreType::Lnn,
-        ] {
-            assert_eq!(StoreType::parse(t.name()), Some(t));
+            .with_store(StoreType::Lnn);
+        assert_eq!(layout.store(), StoreType::Lnn);
+        assert!(!layout.weighting());
+        assert_eq!(layout.metric_learning(), MetricLearning::None);
+        assert_eq!(StoreType::parse(StoreType::Lnn.name()), Some(StoreType::Lnn));
+        for gone in ["OLOGN", "O1", "O1F", "nope"] {
+            assert_eq!(StoreType::parse(gone), None);
         }
-        assert_eq!(StoreType::parse("nope"), None);
     }
 
     #[test]

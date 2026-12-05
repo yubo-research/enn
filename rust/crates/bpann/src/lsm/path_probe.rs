@@ -3,7 +3,6 @@ use std::path::PathBuf;
 
 use crate::lsm::leaf::{unpack_leaf, RowBatch};
 use crate::lsm::node_ref::NodeRef;
-use crate::lsm::profile::LsmProfile;
 use crate::lsm::run::LsmRun;
 use crate::lsm::LsmKdIndex;
 
@@ -35,7 +34,7 @@ fn print_path_pages() {
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("pages.bin")).unwrap()).unwrap();
     let shape = |k: &str| manifest[k].as_u64().unwrap() as usize;
     let (d, m) = (shape("num_dim"), shape("num_metrics"));
-    let mut index = LsmKdIndex::new_with_profile(dir, d, m, LsmProfile::Lnn);
+    let mut index = LsmKdIndex::new(dir, d, m);
     assert!(index.adopt_persisted().unwrap());
     let inv = vec![1.0; d];
     let mut runs: Vec<&LsmRun> = index.levels.iter().flatten().collect();

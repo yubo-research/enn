@@ -133,7 +133,7 @@ mod tests {
             for id in 0..rows {
                 b.push(id, &[f64::from(id), 0.0], &[0.0]);
             }
-            crate::lsm::build::build_run(dir.path(), gen, layout, &b, &[], &[1.0, 1.0], crate::lsm::bucket_io::RunFormat::DISK_MEDIAN).unwrap()
+            crate::lsm::build::build_run(dir.path(), gen, layout, &b, &[], &[1.0, 1.0], crate::lsm::page_sink::RunMedium::Disk).unwrap()
         };
         let runs = [run_of(1, 50), run_of(2, 90), run_of(3, 50), run_of(4, 10)];
         let refs: Vec<&LsmRun> = runs.iter().collect();
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn split_gaps_never_exceed_the_distance_to_any_row_on_the_far_side() {
-        use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat, RunMedium};
+        use crate::lsm::page_sink::RunMedium;
         use crate::lsm::build::build_run;
         use crate::lsm::leaf::unpack_leaf;
         let dir = TempDir::new().unwrap();
@@ -183,12 +183,7 @@ mod tests {
             let x = [next() * 1e3 + 1.0 / 3.0, (next() * 64.0).floor() / 64.0, next() - 0.5];
             batch.push(id, &x, &[next()]);
         }
-        let format = RunFormat {
-            medium: RunMedium::Disk,
-            fill: LeafFill::Full,
-            nodes: NodeLayout::Blocked,
-        };
-        let run = build_run(dir.path(), 1, layout, &batch, &[], &inv, format).unwrap();
+        let run = build_run(dir.path(), 1, layout, &batch, &[], &inv, RunMedium::Disk).unwrap();
         assert!(run.block_bytes > 0);
         let mut buf = vec![0u8; layout.page_bytes];
         let mut rows = RowBatch::with_capacity(d, m, layout.capacity);
@@ -215,48 +210,6 @@ mod tests {
                 stack.push((far, lb.max(gap2)));
             }
             assert!(seen.iter().all(|&s| s));
-        }
-    }
-
-    #[test]
-    fn blocked_and_banded_runs_route_queries_to_the_same_leaf_inside_a_tight_cluster() {
-        use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat, RunMedium};
-        use crate::lsm::build::build_run;
-        let dir = TempDir::new().unwrap();
-        let (d, m) = (4, 1);
-        let layout = LeafLayout::new(d, m);
-        let inv = [1.0; 4];
-        let mut state = 7u64;
-        let mut next = || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (state >> 11) as f64 / (1u64 << 53) as f64
-        };
-        let mut batch = RowBatch::with_capacity(d, m, 60_000);
-        for id in 0..60_000u32 {
-            let x: Vec<f64> = (0..d).map(|_| 0.618_034 + 1e-9 * next()).collect();
-            batch.push(id, &x, &[next()]);
-        }
-        let run_with = |nodes, gen| {
-            let format = RunFormat {
-                medium: RunMedium::Disk,
-                fill: LeafFill::Full,
-                nodes,
-            };
-            build_run(dir.path(), gen, layout, &batch, &[], &inv, format).unwrap()
-        };
-        let (banded, blocked) = (run_with(NodeLayout::Banded, 1), run_with(NodeLayout::Blocked, 2));
-        assert!(blocked.block_bytes > 0 && banded.block_bytes == 0);
-        let descend = |run: &LsmRun, q: &[f64]| {
-            let mut node = NodeRef::id(run.root);
-            while node.leaf().is_none() {
-                let split = node.split(run);
-                node = split.children(q[split.dim], 1.0, 0.0)[0].0;
-            }
-            node.leaf().unwrap()
-        };
-        for _ in 0..500 {
-            let q: Vec<f64> = (0..d).map(|_| 0.618_034 + 1e-9 * next()).collect();
-            assert_eq!(descend(&banded, &q), descend(&blocked, &q));
         }
     }
 }

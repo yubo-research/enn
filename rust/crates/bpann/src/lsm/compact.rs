@@ -10,7 +10,7 @@ use crate::lsm::cell_merge::{CellMerge, CellOutcome};
 use crate::lsm::cell_plan;
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::output::OutputWriter;
-use crate::lsm::profile::{LsmProfile, STEP_ROWS};
+use crate::lsm::profile::{self, STEP_ROWS};
 use crate::lsm::run::{self, LsmRun};
 use crate::lsm::sample_tree::SampleTree;
 use crate::lsm::scan;
@@ -54,7 +54,6 @@ pub(crate) struct CompactionJob {
     path_nodes: PathBuf,
     path_leaves: PathBuf,
     layout: LeafLayout,
-    profile: LsmProfile,
     inv_scale: Vec<f64>,
     total_rows: usize,
     out: Option<OutputWriter>,
@@ -71,18 +70,17 @@ impl CompactionJob {
         gen_id: u64,
         layout: LeafLayout,
         inv_scale: Vec<f64>,
-        profile: LsmProfile,
     ) -> Result<Self, BpannError> {
         fs::create_dir_all(&dir).map_err(run::io_err)?;
         let total_rows: usize = in_runs.iter().map(|r| r.num_rows).sum();
         let (path_nodes, path_leaves) = run::run_paths(&dir, gen_id);
-        let out = OutputWriter::with_format(
+        let out = OutputWriter::with_medium(
             &path_nodes,
             &path_leaves,
             layout,
-            profile.run_format(total_rows),
+            profile::run_medium(total_rows),
         )?;
-        let (phase, cells_out) = choose_phase(&in_runs, &out, &dir, total_rows, &inv_scale, profile)?;
+        let (phase, cells_out) = choose_phase(&in_runs, &out, &dir, total_rows, &inv_scale)?;
         let writes_cells = cells_out.is_some() || matches!(phase, JobPhase::Cells { .. });
         Ok(Self {
             level,
@@ -92,7 +90,6 @@ impl CompactionJob {
             path_nodes,
             path_leaves,
             layout,
-            profile,
             inv_scale,
             total_rows,
             out: Some(out),
@@ -173,7 +170,7 @@ impl CompactionJob {
 
     fn scan_to_partition(&mut self) -> Result<(), BpannError> {
         if let JobPhase::Scan { merge, part_depth } = std::mem::replace(&mut self.phase, JobPhase::Finished) {
-            self.phase = partition_phase(&self.dir, merge.into_tree(), part_depth, self.profile)?;
+            self.phase = partition_phase(&self.dir, merge.into_tree(), part_depth)?;
         }
         Ok(())
     }
@@ -245,14 +242,13 @@ impl CompactionJob {
     fn step_build(&mut self) -> Result<(StepOutcome, usize), BpannError> {
         let d = self.layout.num_dim;
         let m = self.layout.num_metrics;
-        let profile = self.profile;
         let (finished_root, work) = {
             let JobPhase::Build { stack } = &mut self.phase else {
                 return Ok((StepOutcome::Progressed, 0));
             };
             let out = self.out.as_mut().expect("output writer");
             let cells = self.cells_out.as_mut();
-            advance_build_stack(stack, &self.dir, d, m, &self.inv_scale, profile, out, cells)?
+            advance_build_stack(stack, &self.dir, d, m, &self.inv_scale, out, cells)?
         };
         if let Some(root) = finished_root {
             return self.finish_run(root, work);
@@ -310,21 +306,20 @@ fn choose_phase(
     dir: &Path,
     total_rows: usize,
     inv_scale: &[f64],
-    profile: LsmProfile,
 ) -> Result<(JobPhase, Option<DirWriter>), BpannError> {
-    if total_rows <= profile.sub_build_max() {
+    if total_rows <= profile::SUB_BUILD_MAX {
         return Ok((JobPhase::Small, None));
     }
-    if let Some(merge) = cell_plan::cell_merge(profile, in_runs, out, inv_scale)? {
+    if let Some(merge) = cell_plan::cell_merge(in_runs, out, inv_scale)? {
         return Ok((JobPhase::Cells { merge: Box::new(merge) }, None));
     }
-    let part_depth = profile.adaptive_compact_depth(total_rows);
+    let part_depth = profile::adaptive_compact_depth(total_rows);
     let n_buckets = 1usize << part_depth;
     let empty = RowBatch::with_capacity(out.layout.num_dim, out.layout.num_metrics, 0);
     let refs: Vec<&LsmRun> = in_runs.iter().collect();
-    let sample = bucket_io::sample_sources(&empty, &refs, total_rows, profile.sample_cap_for(n_buckets))?;
+    let sample = bucket_io::sample_sources(&empty, &refs, total_rows, profile::sample_cap_for(n_buckets))?;
     let scan = scan::scan_beats_temp_files(in_runs, n_buckets);
-    let dyadic = cell_plan::dyadic_tree(profile, in_runs, &sample, total_rows, inv_scale)
+    let dyadic = cell_plan::dyadic_tree(in_runs, &sample, total_rows, inv_scale)
         .filter(|t| !scan || t.num_buckets() <= scan::SCAN_MAX_BUCKETS);
     let cells_out = match dyadic.as_ref().and_then(|t| t.grid.as_ref()) {
         Some(grid) => Some(DirWriter::create(&run::cells_path(out.path_nodes()), grid)?),
@@ -333,9 +328,9 @@ fn choose_phase(
     let stree = dyadic.unwrap_or_else(|| SampleTree::build(&sample, inv_scale, part_depth));
     let phase = if scan {
         let n = if stree.is_dyadic() { stree.num_buckets() } else { n_buckets };
-        JobPhase::Scan { merge: Box::new(scan::ScanMerge::new(stree, n, profile.sub_build_max())), part_depth }
+        JobPhase::Scan { merge: Box::new(scan::ScanMerge::new(stree, n, profile::SUB_BUILD_MAX)), part_depth }
     } else {
-        partition_phase(dir, stree, part_depth, profile)?
+        partition_phase(dir, stree, part_depth)?
     };
     Ok((phase, cells_out))
 }
@@ -344,10 +339,9 @@ fn partition_phase(
     dir: &Path,
     stree: SampleTree,
     part_depth: usize,
-    profile: LsmProfile,
 ) -> Result<JobPhase, BpannError> {
     let n_buckets = if stree.is_dyadic() { stree.num_buckets() } else { 1usize << part_depth };
-    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, profile.compact_io_buf_for(n_buckets))?;
+    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, profile::compact_io_buf_for(n_buckets))?;
     Ok(JobPhase::Partition {
         stree,
         buckets,
@@ -362,7 +356,7 @@ fn partition_phase(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat, RunMedium};
+    use crate::lsm::page_sink::RunMedium;
     use crate::lsm::build::build_run;
     use tempfile::TempDir;
 
@@ -386,12 +380,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let layout = LeafLayout::new(4, 1);
         let inv = vec![1.0, 0.5, 1.0, 2.0];
-        let disk = RunFormat {
-            medium: RunMedium::Disk,
-            fill: LeafFill::Full,
-            nodes: NodeLayout::Blocked,
-        };
-        let per = 32_768;
+        let disk = RunMedium::Disk;
+        // 8 * per just exceeds SUB_BUILD_MAX, the smallest merge that is not built in memory.
+        let per = 16_400;
         let runs: Vec<LsmRun> = (0..8u64)
             .map(|r| {
                 let rows = uniform(r + 1, per, r as usize * per);
@@ -399,7 +390,7 @@ mod tests {
             })
             .collect();
         let mut job =
-            CompactionJob::start(1, runs, dir.path().to_path_buf(), 99, layout, inv, LsmProfile::Lnn)
+            CompactionJob::start(1, runs, dir.path().to_path_buf(), 99, layout, inv)
                 .unwrap();
         assert!(matches!(job.phase, JobPhase::Scan { .. }));
         if force_partition {

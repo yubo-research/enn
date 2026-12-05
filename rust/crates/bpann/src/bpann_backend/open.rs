@@ -8,7 +8,7 @@ use ndarray::{Array1, Array2};
 use super::BpannBackend;
 use crate::error::BpannError;
 use crate::index::IncrementalIndex;
-use crate::lsm::{LsmKdIndex, LsmProfile};
+use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, INDEX_BACKEND};
 use crate::tuning::{DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD};
@@ -28,7 +28,7 @@ impl BpannBackend {
             train_y,
             train_yvar,
             (scale_x, x_scale),
-            None,
+            false,
         )?
         .finish_open()
     }
@@ -40,7 +40,6 @@ impl BpannBackend {
         train_yvar: Option<Array2<f64>>,
         scale_x: bool,
         x_scale: Array1<f64>,
-        profile: LsmProfile,
     ) -> Result<Self, BpannError> {
         Self::open_stores(
             work_dir,
@@ -48,7 +47,7 @@ impl BpannBackend {
             train_y,
             train_yvar,
             (scale_x, x_scale),
-            Some(profile),
+            true,
         )?
         .finish_open()
     }
@@ -57,7 +56,6 @@ impl BpannBackend {
         work_dir: PathBuf,
         num_dim: usize,
         num_metrics: usize,
-        profile: LsmProfile,
     ) -> Result<Self, BpannError> {
         Self::new_lsm(
             work_dir,
@@ -66,11 +64,10 @@ impl BpannBackend {
             None,
             false,
             Array1::ones(num_dim),
-            profile,
         )
     }
 
-    pub fn reopen_lsm(work_dir: PathBuf, profile: LsmProfile) -> Result<Self, BpannError> {
+    pub fn reopen_lsm(work_dir: PathBuf) -> Result<Self, BpannError> {
         let (num_dim, num_metrics, scale_x) = read_reopen_metadata(&work_dir)?;
         let mut backend = Self::open_stores(
             work_dir,
@@ -78,7 +75,7 @@ impl BpannBackend {
             Array2::zeros((0, num_metrics)),
             None,
             (scale_x, Array1::ones(num_dim)),
-            Some(profile),
+            true,
         )?;
         backend.load_metric_marker()?;
         backend.finish_open()
@@ -90,7 +87,7 @@ impl BpannBackend {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
         (scale_x, x_scale): (bool, Array1<f64>),
-        lsm_profile: Option<LsmProfile>,
+        use_lsm: bool,
     ) -> Result<Self, BpannError> {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
         fs::create_dir_all(&work_dir).map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
@@ -140,17 +137,16 @@ impl BpannBackend {
             && !fs::read_to_string(&header_path)
                 .unwrap_or_default()
                 .contains("\"lsm\"");
-        let lsm = match lsm_profile {
-            Some(profile) => Some(open_lsm_index(index_dir, num_dim, num_metrics, profile, n)?),
-            None => {
-                if is_legacy && indexed_rows > 0 {
-                    let adopted = index.adopt_persisted()?;
-                    if !adopted || index.indexed_rows > indexed_rows {
-                        index.reset();
-                    }
+        let lsm = if use_lsm {
+            Some(open_lsm_index(index_dir, num_dim, num_metrics, n)?)
+        } else {
+            if is_legacy && indexed_rows > 0 {
+                let adopted = index.adopt_persisted()?;
+                if !adopted || index.indexed_rows > indexed_rows {
+                    index.reset();
                 }
-                None
             }
+            None
         };
         Ok(Self {
             work_dir,
@@ -235,10 +231,9 @@ fn open_lsm_index(
     index_dir: PathBuf,
     num_dim: usize,
     num_metrics: usize,
-    profile: LsmProfile,
     stored_rows: usize,
 ) -> Result<LsmKdIndex, BpannError> {
-    let mut lsm = LsmKdIndex::new_with_profile(index_dir, num_dim, num_metrics, profile);
+    let mut lsm = LsmKdIndex::new(index_dir, num_dim, num_metrics);
     if !lsm.adopt_persisted()? || lsm.indexed_rows() > stored_rows {
         lsm.reset();
     }

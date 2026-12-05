@@ -53,9 +53,7 @@ def test_device_reads_missing_disk_is_nan() -> None:
 
 def test_cold_run_reports_median_pairs_and_equal_reads(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(cold_cache, "reclaim_page_cache", lambda: False)
-    cfg = mod.LnNConfig(
-        store="LNN", cold_queries=True, cold_reps=2, **{**TINY, "max_n": 3}
-    )
+    cfg = mod.LnNConfig(cold_queries=True, cold_reps=2, **{**TINY, "max_n": 3})
     rows = mod.run_lnn_scaling(cfg, parent=str(tmp_path))
     last = rows[-1]
     for kind in ("post", "draw"):

@@ -89,14 +89,9 @@ class EpistemicNearestNeighbors(_EnnRustView):
         work_dir: str | os.PathLike[str],
         weighting: bool = False,
         y_bounds: np.ndarray | None = None,
-        store: ENNStore | str = ENNStore.OLOGN,
+        store: ENNStore | str = ENNStore.LNN,
     ) -> None:
         store = store_name(store)
-        weighting = weighting or store in (
-            ENNStore.O1.value,
-            ENNStore.O1F.value,
-            ENNStore.LNN.value,
-        )
         groups = [
             list(g)
             for g in resolve_tied_groups(train_x, tied_dims, weighting=weighting)

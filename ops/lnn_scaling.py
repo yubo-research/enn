@@ -149,24 +149,10 @@ SHARED_OPTIONS = (
     ),
     click.option("--seed", type=int, default=DEFAULTS.seed, show_default=True),
     click.option(
-        "--store",
-        type=click.Choice(harness.STORES),
-        default=DEFAULTS.store,
-        show_default=True,
-        help="OLOGN: bpann_disk_auto (default). LNN: single-pass fan-in-8 LSM k-d store. O1/O1F: ennbo o1 stores.",
-    ),
-    click.option(
-        "--o1-kind",
-        type=click.Choice(harness.O1_KINDS),
-        default=DEFAULTS.o1_kind,
-        show_default=True,
-        help="Index inside an O1F store (graph = cluster-block graph, lsm = O1L, hlsm = O1E).",
-    ),
-    click.option(
         "--weighting/--no-weighting",
         default=DEFAULTS.weighting,
         show_default=True,
-        help="Auto metric learning for OLOGN (bpann_disk_auto vs bpann_disk).",
+        help="Auto metric learning (LNN vs LNN_unweighted).",
     ),
     click.option(
         "--cold-queries/--no-cold-queries",

@@ -2,14 +2,13 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use crate::lsm::bucket_io::{LeafFill, NodeLayout, RunFormat, RunMedium};
+use crate::lsm::page_sink::RunMedium;
 use crate::lsm::build::build_run;
 use crate::lsm::cell_dir::DirReader;
 use crate::lsm::cell_emit::CELL_ROWS;
 use crate::lsm::compact::{CompactionJob, StepOutcome};
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::node_id::cells_path;
-use crate::lsm::profile::LsmProfile;
 use crate::lsm::run::LsmRun;
 
 const D: usize = 4;
@@ -36,7 +35,7 @@ fn merge(dir: &Path, runs: Vec<LsmRun>, gen: u64) -> (LsmRun, Vec<&'static str>)
 
 fn merge_with(dir: &Path, runs: Vec<LsmRun>, gen: u64, inv: Vec<f64>) -> (LsmRun, Vec<&'static str>) {
     let layout = LeafLayout::new(D, 1);
-    let mut job = CompactionJob::start(1, runs, dir.to_path_buf(), gen, layout, inv, LsmProfile::Lnn).unwrap();
+    let mut job = CompactionJob::start(1, runs, dir.to_path_buf(), gen, layout, inv).unwrap();
     let mut phases = vec![job.phase_name()];
     loop {
         let (o, _) = job.step().unwrap();
@@ -50,17 +49,21 @@ fn merge_with(dir: &Path, runs: Vec<LsmRun>, gen: u64, inv: Vec<f64>) -> (LsmRun
 }
 
 fn disk_runs(dir: &Path, first_gen: u64, count: u64, per: usize) -> Vec<LsmRun> {
-    let disk = RunFormat { medium: RunMedium::Disk, fill: LeafFill::Full, nodes: NodeLayout::Blocked };
+    let disk = RunMedium::Disk;
     let layout = LeafLayout::new(D, 1);
     (first_gen..first_gen + count)
         .map(|g| build_run(dir, g, layout, &rows(g, per, g as usize * per), &[], &[1.0; D], disk).unwrap())
         .collect()
 }
 
-fn check_directory(run: &LsmRun) {
+/// Walks the run's cell directory, checks that cells tile the leaves in order, that every
+/// row lies in its cell, and that no cell nests in its predecessor. Returns all row ids, sorted.
+fn check_directory(run: &LsmRun) -> Vec<u32> {
     let mut r = DirReader::open(&cells_path(&run.path_nodes)).unwrap();
     let g = r.grid.clone();
     let mut buf = vec![0u8; run.layout.page_bytes];
+    let (mut lo, mut hi) = (vec![0.0; D], vec![0.0; D]);
+    let mut ids = Vec::with_capacity(run.num_rows);
     let (mut next_leaf, mut total, mut prev) = (0u64, 0u64, None);
     while let Some(e) = r.pop().unwrap() {
         assert_eq!(e.leaf_start, next_leaf);
@@ -73,76 +76,69 @@ fn check_directory(run: &LsmRun) {
         }
         assert_eq!(got.len() as u64, e.rows);
         for i in 0..got.len() {
-            let lo: Vec<f64> = got.x_row(i).iter().map(|v| v - 1e-3).collect();
-            let hi: Vec<f64> = got.x_row(i).iter().map(|v| v + 1e-3).collect();
+            for (j, v) in got.x_row(i).iter().enumerate() {
+                (lo[j], hi[j]) = (v - 1e-3, v + 1e-3);
+            }
             assert!(g.meets_box(&e.cell, &lo, &hi), "row outside its cell");
         }
+        ids.extend_from_slice(&got.ids);
         if let Some(p) = prev.replace(e.cell.clone()) {
             assert!(!g.contains(&e.cell, &p) && !g.contains(&p, &e.cell));
         }
     }
     assert_eq!((next_leaf, total), (run.num_leaves as u64, run.num_rows as u64));
-}
-
-fn all_ids(run: &LsmRun) -> Vec<u32> {
-    let mut buf = vec![0u8; run.layout.page_bytes];
-    let mut b = RowBatch::with_capacity(D, 1, 0);
-    for l in 0..run.num_leaves {
-        run.read_leaf(l as u32, &mut buf).unwrap();
-        unpack_leaf(&run.layout, &buf, &mut b);
-    }
-    let mut ids = b.ids;
     ids.sort_unstable();
     ids
+}
+
+/// Rows per input run. Each first-level merge sees `4 * PER_RUN` rows, the smallest
+/// round count above `SUB_BUILD_MAX`, so it takes the partitioned path that writes cells.
+const PER_RUN: usize = 33_000;
+const _: () = assert!(4 * PER_RUN > crate::lsm::profile::SUB_BUILD_MAX);
+
+/// Two first-level merges (generations 1-4 and 5-8) whose outputs carry cell directories.
+fn cell_runs(dir: &Path) -> (LsmRun, LsmRun) {
+    let (a, pa) = merge(dir, disk_runs(dir, 1, 4, PER_RUN), 50);
+    let (b, pb) = merge(dir, disk_runs(dir, 5, 4, PER_RUN), 51);
+    assert!(!pa.contains(&"cells") && !pb.contains(&"cells"), "{pa:?} {pb:?}");
+    assert!(a.has_cells && b.has_cells);
+    (a, b)
 }
 
 #[test]
 fn aligned_runs_merge_cell_by_cell_without_temp_files_and_keep_every_row() {
     let dir = TempDir::new().unwrap();
-    let (a, pa) = merge(dir.path(), disk_runs(dir.path(), 1, 4, 40_000), 50);
-    let (b, pb) = merge(dir.path(), disk_runs(dir.path(), 5, 4, 40_000), 51);
-    assert!(!pa.contains(&"cells") && !pb.contains(&"cells"), "{pa:?}");
-    assert!(a.has_cells && b.has_cells);
-    check_directory(&a);
-    check_directory(&b);
+    let (a, b) = cell_runs(dir.path());
     let (c, pc) = merge(dir.path(), vec![a, b], 52);
     assert_eq!(pc, vec!["cells", "finished"]);
     assert!(c.has_cells);
-    check_directory(&c);
-    assert_eq!(all_ids(&c), (40_000u32..360_000).collect::<Vec<_>>());
+    let first = PER_RUN as u32;
+    assert_eq!(check_directory(&c), (first..first + 8 * PER_RUN as u32).collect::<Vec<_>>());
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|n| n.starts_with("lsm_tmp_"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
-}
-
-#[test]
-fn cell_merge_output_cells_respect_the_row_target() {
-    let dir = TempDir::new().unwrap();
-    let (a, _) = merge(dir.path(), disk_runs(dir.path(), 1, 4, 40_000), 50);
-    let (b, _) = merge(dir.path(), disk_runs(dir.path(), 5, 4, 40_000), 51);
-    let (c, _) = merge(dir.path(), vec![a, b], 52);
+    // The cell-by-cell output still respects the per-cell row target.
     let mut r = DirReader::open(&cells_path(&c.path_nodes)).unwrap();
     let mut n = 0;
     while let Some(e) = r.pop().unwrap() {
-        assert!(e.rows as usize <= CELL_ROWS);
+        assert!(e.rows as usize <= CELL_ROWS, "cell of {} rows exceeds {CELL_ROWS}", e.rows);
         n += 1;
     }
-    assert!(n >= 320_000 / CELL_ROWS, "{n} cells");
+    assert!(n >= 8 * PER_RUN / CELL_ROWS, "{n} cells");
 }
 
 #[test]
 fn a_metric_change_falls_back_to_temp_files_and_realigns_the_output() {
     let dir = TempDir::new().unwrap();
-    let (a, _) = merge(dir.path(), disk_runs(dir.path(), 1, 4, 40_000), 50);
-    let (b, _) = merge(dir.path(), disk_runs(dir.path(), 5, 4, 40_000), 51);
+    let (a, b) = cell_runs(dir.path());
     let inv = vec![8.0, 0.25, 1.0, 2.0];
     let (c, pc) = merge_with(dir.path(), vec![a, b], 52, inv.clone());
     assert!(!pc.contains(&"cells") && c.has_cells, "{pc:?}");
-    check_directory(&c);
-    assert_eq!(all_ids(&c).len(), 320_000);
+    let first = PER_RUN as u32;
+    assert_eq!(check_directory(&c), (first..first + 8 * PER_RUN as u32).collect::<Vec<_>>());
     let r = DirReader::open(&cells_path(&c.path_nodes)).unwrap();
     assert_eq!(r.grid, crate::lsm::dyadic::Grid::from_inv_scale(&inv));
 }

@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::BpannError;
-pub(crate) use crate::lsm::page_sink::RunMedium;
 use crate::lsm::leaf::{unpack_leaf, RowBatch};
 use crate::lsm::run::{self, io_err, LsmRun};
 
@@ -13,34 +12,6 @@ pub(crate) const IO_BUF_BYTES: usize = 32 * 1024;
 const SAMPLE_PREFETCH_LEAVES: usize = 1024;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LeafFill {
-    Median,
-    Full,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NodeLayout {
-    Banded,
-    Blocked,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RunFormat {
-    pub(crate) medium: RunMedium,
-    pub(crate) fill: LeafFill,
-    pub(crate) nodes: NodeLayout,
-}
-
-#[cfg(test)]
-impl RunFormat {
-    pub(crate) const DISK_MEDIAN: Self = Self {
-        medium: RunMedium::Disk,
-        fill: LeafFill::Median,
-        nodes: NodeLayout::Banded,
-    };
-}
 
 pub(crate) fn create_bucket_files(
     dir: &Path,
@@ -148,64 +119,20 @@ pub(crate) fn sample_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lsm::page_sink::RunMedium;
     use crate::lsm::leaf::LeafLayout;
-    use crate::lsm::output::OutputWriter;
-    use crate::lsm::run::{KdNode, LEAF_BIT};
+    use crate::lsm::node_ref::NodeRef;
     use crate::lsm::build::build_run;
     use crate::lsm::sample_tree::SampleTree;
     use tempfile::TempDir;
 
-    fn push_complete(out: &mut OutputWriter, height: u32, next_leaf: &mut u32) -> u32 {
-        if height == 0 {
-            *next_leaf += 1;
-            return (*next_leaf - 1) | LEAF_BIT;
+    fn descend(run: &LsmRun, q: &[f64]) -> u32 {
+        let mut node = NodeRef::id(run.root);
+        while node.leaf().is_none() {
+            let split = node.split(run);
+            node = split.children(q[split.dim], 1.0, 0.0)[0].0;
         }
-        let left = push_complete(out, height - 1, next_leaf);
-        let right = push_complete(out, height - 1, next_leaf);
-        out.push_node(KdNode {
-            split_val: f64::from(height),
-            left,
-            right,
-            dim: 0,
-            _pad: 0,
-        })
-        .unwrap()
-    }
-
-    fn check_subtree(run: &LsmRun, id: u32, height: u32, leaves: &mut u32) {
-        if height == 0 {
-            assert_eq!(id, *leaves | LEAF_BIT);
-            *leaves += 1;
-            return;
-        }
-        assert_eq!(run::node_band(id), ((height - 1) / run::BAND_LEVELS) as usize);
-        let node = run.node(id);
-        assert_eq!(node.split_val, f64::from(height));
-        check_subtree(run, node.left, height - 1, leaves);
-        check_subtree(run, node.right, height - 1, leaves);
-    }
-
-    #[test]
-    fn banded_node_files_round_trip_and_cluster_bands() {
-        let dir = TempDir::new().unwrap();
-        let (pn, pl) = (dir.path().join("r.nodes"), dir.path().join("r.leaves"));
-        let layout = LeafLayout::new(2, 1);
-        let mut out = OutputWriter::new(&pn, &pl, layout).unwrap();
-        let height = 2 * run::BAND_LEVELS + 2;
-        let mut next_leaf = 0;
-        let root = push_complete(&mut out, height, &mut next_leaf);
-        let opened = out.into_run(0, root).unwrap();
-        assert_eq!(opened.num_nodes, (1usize << height) - 1);
-        assert_eq!(run::node_band(root), 2);
-        let bottom = (1usize << height) - (1usize << (height - run::BAND_LEVELS));
-        let band0 = std::fs::metadata(&pn).unwrap().len() as usize;
-        assert_eq!(band0, bottom * run::NODE_BYTES);
-        assert!(run::band_path(&pn, 2).exists() && !run::band_path(&pn, 3).exists());
-        let mut leaves = 0;
-        check_subtree(&opened, root, height, &mut leaves);
-        assert_eq!(leaves, next_leaf);
-        opened.delete_files();
-        assert!(!run::band_path(&pn, 1).exists() && !pn.exists());
+        node.leaf().unwrap()
     }
 
     fn leaf_pages(run: &LsmRun) -> Vec<Vec<u8>> {
@@ -224,17 +151,21 @@ mod tests {
         let layout = LeafLayout::new(2, 1);
         let batch = uniform_batch(3, 5_000);
         let inv_scale = [1.0, 1.0];
-        let disk = build_run(dir.path(), 1, layout, &batch, &[], &inv_scale, RunFormat::DISK_MEDIAN).unwrap();
-        let mem = build_run(dir.path(), 2, layout, &batch, &[], &inv_scale, RunFormat { medium: RunMedium::Memory, fill: LeafFill::Median, nodes: NodeLayout::Banded }).unwrap();
+        let disk = build_run(dir.path(), 1, layout, &batch, &[], &inv_scale, RunMedium::Disk).unwrap();
+        let mem = build_run(dir.path(), 2, layout, &batch, &[], &inv_scale, RunMedium::Memory).unwrap();
         assert!(mem.is_in_memory() && !disk.is_in_memory());
         assert!(!mem.path_leaves.exists() && !mem.path_nodes.exists());
         assert!(mem.memory_page_bytes() >= mem.num_leaves * layout.page_bytes);
-        assert_eq!((mem.num_nodes, mem.num_leaves, mem.root), (disk.num_nodes, disk.num_leaves, disk.root));
+        assert_eq!(
+            (mem.num_nodes, mem.num_leaves, mem.root, mem.block_bytes),
+            (disk.num_nodes, disk.num_leaves, disk.root, disk.block_bytes)
+        );
         assert_eq!(leaf_pages(&mem), leaf_pages(&disk));
-        for id in 0..mem.num_nodes as u32 {
-            let (a, b) = (mem.node(id), disk.node(id));
-            assert_eq!((a.split_val, a.left, a.right, a.dim), (b.split_val, b.left, b.right, b.dim));
-        }
+        let queries = uniform_batch(4, 200);
+        let routes = |run: &LsmRun| -> Vec<u32> {
+            (0..queries.len()).map(|i| descend(run, queries.x_row(i))).collect()
+        };
+        assert_eq!(routes(&mem), routes(&disk));
         let mut stream = mem.leaf_stream().unwrap();
         let mut buf = vec![0u8; layout.page_bytes];
         stream.next_leaf(&mem, &mut buf).unwrap();
@@ -244,7 +175,7 @@ mod tests {
         persisted.persist_to_disk().unwrap();
         assert!(!persisted.is_in_memory() && persisted.path_leaves.exists());
         assert_eq!(leaf_pages(&persisted), leaf_pages(&disk));
-        assert_eq!(persisted.node(persisted.root).split_val, disk.node(disk.root).split_val);
+        assert_eq!(routes(&persisted), routes(&disk));
     }
 
     fn uniform_batch(seed: u64, rows: usize) -> RowBatch {
@@ -271,7 +202,7 @@ mod tests {
         let runs: Vec<LsmRun> = batches
             .iter()
             .enumerate()
-            .map(|(g, b)| build_run(dir.path(), g as u64, layout, b, &[], &inv_scale, RunFormat::DISK_MEDIAN).unwrap())
+            .map(|(g, b)| build_run(dir.path(), g as u64, layout, b, &[], &inv_scale, RunMedium::Disk).unwrap())
             .collect();
         let refs: Vec<&LsmRun> = runs.iter().collect();
         let empty = RowBatch::with_capacity(2, 1, 0);

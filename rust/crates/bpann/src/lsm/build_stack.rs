@@ -8,8 +8,7 @@ use crate::lsm::sample_tree::SampleTree;
 use crate::lsm::cell_dir::{DirEntry, DirWriter};
 use crate::lsm::leaf::RowBatch;
 use crate::lsm::output::OutputWriter;
-use crate::lsm::profile::LsmProfile;
-use crate::lsm::profile::STEP_ROWS;
+use crate::lsm::profile::{self, STEP_ROWS};
 use crate::lsm::run;
 use crate::lsm::temp_rows::{self, SegmentReader};
 
@@ -107,7 +106,6 @@ pub(crate) fn advance_build_stack(
     d: usize,
     m: usize,
     inv_scale: &[f64],
-    profile: LsmProfile,
     out: &mut OutputWriter,
     mut cells: Option<&mut DirWriter>,
 ) -> Result<(Option<u32>, usize), BpannError> {
@@ -146,9 +144,9 @@ pub(crate) fn advance_build_stack(
     }
     let b = frame.next_b;
     let count = frame.counts[b];
-    if count <= profile.sub_build_max() {
+    if count <= profile::SUB_BUILD_MAX {
         let next = (b + 1..frame_buckets).find(|&j| frame.counts[j] > 0);
-        if let Some(j) = next.filter(|&j| frame.counts[j] <= profile.sub_build_max()) {
+        if let Some(j) = next.filter(|&j| frame.counts[j] <= profile::SUB_BUILD_MAX) {
             run::prefetch_file(&frame.paths[j]);
         }
         let batch = temp_rows::read_batch(&frame.paths[b], d, m, count, bucket_io::IO_BUF_BYTES)?;
@@ -159,12 +157,12 @@ pub(crate) fn advance_build_stack(
         return Ok((None, count.max(512)));
     }
     let path = frame.paths[b].clone();
-    let split_depth = profile.adaptive_compact_depth(count);
+    let split_depth = profile::adaptive_compact_depth(count);
     let n_buckets = 1usize << split_depth;
     let sample =
-        temp_rows::sample_rows(&path, d, m, count, profile.sample_cap_for(n_buckets))?;
+        temp_rows::sample_rows(&path, d, m, count, profile::sample_cap_for(n_buckets))?;
     let stree = SampleTree::build(&sample, inv_scale, split_depth);
-    let io_buf = profile.compact_io_buf_for(n_buckets);
+    let io_buf = profile::compact_io_buf_for(n_buckets);
     let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, io_buf)?;
     let reader = SegmentReader::open(&path, d, m, io_buf * 4)?;
     frame.split = Some(SubSplit {

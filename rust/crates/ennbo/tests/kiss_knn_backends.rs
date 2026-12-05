@@ -12,7 +12,6 @@ fn kiss_mmap_column_store_helper_names_in_source() {
         "mmap_append",
         "mmap_row_slice",
         "mmap_gather",
-        "mmap_row_range",
     ] {
         assert!(
             MMAP_COLUMN_STORE_SRC.contains(name),

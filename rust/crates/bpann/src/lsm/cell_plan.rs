@@ -5,32 +5,26 @@ use crate::lsm::cell_merge::CellMerge;
 use crate::lsm::dyadic::Grid;
 use crate::lsm::leaf::RowBatch;
 use crate::lsm::output::OutputWriter;
-use crate::lsm::profile::LsmProfile;
 use crate::lsm::run::LsmRun;
 
 const DYADIC_BUCKETS_TARGET: usize = 4_096;
 const DYADIC_DEPTH_SLACK: f64 = 6.0;
 
 pub(crate) fn cell_merge(
-    profile: LsmProfile,
     runs: &[LsmRun],
     out: &OutputWriter,
     inv_scale: &[f64],
 ) -> Result<Option<CellMerge>, BpannError> {
-    if !profile.cell_aligned() {
-        return Ok(None);
-    }
     CellMerge::open(runs, out, Grid::from_inv_scale(inv_scale))
 }
 
 pub(crate) fn dyadic_tree(
-    profile: LsmProfile,
     runs: &[LsmRun],
     sample: &RowBatch,
     total_rows: usize,
     inv_scale: &[f64],
 ) -> Option<SampleTree> {
-    if !profile.cell_aligned() || sample.is_empty() {
+    if sample.is_empty() {
         return None;
     }
     let d = sample.num_dim;
