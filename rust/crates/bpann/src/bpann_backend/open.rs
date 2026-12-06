@@ -101,6 +101,7 @@ impl BpannBackend {
             index_dirty: Mutex::new(indexed_rows < n),
             num_obs_counter,
             store_lock,
+            io_pacer: None,
         })
     }
 

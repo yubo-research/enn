@@ -10,6 +10,7 @@ from typing import TextIO
 
 import numpy as np
 
+from enn._rust import metric_snapshot, set_config_path
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_fitter import ENNStatefulFitter
 from enn.enn.mbpann import MBPANNMetric
@@ -42,17 +43,23 @@ DEFAULT_NUM_DIM = 10
 DEFAULT_NUM_DRAWS = 10
 WORK_DIR_PREFIX = "enn_lnn_scaling_"
 WARM_DIR = "warmup"
+PRIME_DIR = "prime"
+PRIME_ROWS = 2
 WARM_SEED = 7919
 WARM_ROWS = 2000
 DEFAULT_COLD_REPS = 7
+DEFAULT_IO_PACE_BYTES_PER_S = 125_000_000
+STORE_CONFIG_FILE = "ennbo_store.toml"
 TIME_KEYS = ("s", "dev_read_ios", "dev_ms_per_read", "major_faults")
 LNN_SHAPES: dict[str, tuple[str, ...]] = {
-    "add_cum_s": ("N", "NlnN"),
+    "add_amort_s": ("lnN",),
+    "add_store_amort_s": ("lnN",),
     "post_s": ("lnN",),
     "draw_s": ("lnN",),
 }
 LINEAR_SHAPES: dict[str, tuple[str, ...]] = {
-    "add_cum_s": ("N", "N2"),
+    "add_amort_s": ("N",),
+    "add_store_amort_s": ("N",),
     "post_s": ("N",),
     "draw_s": ("N",),
 }
@@ -86,12 +93,15 @@ class LnNConfig:
     weighting: bool = True
     cold_queries: bool = False
     cold_reps: int = DEFAULT_COLD_REPS
+    io_pace: int = DEFAULT_IO_PACE_BYTES_PER_S
 
     def __post_init__(self) -> None:
         if self.pattern not in PATTERN_KINDS:
             raise ValueError(f"pattern must be one of {sorted(PATTERN_KINDS)}")
         if min(self.max_n, self.num_test, self.num_draws, self.k, self.cold_reps) < 1:
             raise ValueError("max_n, num_test, num_draws, k and cold_reps must be >= 1")
+        if self.io_pace < 0:
+            raise ValueError("io_pace must be >= 0 (0 disables pacing)")
 
     @property
     def n_grid(self) -> tuple[int, ...]:
@@ -107,6 +117,18 @@ class LnNConfig:
         return Workload(kind=kind, num_dim=self.num_dim, seed=self.seed)
 
 
+@contextlib.contextmanager
+def store_tuning(work_dir: str, io_pace: int):
+    path = os.path.join(work_dir, STORE_CONFIG_FILE)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"[bpann]\nio_pace_bytes_per_s = {int(io_pace)}\n")
+    set_config_path(path)
+    try:
+        yield
+    finally:
+        set_config_path(None)
+
+
 def time_counters() -> dict[str, float]:
     usage = resource.getrusage(resource.RUSAGE_SELF)
     stalls = {f"{k}_stall_s": v for k, v in cgroup_stall_seconds().items()}
@@ -119,6 +141,9 @@ class LnNRun:
         self.work_dir = work_dir
         self.model = None
         self.add_cum_s = 0.0
+        self.metric_cum_s = 0.0
+        self.create_s = 0.0
+        self.prime_s = 0.0
         seed = int(np.random.default_rng(config.seed + 1).integers(2**63 - 1))
         self.fitter = ENNStatefulFitter(k=config.k, seed=seed)
         self.params = None
@@ -133,9 +158,10 @@ class LnNRun:
         parent = parent or self.work_dir
         model_dir = os.path.join(parent, self.config.model_name)
         os.makedirs(model_dir, exist_ok=True)
-        model = EpistemicNearestNeighbors(
-            x, y, work_dir=model_dir, weighting=self.config.weighting
-        )
+        with store_tuning(parent, self.config.io_pace):
+            model = EpistemicNearestNeighbors(
+                x, y, work_dir=model_dir, weighting=self.config.weighting
+            )
         if self.config.weighting:
             MBPANNMetric(
                 model,
@@ -147,8 +173,33 @@ class LnNRun:
     def num_rows(self) -> int:
         return 0 if self.model is None else len(self.model)
 
+    def prime(self, x: np.ndarray, y: np.ndarray) -> None:
+        t0 = time.perf_counter()
+        parent = os.path.join(self.work_dir, PRIME_DIR)
+        os.makedirs(parent, exist_ok=True)
+        throwaway = self.build(x[:0], y[:0], parent)
+        throwaway.add(x[:PRIME_ROWS], y[:PRIME_ROWS])
+        throwaway.ensure_index_sync()
+        self.prime_s = time.perf_counter() - t0
+
+    def create(self, x: np.ndarray, y: np.ndarray) -> None:
+        self.prime(x, y)
+        t0 = time.perf_counter()
+        self.model = self.build(x[:0], y[:0])
+        self.create_s = time.perf_counter() - t0
+
+    def refit_seconds(self) -> float:
+        snap = None if self.model is None else metric_snapshot(self.model.rust_backend)
+        return 0.0 if snap is None else snap.refit_seconds
+
+    def add_one_at_a_time(self, x: np.ndarray, y: np.ndarray) -> None:
+        add = self.model.add
+        for i in range(len(x)):
+            add(x[i : i + 1], y[i : i + 1])
+
     def add_to(self, n: int) -> tuple[float, dict[str, float]]:
         elapsed, spent = 0.0, dict.fromkeys(time_counters(), 0.0)
+        refit0 = self.refit_seconds()
 
         def timed(step) -> None:
             nonlocal elapsed
@@ -160,11 +211,11 @@ class LnNRun:
 
         for _, x, y in rows(self.config.workload, self.num_rows(), n):
             if self.model is None:
-                timed(lambda x=x, y=y: setattr(self, "model", self.build(x, y)))
-            else:
-                timed(lambda x=x, y=y: self.model.add(x, y))
+                self.create(x, y)
+            timed(lambda x=x, y=y: self.add_one_at_a_time(x, y))
         timed(lambda: self.model.ensure_index_sync())
         self.add_cum_s += elapsed
+        self.metric_cum_s += self.refit_seconds() - refit0
         return elapsed, spent
 
     def fit(self):
@@ -257,6 +308,11 @@ class LnNRun:
         return {
             "n": float(n),
             "add_cum_s": self.add_cum_s,
+            "add_amort_s": self.add_cum_s / n,
+            "add_metric_cum_s": self.metric_cum_s,
+            "add_store_amort_s": (self.add_cum_s - self.metric_cum_s) / n,
+            "create_s": self.create_s,
+            "prime_s": self.prime_s,
             "add_s": add_s,
             "fit_s": fit_s,
             **add_io,

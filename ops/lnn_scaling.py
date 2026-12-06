@@ -6,9 +6,24 @@ limited to 1 CPU and 200 MB (RAM plus page cache, no swap), grows one disk-backe
 model through N = 1, 3, 10, ... up to --num_obs (default 10^6), and prints one row per checkpoint followed by
 the lnN shape fits (``SHAPE:``) and their per-checkpoint residuals (``RESID:``).
 
-Shapes. Posterior and draw times (1,000 test points each) are fitted to
-``b0 + b1*lnN``. Per-row add cost of ``a + b*ln n`` sums to roughly
-``a*N + b*N*lnN``, so cumulative add time is fitted to ``b0 + b1*N + b2*N*lnN``.
+Shapes. Posterior and draw times (1,000 test points each) and the amortised add
+time ``add_amort_s`` (cumulative add time / N) are each fitted to ``b0 + b1*lnN``.
+Rows are added one observation per ``add`` call, as an optimizer adds them, so
+the per-call cost is the same at every N (batching more rows per call as N grows
+would make small N look expensive). Cumulative add time is the time spent in
+``add`` plus the index sync at each checkpoint; opening the empty store is a
+one-time cost reported as ``create_s``, and one untimed add on a throwaway store
+(``prime_s``) runs first so that one-time process costs are not counted as adds.
+
+Adds are paced to the disk (``--io-pace``, bytes/s; 0 disables): each add lasts
+at least as long as the disk needs for the bytes the store moves during it (new
+rows, plus index runs written and read by merges), as a compaction rate limiter
+does. Without pacing the page cache absorbs that traffic until the store outgrows
+the memory cap and add time then jumps to disk speed; with pacing adds pay their
+disk cost from N = 1, so add time follows the store's bytes per row. An add that
+moves 4 MiB or more also waits for the file system to write its dirty pages
+back, so a burst of writes is paid by the add that made it rather than by a
+later add that the kernel throttles.
 Fits minimise the squared *log ratio* ln(measured / fit), because timings span
 orders of magnitude and plain least squares would only fit the largest N; the log
 ratio is symmetric and unbounded, so a checkpoint 1000x slower than the shape
@@ -17,7 +32,7 @@ to be >= 0 so that a decreasing or bent curve cannot pass as lnN. The reported
 error is the RMS log ratio: 0.1 means the shape misses the measured times by
 about 10%, 0.69 by a factor of 2, 2.3 by a factor of 10. ``RESID:`` lines give the
 per-checkpoint log ratio (positive = slower than the shape). For contrast, each timing is also fitted to the
-next-worse shape (``b0 + b1*N`` per query, ``b0 + b1*N + b2*N^2`` cumulative).
+next-worse shape, ``b0 + b1*N``.
 In each checkpoint row, ``*_lnN_err`` is the error of the fit to the checkpoints
 measured so far, so a run stopped early still reports the shape error.
 
@@ -107,9 +122,12 @@ def run_pattern(pattern: str, cgroup: bool, options: dict[str, object]) -> None:
 
 
 class CountType(click.ParamType):
-    """Positive integer that may be written in scientific notation, e.g. 1e6."""
+    """Integer >= ``minimum`` (default 1) that may be written in scientific notation, e.g. 1e6."""
 
     name = "count"
+
+    def __init__(self, minimum: int = 1) -> None:
+        self.minimum = minimum
 
     def convert(self, value, param, ctx):
         if isinstance(value, int):
@@ -118,8 +136,8 @@ class CountType(click.ParamType):
             number = float(value)
         except (TypeError, ValueError):
             self.fail(f"{value!r} is not a number", param, ctx)
-        if not number.is_integer() or number < 1:
-            self.fail(f"{value!r} is not a positive integer", param, ctx)
+        if not number.is_integer() or number < self.minimum:
+            self.fail(f"{value!r} is not an integer >= {self.minimum}", param, ctx)
         return int(number)
 
 
@@ -168,6 +186,15 @@ SHARED_OPTIONS = (
         help="Cold posterior+draw pairs per checkpoint (alternating order); times are medians.",
     ),
     click.option(
+        "--io-pace",
+        type=CountType(minimum=0),
+        default=DEFAULTS.io_pace,
+        show_default=True,
+        help="Disk bandwidth in bytes/s that adds are paced to: each add lasts at least as long as the disk "
+        "needs for the bytes the store reads and writes during it. 0 disables pacing. "
+        "Default: sustained rate measured on this EBS volume (dd, O_DIRECT, 2 GB).",
+    ),
+    click.option(
         "--work-parent",
         default=None,
         help="Directory for the index (default $ENN_EVAL_WORK_PARENT or ~/.cache/enn_evals).",
@@ -190,7 +217,7 @@ def shared_options(command):
 
 @click.group()
 def main() -> None:
-    """Report cumulative add time, posterior and draw times, NRMSE and log-likelihood
+    """Report amortised add time (cumulative add time / N), posterior and draw times, NRMSE and log-likelihood
     at each N checkpoint, and the RMS relative error of an lnN shape fit to each timing.
     """
 

@@ -1,6 +1,10 @@
 use crate::error::BpannError;
 use crate::lsm::sample_tree::{DyadicTarget, SampleTree};
-use crate::lsm::cell_emit::CELL_ROWS;
+use crate::lsm::build::build_in_mem_rec;
+use crate::lsm::cell_dir::DirWriter;
+use crate::lsm::cell_emit::{emit, Emit, CELL_ROWS};
+use crate::lsm::dyadic::Cell;
+use crate::lsm::run;
 use crate::lsm::cell_merge::CellMerge;
 use crate::lsm::dyadic::Grid;
 use crate::lsm::leaf::RowBatch;
@@ -18,6 +22,56 @@ pub(crate) fn cell_merge(
     CellMerge::open(runs, out, Grid::from_inv_scale(inv_scale))
 }
 
+pub(crate) struct SmallCells {
+    grid: Grid,
+    cover: Cell,
+}
+
+impl SmallCells {
+    pub(crate) fn plan(
+        runs: &[LsmRun],
+        out: &OutputWriter,
+        inv_scale: &[f64],
+    ) -> Result<(Option<Box<Self>>, Option<DirWriter>), BpannError> {
+        let grid = Grid::from_inv_scale(inv_scale);
+        let (lo, hi) = runs_box(runs, out.layout.num_dim);
+        let Some(cover) = grid.smallest_holding(&lo, &hi) else {
+            return Ok((None, None));
+        };
+        let dir = DirWriter::create(&run::cells_path(out.path_nodes()), &grid)?;
+        Ok((Some(Box::new(Self { grid, cover })), Some(dir)))
+    }
+
+    pub(crate) fn build(
+        cells: Option<&Self>,
+        dir: Option<&mut DirWriter>,
+        batch: &RowBatch,
+        inv_scale: &[f64],
+        out: &mut OutputWriter,
+    ) -> Result<u32, BpannError> {
+        let mut idx: Vec<usize> = (0..batch.len()).collect();
+        match (cells, dir) {
+            (Some(c), Some(dir)) if !batch.is_empty() => {
+                let emitted = emit(&c.grid, &c.cover, batch, &mut idx, &mut Emit { inv_scale, out, dir })?;
+                Ok(emitted.expect("a non-empty cell emits a subtree"))
+            }
+            _ => build_in_mem_rec(batch, &mut idx, inv_scale, out),
+        }
+    }
+}
+
+pub(crate) fn runs_box(runs: &[LsmRun], d: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut lo = vec![f64::INFINITY; d];
+    let mut hi = vec![f64::NEG_INFINITY; d];
+    for run in runs.iter().filter(|r| r.num_rows > 0) {
+        for j in 0..d {
+            lo[j] = lo[j].min(run.bbox_min[j]);
+            hi[j] = hi[j].max(run.bbox_max[j]);
+        }
+    }
+    (lo, hi)
+}
+
 pub(crate) fn dyadic_tree(
     runs: &[LsmRun],
     sample: &RowBatch,
@@ -28,14 +82,7 @@ pub(crate) fn dyadic_tree(
         return None;
     }
     let d = sample.num_dim;
-    let mut lo = vec![f64::INFINITY; d];
-    let mut hi = vec![f64::NEG_INFINITY; d];
-    for run in runs.iter().filter(|r| r.num_rows > 0) {
-        for j in 0..d {
-            lo[j] = lo[j].min(run.bbox_min[j]);
-            hi[j] = hi[j].max(run.bbox_max[j]);
-        }
-    }
+    let (lo, hi) = runs_box(runs, d);
     let grid = Grid::from_inv_scale(inv_scale);
     let cover = grid.smallest_holding(&lo, &hi)?;
     let target = DyadicTarget {
@@ -94,10 +141,26 @@ mod tests {
     }
 
     #[test]
-    fn a_dense_cluster_falls_back_to_median_splits() {
+    fn a_dense_cluster_keeps_cell_aligned_runs() {
         for total in [1e6, 1e7, 1e8] {
-            assert!(!accepted(0.7, 0.01, total));
-            assert!(!accepted(0.95, 0.001, total));
+            assert!(accepted(0.7, 0.01, total));
+            assert!(accepted(0.95, 0.001, total));
         }
+    }
+
+    #[test]
+    fn scale_free_rows_fall_back_to_median_splits() {
+        let d = 10;
+        let u = sample(16_384 * 2, 1, 0.0, 1.0);
+        let mut s = RowBatch::with_capacity(d, 1, 16_384);
+        for i in 0..16_384 {
+            let x: Vec<f64> = (0..d).map(|j| 0.5f64.powf(40.0 * u.x_row((i * d + j) % u.len())[0])).collect();
+            s.push(i as u32, &x, &[0.0]);
+        }
+        let (lo, hi) = (vec![0.0; d], vec![1.0; d]);
+        let grid = Grid::from_inv_scale(&vec![1.0; d]);
+        let cover = grid.smallest_holding(&lo, &hi).unwrap();
+        let t = DyadicTarget { rows_per_sample: 1e8 / 16_384.0, bucket_rows: CELL_ROWS as f64, lo: &lo, hi: &hi };
+        assert!(!balanced_enough(&SampleTree::build_dyadic(&s, grid, cover, &t), s.len(), d));
     }
 }

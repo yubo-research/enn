@@ -199,7 +199,12 @@ impl LsmRun {
         }
     }
 
-    pub fn persist_to_disk(&mut self) -> Result<(), BpannError> {
+    pub(crate) fn write_through(self) -> Result<Self, BpannError> {
+        self.write_page_files()?;
+        Ok(self)
+    }
+
+    fn write_page_files(&self) -> Result<(), BpannError> {
         let RunPages::Memory {
             bands,
             blocks,
@@ -219,6 +224,16 @@ impl LsmRun {
             fs::write(&self.path_nodes, []).map_err(io_err)?;
         }
         fs::write(&self.path_leaves, leaves).map_err(io_err)?;
+        Ok(())
+    }
+
+    pub fn persist_to_disk(&mut self) -> Result<(), BpannError> {
+        if !self.is_in_memory() {
+            return Ok(());
+        }
+        if !self.path_leaves.exists() {
+            self.write_page_files()?;
+        }
         let shape = RunShape {
             num_rows: self.num_rows,
             num_nodes: self.num_nodes,
@@ -395,10 +410,8 @@ impl LsmRun {
     }
 
     pub fn delete_files(&self) {
-        if !self.is_in_memory() {
-            remove_node_files(&self.path_nodes);
-            let _ = fs::remove_file(&self.path_leaves);
-        }
+        remove_node_files(&self.path_nodes);
+        let _ = fs::remove_file(&self.path_leaves);
     }
 
     pub fn nodes_bytes(&self) -> usize {

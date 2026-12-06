@@ -67,6 +67,7 @@ impl EpistemicNearestNeighbors {
             y_bounds,
             y_sum: Array1::zeros(num_metrics),
             y_sumsq: Array1::zeros(num_metrics),
+            moments_saved_obs: 0,
             auto_metric: None,
             tied_groups: Vec::new(),
         };

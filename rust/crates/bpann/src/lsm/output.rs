@@ -170,7 +170,7 @@ impl OutputWriter {
         };
         match self.medium {
             RunMedium::Disk => LsmRun::open_shape(self.path_nodes, self.path_leaves, self.layout, shape),
-            RunMedium::Memory => Ok(LsmRun::in_memory(
+            RunMedium::Memory => LsmRun::in_memory(
                 self.path_nodes,
                 self.path_leaves,
                 self.layout,
@@ -178,7 +178,8 @@ impl OutputWriter {
                 bands,
                 blocks,
                 leaves,
-            )),
+            )
+            .write_through(),
         }
     }
 }

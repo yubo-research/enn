@@ -83,8 +83,9 @@ impl SampleTree {
             (false, true) => return self.dyadic_rec(g, sample, rc, r, t, depth),
             _ => {}
         }
-        let left = self.dyadic_rec(g, sample, lc, l, t, depth + 1);
-        let right = self.dyadic_rec(g, sample, rc, r, t, depth + 1);
+        let depth = depth + usize::from(!l.is_empty() && !r.is_empty());
+        let left = self.dyadic_rec(g, sample, lc, l, t, depth);
+        let right = self.dyadic_rec(g, sample, rc, r, t, depth);
         self.nodes.push((g.split_dim(&cell) as u16, g.split_value(&cell), left, right));
         (self.nodes.len() - 1) as u32
     }
@@ -147,24 +148,36 @@ impl SampleTree {
         (cur & !LEAF_BIT) as usize
     }
 
+    pub(crate) fn stitch_root(&self, bucket_roots: &[Option<u32>], out: &mut OutputWriter) -> Result<u32, BpannError> {
+        match self.stitch(self.root, bucket_roots, out)? {
+            Some(root) => Ok(root),
+            None => out.emit_leaf(&RowBatch::with_capacity(out.layout.num_dim, out.layout.num_metrics, 0), &[]),
+        }
+    }
+
     pub(crate) fn stitch(
         &self,
         cur: u32,
-        bucket_roots: &[u32],
+        bucket_roots: &[Option<u32>],
         out: &mut OutputWriter,
-    ) -> Result<u32, BpannError> {
+    ) -> Result<Option<u32>, BpannError> {
         if cur & LEAF_BIT != 0 {
             return Ok(bucket_roots[(cur & !LEAF_BIT) as usize]);
         }
         let (dim, split_val, left, right) = self.nodes[cur as usize];
         let l = self.stitch(left, bucket_roots, out)?;
         let r = self.stitch(right, bucket_roots, out)?;
-        out.push_node(KdNode {
-            split_val,
-            left: l,
-            right: r,
-            dim,
-            _pad: 0,
-        })
+        match (l, r) {
+            (Some(left), Some(right)) => out
+                .push_node(KdNode {
+                    split_val,
+                    left,
+                    right,
+                    dim,
+                    _pad: 0,
+                })
+                .map(Some),
+            (one, None) | (None, one) => Ok(one),
+        }
     }
 }

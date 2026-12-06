@@ -43,6 +43,12 @@ pub struct BpannConfig {
     pub pending_flush_threshold: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_hard_flush_threshold: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub io_pace_bytes_per_s: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 
 impl Default for BpannConfig {
@@ -56,6 +62,7 @@ impl From<ennbo_bpann::BpannTuning> for BpannConfig {
         Self {
             pending_flush_threshold: t.pending_flush_threshold,
             pending_hard_flush_threshold: Some(t.pending_hard_flush_threshold),
+            io_pace_bytes_per_s: t.io_pace_bytes_per_s,
         }
     }
 }
@@ -78,6 +85,7 @@ impl BpannConfig {
         ennbo_bpann::BpannTuning {
             pending_flush_threshold: self.pending_flush_threshold,
             pending_hard_flush_threshold: self.resolved_pending_hard_flush_threshold(),
+            io_pace_bytes_per_s: self.io_pace_bytes_per_s,
         }
     }
 }

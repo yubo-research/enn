@@ -64,19 +64,23 @@ def test_config_grid_and_validation() -> None:
         mod.LnNConfig(pattern="bogus")
     with pytest.raises(ValueError, match=">= 1"):
         mod.LnNConfig(num_draws=0)
+    assert mod.LnNConfig().io_pace == mod.DEFAULT_IO_PACE_BYTES_PER_S
+    with pytest.raises(ValueError, match="io_pace"):
+        mod.LnNConfig(io_pace=-1)
 
 
 def test_shape_label_and_errors() -> None:
     assert mod.shape_label(("N", "NlnN")) == "b0 + b1*N + b2*N*lnN"
     rows = [
-        {"n": float(n), "add_cum_s": n * (1 + math.log(n)), "post_s": 1 + math.log(n)}
+        {"n": float(n), "add_amort_s": 1 + math.log(n), "post_s": 1 + math.log(n)}
         for n in NS
     ]
     for row in rows:
-        row["draw_s"] = row["post_s"]
+        row["draw_s"] = row["add_store_amort_s"] = row["post_s"]
     errs = mod.shape_errors(rows)
     assert errs["post_s_lnN_err"] < 1e-9
-    assert errs["add_cum_s_lnN_err"] < 1e-9
+    assert errs["add_amort_s_lnN_err"] < 1e-9
+    assert errs["add_amort_s_lin_err"] > 0.1
     assert errs["post_s_lin_err"] > 0.1
     decades = mod.decade_ratios(rows)
     assert [int(d["n"]) for d in decades] == [100, 300, 1000, 3000, 10000]
@@ -154,6 +158,13 @@ def test_tiny_run_reports_every_checkpoint(tmp_path, pattern: str) -> None:
     )
     assert [r["n"] for r in rows] == [1.0, 3.0, 10.0, 30.0]
     assert np.diff([r["add_cum_s"] for r in rows]).min() >= 0
+    for r in rows:
+        assert r["add_amort_s"] == pytest.approx(r["add_cum_s"] / r["n"])
+        assert r["create_s"] == rows[0]["create_s"] > 0
+        assert r["prime_s"] == rows[0]["prime_s"] > 0
+        store_s = r["add_cum_s"] - r["add_metric_cum_s"]
+        assert r["add_store_amort_s"] == pytest.approx(store_s / r["n"])
+        assert 0 <= r["add_metric_cum_s"] <= r["add_cum_s"]
     for key in ("post_s", "draw_s", "nrmse", "loglik", "post_s_lnN_err"):
         assert key in rows[-1]
     assert math.isfinite(rows[-1]["post_s_lnN_err"])
@@ -251,3 +262,55 @@ def test_build_applies_the_scaling_metric_policy(tmp_path, monkeypatch) -> None:
     unweighted = mod.LnNRun(mod.LnNConfig(weighting=False, **TINY), str(tmp_path / "u"))
     assert not unweighted.build(x, x[:, :1]).weighting
     assert len(calls) == 1
+
+
+def test_store_tuning_writes_the_pace_and_restores_the_default(
+    tmp_path, monkeypatch
+) -> None:
+    seen = []
+    monkeypatch.setattr(mod, "set_config_path", seen.append)
+    with mod.store_tuning(str(tmp_path), 1234):
+        text = (tmp_path / mod.STORE_CONFIG_FILE).read_text()
+    assert "io_pace_bytes_per_s = 1234" in text
+    assert seen == [str(tmp_path / mod.STORE_CONFIG_FILE), None]
+
+
+def test_cli_accepts_zero_io_pace_to_disable_pacing(monkeypatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(cli, "run_here", lambda pattern, options: seen.append(options))
+    result = CliRunner().invoke(cli.main, ["uniform", "--no-cgroup", "--io-pace", "0"])
+    assert result.exit_code == 0, result.output
+    assert seen[0]["io_pace"] == 0
+    result = CliRunner().invoke(cli.main, ["uniform", "--no-cgroup", "--io-pace", "-1"])
+    assert result.exit_code == 2
+
+
+def test_paced_adds_take_at_least_their_bytes_at_the_pace(tmp_path) -> None:
+    import time
+
+    from enn.enn.enn_class import EpistemicNearestNeighbors
+
+    x = np.random.default_rng(1).random((2000, 50))
+    y = x[:, :1]
+    took = {}
+    for pace in (0, 20_000_000):
+        parent = tmp_path / str(pace)
+        parent.mkdir()
+        with mod.store_tuning(str(parent), pace):
+            model = EpistemicNearestNeighbors(x[:0], y[:0], work_dir=parent / "m")
+        t0 = time.perf_counter()
+        model.add(x, y)
+        took[pace] = time.perf_counter() - t0
+    row_bytes = 8 * (x.shape[1] + 1)
+    assert took[20_000_000] >= len(x) * row_bytes / 20_000_000
+
+
+def test_adds_one_observation_per_call(tmp_path) -> None:
+    run = mod.LnNRun(mod.LnNConfig(io_pace=0, **TINY), str(tmp_path))
+    run.add_to(1)
+    calls = []
+    add = run.model.add
+    run.model.add = lambda x, y: calls.append(len(x)) or add(x, y)
+    run.add_to(30)
+    assert calls == [1] * 29
+    assert len(run.model) == 30

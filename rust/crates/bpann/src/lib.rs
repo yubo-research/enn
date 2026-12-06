@@ -9,6 +9,7 @@ pub mod ordered;
 pub mod residency;
 pub mod store_file;
 pub mod tuning;
+pub mod io_pacer;
 
 pub use bpann_backend::{
     BpannBackend, DEFAULT_PENDING_FLUSH_THRESHOLD,

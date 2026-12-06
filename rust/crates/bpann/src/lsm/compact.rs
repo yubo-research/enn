@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
 use crate::lsm::bucket_io;
-use crate::lsm::build::build_in_mem_rec;
 use crate::lsm::build_stack::{advance_build_stack, BuildFrame};
 use crate::lsm::cell_dir::DirWriter;
 use crate::lsm::cell_merge::{CellMerge, CellOutcome};
@@ -23,7 +22,9 @@ pub(crate) enum StepOutcome {
 }
 
 enum JobPhase {
-    Small,
+    Small {
+        cells: Option<Box<cell_plan::SmallCells>>,
+    },
     Scan {
         merge: Box<scan::ScanMerge>,
         part_depth: usize,
@@ -101,7 +102,7 @@ impl CompactionJob {
 
     pub(crate) fn step(&mut self) -> Result<(StepOutcome, usize), BpannError> {
         match &mut self.phase {
-            JobPhase::Small => self.step_small(),
+            JobPhase::Small { .. } => self.step_small(),
             JobPhase::Scan { .. } => self.step_scan(),
             JobPhase::Partition { .. } => self.step_partition(),
             JobPhase::Build { .. } => self.step_build(),
@@ -134,9 +135,12 @@ impl CompactionJob {
             }
             run.release_leaves_cache();
         }
-        let mut idx: Vec<usize> = (0..batch.len()).collect();
         let out = self.out.as_mut().expect("output writer");
-        let root = build_in_mem_rec(&batch, &mut idx, &self.inv_scale, out)?;
+        let cells = match &self.phase {
+            JobPhase::Small { cells } => cells.as_deref(),
+            _ => None,
+        };
+        let root = cell_plan::SmallCells::build(cells, self.cells_out.as_mut(), &batch, &self.inv_scale, out)?;
         let work = self.total_rows;
         self.finish_run(root, work)
     }
@@ -259,7 +263,7 @@ impl CompactionJob {
     #[cfg(test)]
     pub(crate) fn phase_name(&self) -> &'static str {
         match self.phase {
-            JobPhase::Small => "small",
+            JobPhase::Small { .. } => "small",
             JobPhase::Scan { .. } => "scan",
             JobPhase::Partition { .. } => "partition",
             JobPhase::Build { .. } => "build",
@@ -285,7 +289,7 @@ impl CompactionJob {
                 }
             }
             JobPhase::Build { stack } => stack.into_iter().for_each(BuildFrame::remove_temp_files),
-            JobPhase::Small | JobPhase::Scan { .. } | JobPhase::Cells { .. } | JobPhase::Finished => {}
+            JobPhase::Small { .. } | JobPhase::Scan { .. } | JobPhase::Cells { .. } | JobPhase::Finished => {}
         }
         self.out.take();
         self.cells_out.take();
@@ -310,7 +314,8 @@ fn choose_phase(
     let (d, m) = (out.layout.num_dim, out.layout.num_metrics);
     let in_mem_rows = profile::in_mem_build_rows(d, m);
     if total_rows <= in_mem_rows {
-        return Ok((JobPhase::Small, None));
+        let (cells, cells_out) = cell_plan::SmallCells::plan(in_runs, out, inv_scale)?;
+        return Ok((JobPhase::Small { cells }, cells_out));
     }
     if let Some(merge) = cell_plan::cell_merge(in_runs, out, inv_scale)? {
         return Ok((JobPhase::Cells { merge: Box::new(merge) }, None));
@@ -320,9 +325,9 @@ fn choose_phase(
     let empty = RowBatch::with_capacity(out.layout.num_dim, out.layout.num_metrics, 0);
     let refs: Vec<&LsmRun> = in_runs.iter().collect();
     let sample = bucket_io::sample_sources(&empty, &refs, total_rows, profile::sample_cap_for(n_buckets, d, m))?;
-    let scan = scan::scan_beats_temp_files(in_runs, n_buckets);
-    let dyadic = cell_plan::dyadic_tree(in_runs, &sample, total_rows, inv_scale)
-        .filter(|t| !scan || t.num_buckets() <= scan::SCAN_MAX_BUCKETS);
+    let dyadic = cell_plan::dyadic_tree(in_runs, &sample, total_rows, inv_scale);
+    let scan = scan::scan_beats_temp_files(in_runs, n_buckets)
+        && dyadic.as_ref().is_none_or(|t| t.num_buckets() <= scan::SCAN_MAX_BUCKETS);
     let cells_out = match dyadic.as_ref().and_then(|t| t.grid.as_ref()) {
         Some(grid) => Some(DirWriter::create(&run::cells_path(out.path_nodes()), grid)?),
         None => None,
@@ -429,5 +434,34 @@ mod tests {
                 panic!("{} differs: len {} vs {}, first diff at {:?}", a.0, a.1.len(), b.1.len(), first);
             }
         }
+    }
+
+    #[test]
+    fn a_merge_built_in_memory_writes_cells_that_the_next_level_can_stream() {
+        let dir = TempDir::new().unwrap();
+        let layout = LeafLayout::new(4, 1);
+        let inv = vec![1.0, 0.5, 1.0, 2.0];
+        let per = 2_100;
+        let merged: Vec<LsmRun> = (0..8u64)
+            .map(|g| {
+                let runs: Vec<LsmRun> = (0..8u64)
+                    .map(|r| {
+                        let id0 = ((g * 8 + r) as usize) * per;
+                        let rows = uniform(g * 8 + r + 1, per, id0);
+                        build_run(dir.path(), 1000 + g * 8 + r, layout, &rows, &[], &inv, RunMedium::Disk).unwrap()
+                    })
+                    .collect();
+                let mut job = CompactionJob::start(1, runs, dir.path().to_path_buf(), 2000 + g, layout, inv.clone()).unwrap();
+                assert_eq!(job.phase_name(), "small");
+                loop {
+                    if let (StepOutcome::Done(run), _) = job.step().unwrap() {
+                        break *run;
+                    }
+                }
+            })
+            .collect();
+        assert!(merged.iter().all(|r| r.has_cells && r.num_rows == 8 * per));
+        let job = CompactionJob::start(2, merged, dir.path().to_path_buf(), 3000, layout, inv).unwrap();
+        assert_eq!(job.phase_name(), "cells");
     }
 }

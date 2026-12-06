@@ -41,6 +41,7 @@ pub struct EpistemicNearestNeighbors {
     pub(crate) y_bounds: Array2<f64>,
     y_sum: Array1<f64>,
     y_sumsq: Array1<f64>,
+    moments_saved_obs: usize,
     pub(crate) auto_metric: Option<AutoMetric>,
     tied_groups: Vec<Vec<usize>>,
 }
@@ -160,6 +161,7 @@ impl EpistemicNearestNeighbors {
             y_bounds,
             y_sum,
             y_sumsq,
+            moments_saved_obs: 0,
             auto_metric: None,
             tied_groups: Vec::new(),
         };
@@ -211,7 +213,9 @@ impl EpistemicNearestNeighbors {
             self.y_scale = scale_from_moments(n, self.num_metrics, &self.y_sum, &self.y_sumsq, 0.0);
 
             self.num_obs = n;
-            self.save_moments()?;
+            if n >= self.moments_saved_obs + stats_chunk_rows(self.num_metrics) {
+                self.save_moments()?;
+            }
             self.observe_auto_metric(train_x, train_y)?;
         }
         Ok(())
@@ -222,6 +226,7 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn persist_index_to_disk(&self) -> Result<(), ENNError> {
+        self.write_moments()?;
         self.backend.persist_index_to_disk()
     }
 
@@ -363,7 +368,13 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
 }
 
 impl EpistemicNearestNeighbors {
-    fn save_moments(&self) -> Result<(), ENNError> {
+    fn save_moments(&mut self) -> Result<(), ENNError> {
+        self.write_moments()?;
+        self.moments_saved_obs = self.num_obs;
+        Ok(())
+    }
+
+    fn write_moments(&self) -> Result<(), ENNError> {
         moments_file::YMoments::of(self.num_obs, &self.y_sum, &self.y_sumsq).save(self.layout.work_dir())
     }
 }
@@ -576,6 +587,9 @@ mod tests {
         let (x, y) = rows(300, 500);
         model.add(&x.view(), &y.view(), None).unwrap();
         let expected = (model.num_obs, model.y_sum.clone(), model.y_sumsq.clone(), model.y_scale.clone());
+        // 200 rows are fewer than one stats chunk, so the add leaves the saved moments at 300.
+        assert_eq!(YMoments::load(dir.path(), 500, 2).unwrap().num_obs, 300);
+        model.persist_index_to_disk().unwrap();
         assert_eq!(YMoments::load(dir.path(), 500, 2).unwrap().num_obs, 500);
         drop(model);
         let stats = |m: &EpistemicNearestNeighbors| (m.num_obs, m.y_sum.clone(), m.y_sumsq.clone(), m.y_scale.clone());

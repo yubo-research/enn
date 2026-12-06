@@ -1,21 +1,6 @@
-const EPS: f64 = 1e-9;
+use crate::metric_loo_score::joint_loglik;
+
 const MIN_VAR: f64 = 1e-24;
-const SCALE_GRID: [f64; 13] = [
-    0.01,
-    0.031_622_776_601_683_79,
-    0.1,
-    0.316_227_766_016_837_94,
-    1.0,
-    3.162_277_660_168_379_5,
-    10.0,
-    31.622_776_601_683_793,
-    100.0,
-    316.227_766_016_837_96,
-    1000.0,
-    3_162.277_660_168_379_5,
-    10_000.0,
-];
-const NOISE_GRID: [f64; 7] = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0];
 
 fn variance(col: &[f64]) -> f64 {
     let n = col.len() as f64;
@@ -53,6 +38,25 @@ fn push_top_k(best: &mut Vec<(f64, usize)>, cand: (f64, usize), k: usize) {
 const KD_LEAF_SIZE: usize = 16;
 const KD_MIN_ROWS: usize = 128;
 const KD_MAX_DIM: usize = 32;
+const DIST_LANES: usize = 8;
+
+fn weighted_sq_dist(u: &[f64], v: &[f64], a: &[f64]) -> f64 {
+    let mut acc = [0.0f64; DIST_LANES];
+    let (uc, vc, ac) = (u.chunks_exact(DIST_LANES), v.chunks_exact(DIST_LANES), a.chunks_exact(DIST_LANES));
+    let (ut, vt, at) = (uc.remainder(), vc.remainder(), ac.remainder());
+    for ((ub, vb), ab) in uc.zip(vc).zip(ac) {
+        for l in 0..DIST_LANES {
+            let dz = ub[l] - vb[l];
+            acc[l] += ab[l] * dz * dz;
+        }
+    }
+    let mut s: f64 = acc.iter().sum();
+    for ((x, y), w) in ut.iter().zip(vt).zip(at) {
+        let dz = x - y;
+        s += w * dz * dz;
+    }
+    s
+}
 
 enum KdNode {
     Leaf { start: usize, end: usize },
@@ -147,12 +151,7 @@ impl ExactKdTree {
                         if r == q_row {
                             continue;
                         }
-                        let zr = &z[r * d..(r + 1) * d];
-                        let mut s = 0.0;
-                        for j in 0..d {
-                            let dz = zi[j] - zr[j];
-                            s += a[j] * dz * dz;
-                        }
+                        let s = weighted_sq_dist(zi, &z[r * d..(r + 1) * d], a);
                         if best.len() < k || s <= best[k - 1].0 {
                             push_top_k(best, (s, r), k);
                         }
@@ -186,10 +185,7 @@ fn loo_neighbors(
     if k == 0 {
         return (nbr, d2n);
     }
-    let use_kd = n >= KD_MIN_ROWS
-        && d > 0
-        && d <= KD_MAX_DIM
-        && a_scaled.iter().all(|&v| v.is_finite() && v >= 0.0);
+    let use_kd = uses_kd(n, d, a_scaled);
     let kd = use_kd.then(|| ExactKdTree::build(z, a_scaled, n, d));
     let mut best: Vec<(f64, usize)> = Vec::with_capacity(k + 1);
     for (t, &i) in queries.iter().enumerate() {
@@ -202,12 +198,7 @@ fn loo_neighbors(
                 if r == i {
                     continue;
                 }
-                let zr = &z[r * d..(r + 1) * d];
-                let mut s = 0.0;
-                for j in 0..d {
-                    let dz = zi[j] - zr[j];
-                    s += a_scaled[j] * dz * dz;
-                }
+                let s = weighted_sq_dist(zi, &z[r * d..(r + 1) * d], a_scaled);
                 if best.len() < k || s <= best[k - 1].0 {
                     push_top_k(&mut best, (s, r), k);
                 }
@@ -221,88 +212,82 @@ fn loo_neighbors(
     (nbr, d2n)
 }
 
-struct LooData<'a> {
-    columns: &'a [Vec<f64>],
-    nbr: &'a [usize],
-    d2n: &'a [f64],
+const GRAM_BLOCK_ROWS: usize = 2048;
+
+fn uses_kd(n: usize, d: usize, a_scaled: &[f64]) -> bool {
+    n >= KD_MIN_ROWS && d > 0 && d <= KD_MAX_DIM && valid_weights(a_scaled)
+}
+
+fn valid_weights(a: &[f64]) -> bool {
+    a.iter().all(|&v| v.is_finite() && v >= 0.0)
+}
+
+fn gram_neighbors(
+    x: &[f64],
+    mean: &[f64],
+    a: &[f64],
+    n: usize,
+    d: usize,
     k: usize,
-}
-
-fn add_row_loglik(
-    data: &LooData<'_>,
-    at: (usize, usize),
-    hyper: (f64, f64),
-    wysums: &mut [f64],
-    out: &mut [f64],
-) {
-    let (t, i) = at;
-    let (scale, noise) = hyper;
-    let mut wsum = 0.0;
-    wysums.fill(0.0);
-    let base = t * data.k;
-    for u in 0..data.k {
-        let w = 1.0 / (EPS + (data.d2n[base + u] * scale).max(0.0) + noise);
-        wsum += w;
-        let nb = data.nbr[base + u];
-        for (sum, column) in wysums.iter_mut().zip(data.columns) {
-            *sum += w * column[nb];
-        }
-    }
-    let var = 1.0 / wsum + noise;
-    let norm = -0.5 * (2.0 * std::f64::consts::PI * var).ln();
-    let inv_wsum = 1.0 / wsum;
-    let half_inv_var = 0.5 / var;
-    for ((dst, &wy), column) in out.iter_mut().zip(wysums.iter()).zip(data.columns) {
-        let err = column[i] - wy * inv_wsum;
-        *dst += norm - half_inv_var * err * err;
-    }
-}
-
-fn joint_loglik(
-    columns: &[Vec<f64>],
-    nbr: &[usize],
-    d2n: &[f64],
     queries: &[usize],
-    k: usize,
-) -> (f64, Vec<f64>) {
-    let n = queries.len();
-    let m = columns.len();
-    let data = LooData { columns, nbr, d2n, k };
-    let mut best = vec![f64::NEG_INFINITY; m];
-    let mut best_hyper = vec![(SCALE_GRID[0], NOISE_GRID[0]); m];
-    let mut sums = vec![0.0; m];
-    let mut wysums = vec![0.0; m];
-    for &scale in &SCALE_GRID {
-        for &noise in &NOISE_GRID {
-            sums.fill(0.0);
-            for (t, &i) in queries.iter().enumerate() {
-                add_row_loglik(&data, (t, i), (scale, noise), &mut wysums, &mut sums);
-            }
-            for ((best, hyper), sum) in best.iter_mut().zip(best_hyper.iter_mut()).zip(&sums) {
-                if sum / n as f64 > *best {
-                    *best = sum / n as f64;
-                    *hyper = (scale, noise);
+) -> (Vec<usize>, Vec<f64>) {
+    use ndarray::{s, Array2};
+    let w: Vec<f64> = a.iter().map(|v| v.sqrt()).collect();
+    let zs = Array2::from_shape_fn((n, d), |(i, j)| (x[i * d + j] - mean[j]) * w[j]);
+    let norms: Vec<f64> = zs.rows().into_iter().map(|r| r.dot(&r)).collect();
+    let q = Array2::from_shape_fn((queries.len(), d), |(t, j)| zs[[queries[t], j]]);
+    let mut bests: Vec<Vec<(f64, usize)>> = vec![Vec::with_capacity(k + 1); queries.len()];
+    for start in (0..n).step_by(GRAM_BLOCK_ROWS) {
+        let end = (start + GRAM_BLOCK_ROWS).min(n);
+        let gram = q.dot(&zs.slice(s![start..end, ..]).t());
+        for (t, &i) in queries.iter().enumerate() {
+            let best = &mut bests[t];
+            for (off, &g) in gram.row(t).iter().enumerate() {
+                let r = start + off;
+                if r == i {
+                    continue;
+                }
+                let s = (norms[i] + norms[r] - 2.0 * g).max(0.0);
+                if best.len() < k || s <= best[k - 1].0 {
+                    push_top_k(best, (s, r), k);
                 }
             }
         }
     }
-    let mut single_wy = [0.0; 1];
-    let mut single_out = [0.0; 1];
-    let rows = queries
-        .iter()
-        .enumerate()
-        .map(|(t, &i)| {
-            let mut acc = 0.0;
-            for (c, &hyper) in best_hyper.iter().enumerate() {
-                single_out[0] = 0.0;
-                let single = LooData { columns: &columns[c..=c], nbr, d2n, k };
-                add_row_loglik(&single, (t, i), hyper, &mut single_wy, &mut single_out);
-                acc += single_out[0];
-            }
-            acc / m as f64
-        })
-        .collect();
-    (best.iter().sum::<f64>() / m as f64, rows)
+    let mut nbr = vec![0usize; queries.len() * k];
+    let mut d2n = vec![0.0; queries.len() * k];
+    for (t, best) in bests.iter().enumerate() {
+        for (u, &(dist, r)) in best.iter().enumerate() {
+            nbr[t * k + u] = r;
+            d2n[t * k + u] = dist;
+        }
+    }
+    (nbr, d2n)
+}
+
+fn column_moments(x: &[f64], n: usize, d: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut mean = vec![0.0; d];
+    for row in x.chunks_exact(d).take(n) {
+        for (acc, v) in mean.iter_mut().zip(row) {
+            *acc += v;
+        }
+    }
+    for v in &mut mean {
+        *v /= n as f64;
+    }
+    let mut var = vec![0.0; d];
+    for row in x.chunks_exact(d).take(n) {
+        for ((acc, v), mu) in var.iter_mut().zip(row).zip(&mean) {
+            *acc += (v - mu) * (v - mu);
+        }
+    }
+    for v in &mut var {
+        *v /= n as f64;
+        if *v <= MIN_VAR {
+            *v = 1.0;
+        }
+    }
+    (mean, var)
 }
 
 pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64], k: usize) -> f64 {
@@ -319,22 +304,20 @@ pub fn loo_loglik_rows(
     k: usize,
 ) -> (f64, Vec<f64>) {
     let kk = k.min(n - 1);
-    let mut mean = vec![0.0; d];
-    let mut spr = vec![1.0; d];
-    for j in 0..d {
-        let col: Vec<f64> = (0..n).map(|i| x[i * d + j]).collect();
-        mean[j] = col.iter().sum::<f64>() / n as f64;
-        spr[j] = variance(&col);
-    }
-    let mut z = vec![0.0; n * d];
-    for i in 0..n {
-        for j in 0..d {
-            z[i * d + j] = (x[i * d + j] - mean[j]) / spr[j].sqrt();
-        }
-    }
+    let (mean, spr) = column_moments(x, n, d);
     let a_scaled: Vec<f64> = (0..d).map(|j| a[j] * spr[j]).collect();
     let queries = loo_query_rows(n);
-    let (nbr, d2n) = loo_neighbors(&z, &a_scaled, n, d, kk, &queries);
+    let (nbr, d2n) = if d > KD_MAX_DIM && kk > 0 && valid_weights(a) {
+        gram_neighbors(x, &mean, a, n, d, kk, &queries)
+    } else {
+        let mut z = vec![0.0; n * d];
+        for i in 0..n {
+            for j in 0..d {
+                z[i * d + j] = (x[i * d + j] - mean[j]) / spr[j].sqrt();
+            }
+        }
+        loo_neighbors(&z, &a_scaled, n, d, kk, &queries)
+    };
     let mut columns = Vec::with_capacity(m);
     for col in 0..m {
         let raw: Vec<f64> = (0..n).map(|i| y[i * m + col]).collect();
@@ -348,6 +331,18 @@ pub fn loo_loglik_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weighted_sq_dist_matches_the_plain_sum_for_any_length() {
+        for d in [0usize, 1, 7, 8, 9, 100] {
+            let u: Vec<f64> = (0..d).map(|j| (j as f64 * 0.37).sin()).collect();
+            let v: Vec<f64> = (0..d).map(|j| (j as f64 * 0.11).cos()).collect();
+            let a: Vec<f64> = (0..d).map(|j| 0.5 + (j % 5) as f64).collect();
+            let plain: f64 = (0..d).map(|j| a[j] * (u[j] - v[j]) * (u[j] - v[j])).sum();
+            let fast = super::weighted_sq_dist(&u, &v, &a);
+            assert!((fast - plain).abs() <= 1e-12 * plain.max(1.0), "d={d}");
+        }
+    }
+
     #[test]
     fn shared_geometry_preserves_each_output_score() {
         let (n, d, m) = (30, 3, 3);

@@ -3,7 +3,7 @@ use std::os::unix::fs::FileExt;
 
 use crate::error::BpannError;
 use crate::lsm::cell_dir::{DirEntry, DirReader, DirWriter};
-use crate::lsm::cell_emit::{emit, join, split_rows, Emit};
+use crate::lsm::cell_emit::{emit, join, split_rows, Emit, HELD_UNITS};
 use crate::lsm::dyadic::{Cell, Grid};
 use crate::lsm::leaf::{unpack_leaf, RowBatch};
 use crate::lsm::node_id::cells_path;
@@ -11,7 +11,6 @@ use crate::lsm::output::OutputWriter;
 use crate::lsm::profile::in_mem_build_rows;
 use crate::lsm::run::{self, LsmRun, Readahead};
 
-const HELD_UNITS: usize = 2;
 const LOOKAHEAD: usize = 64;
 const INPUT_READAHEAD: u64 = 2 << 20;
 

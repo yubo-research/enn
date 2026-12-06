@@ -140,18 +140,16 @@ fn build_from_temp_file(
         return build_unsplittable(path, count, inv_scale, out);
     }
     let _ = fs::remove_file(path);
-    let mut bucket_roots = vec![0u32; EXT_BUCKETS];
+    let mut bucket_roots = vec![None; EXT_BUCKETS];
     for b in 0..EXT_BUCKETS {
         if counts[b] == 0 {
             let _ = fs::remove_file(&bucket_paths[b]);
-            let empty = RowBatch::with_capacity(d, m, 0);
-            bucket_roots[b] = out.emit_leaf(&empty, &[])?;
         } else {
             bucket_roots[b] =
-                build_from_temp_file(dir, &bucket_paths[b], counts[b], inv_scale, out)?;
+                Some(build_from_temp_file(dir, &bucket_paths[b], counts[b], inv_scale, out)?);
         }
     }
-    stree.stitch(stree.root, &bucket_roots, out)
+    stree.stitch_root(&bucket_roots, out)
 }
 
 fn build_external(
@@ -189,18 +187,16 @@ fn build_external(
         run.release_leaves_cache();
     }
     let bucket_paths = flush_buckets(buckets)?;
-    let mut bucket_roots = vec![0u32; EXT_BUCKETS];
+    let mut bucket_roots = vec![None; EXT_BUCKETS];
     for b in 0..EXT_BUCKETS {
         if counts[b] == 0 {
             let _ = fs::remove_file(&bucket_paths[b]);
-            let empty = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, 0);
-            bucket_roots[b] = out.emit_leaf(&empty, &[])?;
         } else {
             bucket_roots[b] =
-                build_from_temp_file(dir, &bucket_paths[b], counts[b], inv_scale, out)?;
+                Some(build_from_temp_file(dir, &bucket_paths[b], counts[b], inv_scale, out)?);
         }
     }
-    stree.stitch(stree.root, &bucket_roots, out)
+    stree.stitch_root(&bucket_roots, out)
 }
 
 pub(crate) fn build_run(

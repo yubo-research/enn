@@ -87,7 +87,8 @@ def test_reopen_restores_metric_policy_and_sample(tmp_path):
     del model
     reopened = EpistemicNearestNeighbors.open(tmp_path / "w")
     assert reopened.metric.num_seen == seen == 2000
-    assert reopened.metric.heldout_gain == gain
+    # serde_json's default float parser can be 1 ulp off on reload (no float_roundtrip feature).
+    assert reopened.metric.heldout_gain == pytest.approx(gain, rel=1e-15, abs=0.0)
     MBPANNMetric(reopened, seed=7, reservoir_capacity=500)
 
 

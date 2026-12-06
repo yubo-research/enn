@@ -2,7 +2,8 @@ use crate::error::BpannError;
 use crate::lsm::output::OutputWriter;
 use crate::lsm::build::build_in_mem_rec;
 use crate::lsm::sample_tree::SampleTree;
-use crate::lsm::cell_dir::{DirEntry, DirWriter};
+use crate::lsm::cell_dir::DirWriter;
+use crate::lsm::cell_emit::{emit, Emit};
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
 use crate::lsm::run::{self, LeafStream, LsmRun};
 
@@ -23,7 +24,7 @@ pub(crate) struct ScanMerge {
     reader: Option<LeafStream>,
     leaf_masks: Vec<u64>,
     group_rows: Vec<RowBatch>,
-    roots: Vec<u32>,
+    roots: Vec<Option<u32>>,
     max_group_rows: usize,
 }
 
@@ -79,7 +80,7 @@ impl ScanMerge {
             reader: None,
             leaf_masks: Vec::new(),
             group_rows: Vec::new(),
-            roots: vec![0; n_buckets],
+            roots: vec![None; n_buckets],
             max_group_rows,
         }
     }
@@ -164,12 +165,14 @@ impl ScanMerge {
         let mut built = 0;
         for (k, batch) in std::mem::take(&mut self.group_rows).into_iter().enumerate() {
             let mut idx: Vec<usize> = (0..batch.len()).collect();
-            let leaf_start = out.num_leaves();
-            self.roots[g0 + k] = build_in_mem_rec(&batch, &mut idx, inv_scale, out)?;
-            if let (Some(w), Some(cell)) = (cells.as_deref_mut(), self.stree.cells.get(g0 + k)) {
-                let leaves = out.num_leaves() - leaf_start;
-                w.push(&DirEntry { cell: cell.clone(), leaf_start, leaves, rows: batch.len() as u64 })?;
-            }
+            let cell = self.stree.cells.get(g0 + k);
+            self.roots[g0 + k] = match (cells.as_deref_mut(), cell, self.stree.grid.as_deref()) {
+                _ if batch.is_empty() => None,
+                (Some(dir), Some(cell), Some(grid)) => {
+                    emit(grid, cell, &batch, &mut idx, &mut Emit { inv_scale, out, dir })?
+                }
+                _ => Some(build_in_mem_rec(&batch, &mut idx, inv_scale, out)?),
+            };
             built += batch.len();
         }
         Ok(built)
@@ -209,7 +212,7 @@ impl ScanMerge {
         };
         self.pass += 1;
         if self.pass > self.groups.len() {
-            return Ok(ScanOutcome::Built(self.stree.stitch(self.stree.root, &self.roots, out)?));
+            return Ok(ScanOutcome::Built(self.stree.stitch_root(&self.roots, out)?));
         }
         Ok(ScanOutcome::Progressed((scanned / 2 + built).max(512)))
     }

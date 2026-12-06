@@ -8,6 +8,7 @@ pub const DEFAULT_PENDING_HARD_FLUSH_THRESHOLD: usize = 3000;
 pub struct BpannTuning {
     pub pending_flush_threshold: usize,
     pub pending_hard_flush_threshold: usize,
+    pub io_pace_bytes_per_s: u64,
 }
 
 impl Default for BpannTuning {
@@ -15,6 +16,7 @@ impl Default for BpannTuning {
         Self {
             pending_flush_threshold: DEFAULT_PENDING_FLUSH_THRESHOLD,
             pending_hard_flush_threshold: DEFAULT_PENDING_HARD_FLUSH_THRESHOLD,
+            io_pace_bytes_per_s: 0,
         }
     }
 }
@@ -86,6 +88,7 @@ mod tests {
             let t = BpannTuning {
                 pending_flush_threshold: soft,
                 pending_hard_flush_threshold: hard,
+                ..BpannTuning::default()
             };
             let expect_ok = soft >= 1 && hard >= soft;
             assert_eq!(t.validate().is_ok(), expect_ok, "soft={soft} hard={hard}");
@@ -97,11 +100,13 @@ mod tests {
         let t = BpannTuning {
             pending_flush_threshold: 500,
             pending_hard_flush_threshold: 499,
+            ..BpannTuning::default()
         };
         assert!(t.validate().unwrap_err().contains("pending_hard_flush_threshold"));
         let t = BpannTuning {
             pending_flush_threshold: 0,
             pending_hard_flush_threshold: 1,
+            ..BpannTuning::default()
         };
         assert!(t.validate().unwrap_err().contains("pending_flush_threshold"));
     }
@@ -111,6 +116,7 @@ mod tests {
         set_tuning_provider(Box::new(|| BpannTuning {
             pending_flush_threshold: 0,
             pending_hard_flush_threshold: 0,
+            ..BpannTuning::default()
         }));
         assert_eq!(current_tuning(), BpannTuning::default());
         clear_tuning_provider();

@@ -21,6 +21,8 @@ pub struct MetricSnapshot {
     pub uses_learned_metric: bool,
     #[pyo3(get)]
     pub weights: Vec<f64>,
+    #[pyo3(get)]
+    pub refit_seconds: f64,
 }
 
 #[pyfunction]
@@ -33,6 +35,7 @@ pub fn metric_snapshot(model: PyRef<'_, PyEpistemicNearestNeighbors>) -> Option<
         gain_se: snap.gain_se,
         uses_learned_metric: snap.uses_learned,
         weights: snap.weights,
+        refit_seconds: snap.refit_seconds,
     })
 }
 

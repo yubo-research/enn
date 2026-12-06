@@ -14,11 +14,12 @@ pub(super) fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
     }
 }
 
-pub(super) fn apply_config_flush_threshold(inner: BpannBackend) -> BpannBackend {
+pub(super) fn apply_config_tuning(inner: BpannBackend) -> BpannBackend {
     let t = ennbo_bpann::current_tuning();
     inner
         .with_pending_flush_threshold(t.pending_flush_threshold)
         .with_pending_hard_flush_threshold(t.pending_hard_flush_threshold)
+        .with_io_pace(t.io_pace_bytes_per_s)
 }
 
 pub struct DiskBpannEnnBackend {
@@ -276,7 +277,7 @@ mod tests {
         assert!(!dir.path().join("index/lnn_manifest.json").exists());
         let _mapped = bpann_err(ennbo_bpann::BpannError::InvalidParameter("x".into()));
         assert!(matches!(_mapped, ENNError::InvalidParameter(_)));
-        let _tuned = apply_config_flush_threshold(
+        let _tuned = apply_config_tuning(
             ennbo_bpann::BpannBackend::new_empty(dir.path().join("t"), 2, 1).expect("tuned"),
         );
         assert!(_tuned.pending_flush_threshold() >= 1);

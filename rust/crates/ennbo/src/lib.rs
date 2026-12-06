@@ -57,6 +57,7 @@ pub mod link_search;
 pub mod metric_auto;
 #[allow(missing_docs)]
 pub mod metric_loo;
+mod metric_loo_score;
 #[allow(missing_docs)]
 pub mod metric_sobol;
 #[allow(missing_docs)]

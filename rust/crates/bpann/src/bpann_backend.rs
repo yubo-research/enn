@@ -10,6 +10,7 @@ use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
+use crate::io_pacer::IoPacer;
 
 mod flush_thresholds;
 mod open;
@@ -35,6 +36,7 @@ pub struct BpannBackend {
     index_dirty: Mutex<bool>,
     num_obs_counter: obs::NumObsCounter,
     store_lock: fs::File,
+    io_pacer: Option<IoPacer>,
 }
 
 impl BpannBackend {
@@ -110,6 +112,8 @@ impl BpannBackend {
             });
         }
         obs::bpann_check_append_row_limit(self.len() + x.nrows())?;
+        let window = self.io_pacer.as_ref().map(IoPacer::start);
+        let mapped = x.nrows() * self.mapped_row_bytes();
         self.train_x.mmap_append(x)?;
         self.train_y.mmap_append(y)?;
         obs::bpann_append_yvar_on_add(
@@ -120,7 +124,16 @@ impl BpannBackend {
         )?;
         *self.index_dirty.lock().expect("index_dirty") = true;
         self.num_obs_counter.set(self.len());
-        self.insert_unindexed_rows()
+        let inserted = self.insert_unindexed_rows();
+        if let (Some(pacer), Some(window)) = (self.io_pacer.as_ref(), window) {
+            pacer.finish(window, mapped as u64);
+        }
+        inserted
+    }
+
+    fn mapped_row_bytes(&self) -> usize {
+        let yvar = self.train_yvar.as_ref().map_or(0, |s| s.row_bytes());
+        self.train_x.row_bytes() + self.train_y.row_bytes() + yvar
     }
 
     fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
@@ -142,7 +155,11 @@ impl BpannBackend {
 
     pub fn ensure_index_sync(&mut self) -> Result<(), BpannError> {
         if self.indexed_rows() < self.len() {
+            let window = self.io_pacer.as_ref().map(IoPacer::start);
             self.insert_unindexed_rows()?;
+            if let (Some(pacer), Some(window)) = (self.io_pacer.as_ref(), window) {
+                pacer.finish(window, 0);
+            }
         }
         self.pending_unindexed.store(0, Ordering::Relaxed);
         Ok(())

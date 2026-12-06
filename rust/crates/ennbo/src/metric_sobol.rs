@@ -10,17 +10,6 @@ fn between_share(count: &[f64], total: &[f64], ss_tot: f64, n: usize, b: usize) 
     (ss_between - (b - 1) as f64 * ms_within).max(0.0) / ss_tot
 }
 
-fn stable_ranks(col: &[f64]) -> Vec<usize> {
-    let n = col.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&i, &j| col[i].total_cmp(&col[j]).then(i.cmp(&j)));
-    let mut rank = vec![0usize; n];
-    for (k, &i) in order.iter().enumerate() {
-        rank[i] = k;
-    }
-    rank
-}
-
 pub fn sobol_index(x: &[f64], n: usize, d: usize, y: &[f64], num_bins: Option<usize>) -> Vec<f64> {
     let b = num_bins.unwrap_or_else(|| (n as f64).sqrt().floor().max(2.0) as usize);
     let mean = y.iter().sum::<f64>() / n as f64;
@@ -30,19 +19,48 @@ pub fn sobol_index(x: &[f64], n: usize, d: usize, y: &[f64], num_bins: Option<us
         return vec![0.0; d];
     }
     let mut out = vec![0.0; d];
+    let mut cols = vec![0.0; n * d];
+    for (i, row) in x.chunks_exact(d).take(n).enumerate() {
+        for (dim, &v) in row.iter().enumerate() {
+            cols[dim * n + i] = v;
+        }
+    }
+    let mut keyed: Vec<(f64, usize)> = Vec::with_capacity(n);
+    let mut count = vec![0.0; b];
+    let mut total = vec![0.0; b];
     for dim in 0..d {
-        let col: Vec<f64> = (0..n).map(|i| x[i * d + dim]).collect();
-        let ranks = stable_ranks(&col);
-        let mut count = vec![0.0; b];
-        let mut total = vec![0.0; b];
-        for i in 0..n {
-            let cell = ranks[i] * b / n;
-            count[cell] += 1.0;
-            total[cell] += yc[i];
+        keyed.clear();
+        keyed.extend(cols[dim * n..(dim + 1) * n].iter().copied().zip(0..));
+        rank_cells(&mut keyed, (0, b), b, n);
+        count.fill(0.0);
+        total.fill(0.0);
+        for cell in 0..b {
+            let (lo, hi) = (cell_start(cell, b, n), cell_start(cell + 1, b, n));
+            count[cell] = (hi - lo) as f64;
+            total[cell] = keyed[lo..hi].iter().map(|&(_, i)| yc[i]).sum();
         }
         out[dim] = between_share(&count, &total, ss_tot, n, b);
     }
     out
+}
+
+fn cell_start(cell: usize, b: usize, n: usize) -> usize {
+    (cell * n).div_ceil(b)
+}
+
+fn rank_cells(keyed: &mut [(f64, usize)], cells: (usize, usize), b: usize, n: usize) {
+    let (c0, c1) = cells;
+    if c1 - c0 <= 1 {
+        return;
+    }
+    let mid = (c0 + c1) / 2;
+    let split = cell_start(mid, b, n) - cell_start(c0, b, n);
+    if split > 0 && split < keyed.len() {
+        keyed.select_nth_unstable_by(split, |p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    }
+    let (left, right) = keyed.split_at_mut(split);
+    rank_cells(left, (c0, mid), b, n);
+    rank_cells(right, (mid, c1), b, n);
 }
 
 pub fn null_sd(n: usize, num_cells: Option<usize>) -> f64 {

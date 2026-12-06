@@ -1,4 +1,5 @@
 use super::BpannBackend;
+use crate::io_pacer::IoPacer;
 
 impl BpannBackend {
     pub fn with_pending_flush_threshold(mut self, threshold: usize) -> Self {
@@ -11,6 +12,11 @@ impl BpannBackend {
 
     pub fn with_pending_hard_flush_threshold(mut self, threshold: usize) -> Self {
         self.pending_hard_flush_threshold = threshold.max(self.pending_flush_threshold);
+        self
+    }
+
+    pub fn with_io_pace(mut self, bytes_per_s: u64) -> Self {
+        self.io_pacer = IoPacer::open(bytes_per_s, &self.work_dir);
         self
     }
 

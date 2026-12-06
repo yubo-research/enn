@@ -152,6 +152,7 @@ pub struct MetricSnapshot {
     pub gain_se: Option<f64>,
     pub uses_learned: bool,
     pub weights: Vec<f64>,
+    pub refit_seconds: f64,
 }
 
 pub struct ScaleUpdate {
@@ -170,6 +171,7 @@ pub struct AutoMetric {
     counters: MetricCounters,
     saved_seen: usize,
     prev_fit: Option<PrevFit>,
+    refit_seconds: f64,
 }
 
 impl AutoMetric {
@@ -196,6 +198,7 @@ impl AutoMetric {
             counters: MetricCounters::default(),
             saved_seen: 0,
             prev_fit: None,
+            refit_seconds: 0.0,
         })
     }
 
@@ -264,6 +267,7 @@ impl AutoMetric {
             gain_se: self.gain_se,
             uses_learned: self.uses_learned_metric(),
             weights: self.weights.clone(),
+            refit_seconds: self.refit_seconds,
         }
     }
 
@@ -305,6 +309,13 @@ impl AutoMetric {
     }
 
     pub fn refit(&mut self) -> Result<Option<ScaleUpdate>, ENNError> {
+        let start = std::time::Instant::now();
+        let out = self.refit_untimed();
+        self.refit_seconds += start.elapsed().as_secs_f64();
+        out
+    }
+
+    fn refit_untimed(&mut self) -> Result<Option<ScaleUpdate>, ENNError> {
         let n = self.rows.len();
         let fit = fit_metric(
             self.rows.x(),
@@ -417,6 +428,22 @@ mod tests {
         assert_eq!(metric.counters.num_refits, fits);
         metric.configure(Some(2.0), None, None).unwrap();
         assert!(metric.next_refit >= MIN_DEPENDENCE_ROWS);
+    }
+
+    #[test]
+    fn refit_time_accumulates_only_when_a_refit_runs() {
+        let n = 300;
+        let x: Vec<f64> = (0..n * 2).map(|i| ((i * 7919) % 1000) as f64 / 1000.0).collect();
+        let y: Vec<f64> = (0..n).map(|i| x[2 * i]).collect();
+        let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
+        metric.observe(&x[..20], &y[..10], 10).unwrap();
+        assert_eq!((metric.counters.num_refits, metric.snapshot().refit_seconds), (0, 0.0));
+        metric.observe(&x, &y, n).unwrap();
+        assert_eq!(metric.counters.num_refits, 1);
+        let spent = metric.snapshot().refit_seconds;
+        assert!(spent > 0.0);
+        metric.observe(&x[..2], &y[..1], 1).unwrap();
+        assert_eq!(metric.snapshot().refit_seconds, spent);
     }
 
     #[test]

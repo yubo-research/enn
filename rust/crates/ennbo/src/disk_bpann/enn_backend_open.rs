@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use ennbo_bpann::BpannBackend;
 use ndarray::Array2;
 
-use super::enn_backend::{apply_config_flush_threshold, bpann_err, DiskBpannEnnBackend};
+use super::enn_backend::{apply_config_tuning, bpann_err, DiskBpannEnnBackend};
 use crate::error::ENNError;
 use crate::file_config::install_bpann_tuning_from_config;
 
@@ -29,7 +29,7 @@ impl DiskBpannEnnBackend {
             )
             .map_err(bpann_err)?
         };
-        let inner = apply_config_flush_threshold(inner);
+        let inner = apply_config_tuning(inner);
         let num_metrics = inner.num_metrics();
         Ok(Self { inner, num_metrics })
     }
@@ -50,7 +50,7 @@ impl DiskBpannEnnBackend {
     ) -> Result<Self, ENNError> {
         install_bpann_tuning_from_config();
         let Some(threshold) = pending_flush_threshold else {
-            let inner = apply_config_flush_threshold(
+            let inner = apply_config_tuning(
                 BpannBackend::new_empty(work_dir, num_dim, num_metrics)
                     .map_err(bpann_err)?,
             );

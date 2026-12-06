@@ -142,3 +142,38 @@ fn a_metric_change_falls_back_to_temp_files_and_realigns_the_output() {
     let r = DirReader::open(&cells_path(&c.path_nodes)).unwrap();
     assert_eq!(r.grid, crate::lsm::dyadic::Grid::from_inv_scale(&inv));
 }
+
+fn clustered_rows(seed: u64, n: usize, id0: usize) -> RowBatch {
+    let spread = rows(seed, n, id0);
+    let mut b = RowBatch::with_capacity(D, 1, n);
+    for i in 0..n {
+        let x: Vec<f64> = spread.x_row(i).iter().map(|v| 0.37 + 1e-3 * v).collect();
+        b.push(spread.ids[i], &x, &spread.ys[i..i + 1]);
+    }
+    b
+}
+
+/// One run spread over the space and three packed into a tiny cluster, as an optimizer's
+/// early and late observations are.
+fn skewed_runs(dir: &Path, first_gen: u64, per: usize) -> Vec<LsmRun> {
+    let layout = LeafLayout::new(D, 1);
+    (first_gen..first_gen + 4)
+        .map(|g| {
+            let id0 = g as usize * per;
+            let batch = if g == first_gen { rows(g, per, id0) } else { clustered_rows(g, per, id0) };
+            build_run(dir, g, layout, &batch, &[], &[1.0; D], RunMedium::Disk).unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn skewed_runs_keep_a_complete_cell_directory_and_then_merge_cell_by_cell() {
+    let dir = TempDir::new().unwrap();
+    let (a, pa) = merge(dir.path(), skewed_runs(dir.path(), 1, PER_RUN), 50);
+    let (b, pb) = merge(dir.path(), skewed_runs(dir.path(), 5, PER_RUN), 51);
+    assert!(a.has_cells && b.has_cells, "{pa:?} {pb:?}");
+    let first = PER_RUN as u32;
+    assert_eq!(check_directory(&a), (first..first + 4 * PER_RUN as u32).collect::<Vec<_>>());
+    let job = CompactionJob::start(1, vec![a, b], dir.path().to_path_buf(), 52, LeafLayout::new(D, 1), vec![1.0; D]).unwrap();
+    assert_eq!(job.phase_name(), "cells");
+}

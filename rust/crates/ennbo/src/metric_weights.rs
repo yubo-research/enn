@@ -134,16 +134,17 @@ fn spread(x: &[f64], n: usize, d: usize) -> Vec<f64> {
     if n == 0 {
         return out;
     }
-    for j in 0..d {
-        let mut sum = 0.0;
-        let mut sumsq = 0.0;
-        for i in 0..n {
-            let v = x[i * d + j];
-            sum += v;
-            sumsq += v * v;
+    let mut sum = vec![0.0; d];
+    let mut sumsq = vec![0.0; d];
+    for row in x.chunks_exact(d).take(n) {
+        for ((s, q), &v) in sum.iter_mut().zip(sumsq.iter_mut()).zip(row) {
+            *s += v;
+            *q += v * v;
         }
-        let mean = sum / n as f64;
-        let var = sumsq / n as f64 - mean * mean;
+    }
+    for j in 0..d {
+        let mean = sum[j] / n as f64;
+        let var = sumsq[j] / n as f64 - mean * mean;
         out[j] = if var > MIN_VAR { var } else { 1.0 };
     }
     out

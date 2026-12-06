@@ -4,9 +4,20 @@ use crate::lsm::cell_dir::{DirEntry, DirWriter};
 use crate::lsm::dyadic::{Cell, Grid};
 use crate::lsm::leaf::RowBatch;
 use crate::lsm::output::OutputWriter;
+use crate::lsm::profile::{in_mem_build_rows, FAN_IN};
 use crate::lsm::run::KdNode;
 
 pub(crate) const CELL_ROWS: usize = 16_384;
+pub(crate) const HELD_UNITS: usize = 2;
+
+pub(crate) const fn cell_rows(num_dim: usize, num_metrics: usize) -> usize {
+    let held = HELD_UNITS * in_mem_build_rows(num_dim, num_metrics) / FAN_IN;
+    if held < CELL_ROWS {
+        held
+    } else {
+        CELL_ROWS
+    }
+}
 
 pub(crate) fn split_rows(grid: &Grid, rows: &RowBatch, cell: &Cell) -> (RowBatch, RowBatch) {
     let (d, m) = (rows.num_dim, rows.num_metrics);
@@ -59,7 +70,7 @@ pub(crate) fn emit(grid: &Grid, cell: &Cell, batch: &RowBatch, idx: &mut [usize]
     if idx.is_empty() {
         return Ok(None);
     }
-    if idx.len() <= CELL_ROWS || !grid.can_split(cell) {
+    if idx.len() <= cell_rows(batch.num_dim, batch.num_metrics) || !grid.can_split(cell) {
         let leaf_start = e.out.num_leaves();
         let root = build_in_mem_rec(batch, idx, e.inv_scale, e.out)?;
         let leaves = e.out.num_leaves() - leaf_start;
@@ -71,4 +82,18 @@ pub(crate) fn emit(grid: &Grid, cell: &Cell, batch: &RowBatch, idx: &mut [usize]
     let left = emit(grid, &grid.child(cell, true), batch, l, e)?;
     let right = emit(grid, &grid.child(cell, false), batch, r, e)?;
     join(grid, cell, left, right, e.out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_merge_of_fan_in_runs_holds_its_worst_cells_in_memory() {
+        assert_eq!(cell_rows(10, 1), CELL_ROWS);
+        for (d, m) in [(1, 1), (10, 1), (100, 1), (1_000, 1), (100, 8)] {
+            assert!(FAN_IN * cell_rows(d, m) <= HELD_UNITS * in_mem_build_rows(d, m));
+        }
+        assert!(cell_rows(100, 1) < CELL_ROWS);
+    }
 }
