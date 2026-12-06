@@ -93,8 +93,12 @@ pub struct RunShape {
 
 impl LsmRun {
     fn num_bands(shape: &RunShape) -> usize {
-        if shape.num_nodes > 0 && shape.root & LEAF_BIT == 0 && !is_block_id(shape.root) {
-            node_band(shape.root) + 1
+        Self::band_count(shape.num_nodes, shape.root)
+    }
+
+    fn band_count(num_nodes: usize, root: u32) -> usize {
+        if num_nodes > 0 && root & LEAF_BIT == 0 && !is_block_id(root) {
+            node_band(root) + 1
         } else {
             0
         }
@@ -213,7 +217,6 @@ impl LsmRun {
         else {
             return Ok(());
         };
-        remove_node_files(&self.path_nodes);
         for (band, bytes) in bands.iter().enumerate() {
             fs::write(band_path(&self.path_nodes, band), bytes).map_err(io_err)?;
         }
@@ -259,15 +262,9 @@ impl LsmRun {
             return 0.0;
         }
         let mut lb = 0.0f64;
-        for j in 0..query.len() {
-            let gap = if query[j] < self.bbox_min[j] {
-                self.bbox_min[j] - query[j]
-            } else if query[j] > self.bbox_max[j] {
-                query[j] - self.bbox_max[j]
-            } else {
-                0.0
-            };
-            let sgap = gap * inv_scale[j];
+        for (((&q, &lo), &hi), &inv) in query.iter().zip(&self.bbox_min).zip(&self.bbox_max).zip(inv_scale) {
+            let gap = (lo - q).max(q - hi).max(0.0);
+            let sgap = gap * inv;
             lb += sgap * sgap;
         }
         lb
@@ -410,7 +407,7 @@ impl LsmRun {
     }
 
     pub fn delete_files(&self) {
-        remove_node_files(&self.path_nodes);
+        remove_node_files(&self.path_nodes, Self::band_count(self.num_nodes, self.root));
         let _ = fs::remove_file(&self.path_leaves);
     }
 
@@ -466,6 +463,24 @@ pub fn run_paths(dir: &Path, gen_id: u64) -> (PathBuf, PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{KdNode, LEAF_BIT, NODE_BYTES};
+    use crate::lsm::leaf::{LeafLayout, RowBatch};
+
+    #[test]
+    fn box_distance_is_zero_inside_and_the_scaled_gap_outside() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut rows = RowBatch::with_capacity(2, 1, 3);
+        for (id, x) in [[0.0, 0.0], [10.0, 1.0], [5.0, 0.5]].iter().enumerate() {
+            rows.push(id as u32, x, &[0.0]);
+        }
+        let medium = crate::lsm::page_sink::RunMedium::Memory;
+        let run = crate::lsm::build::build_run(dir.path(), 1, LeafLayout::new(2, 1), &rows, &[], &[1.0, 1.0], medium).unwrap();
+        let inv = [1.0, 2.0];
+        assert_eq!(run.box_sq_dist(&[3.0, 0.5], &inv), 0.0);
+        assert_eq!(run.box_sq_dist(&[-1.0, 0.5], &inv), 1.0);
+        assert_eq!(run.box_sq_dist(&[12.0, 3.0], &inv), 4.0 + 16.0);
+        assert_eq!(run.box_sq_dist(&[f64::NAN, 0.5], &inv), 0.0);
+        assert_eq!(run.box_sq_dist(&[1.0], &inv), 0.0);
+    }
 
     #[test]
     fn node_bytes_match_the_in_memory_layout_and_zero_the_padding() {

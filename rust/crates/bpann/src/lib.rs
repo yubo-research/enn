@@ -1,6 +1,8 @@
 pub mod bpann_backend;
 pub mod distance;
 pub mod error;
+pub mod fd_limit;
+pub mod heap;
 pub mod lsm;
 pub mod metric;
 pub mod mmap_store;
@@ -324,7 +326,8 @@ mod acceptance_tests {
             .unwrap()
             .with_pending_flush_threshold(n)
             .with_pending_hard_flush_threshold(n)
-            .with_defer_append_indexing(true);
+            .with_defer_append_indexing(true)
+            .with_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
         let mut start = 0usize;
         while start < n {
             let end = (start + batch).min(n);
@@ -367,7 +370,8 @@ mod acceptance_tests {
         let (x, y) = synthetic_train(n, d, DATA_SEED);
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), d, 1)
             .unwrap()
-            .with_defer_append_indexing(true);
+            .with_defer_append_indexing(true)
+            .with_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
         let mut start = 0usize;
         while start < n {
             let end = (start + batch).min(n);

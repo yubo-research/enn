@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::BpannError;
 use crate::lsm::run::io_err;
@@ -7,11 +8,56 @@ pub(crate) const ROOT_EXP: i32 = 32;
 const LEVELS_PER_DIM: usize = 64;
 const LOG2_CLAMP: f64 = 60.0;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Grid {
-    log2_inv: Vec<i8>,
+#[derive(Debug)]
+struct Schedule {
     dims: Vec<u8>,
     counts: Vec<u16>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Grid {
+    log2_inv: Vec<i8>,
+    schedule: Arc<Schedule>,
+}
+
+impl PartialEq for Grid {
+    fn eq(&self, other: &Self) -> bool {
+        self.log2_inv == other.log2_inv
+    }
+}
+
+impl Eq for Grid {}
+
+impl Schedule {
+    fn build(log2_inv: &[i8]) -> Self {
+        let d = log2_inv.len();
+        let levels = LEVELS_PER_DIM * d;
+        let mut s = vec![0u16; d];
+        let mut dims = Vec::with_capacity(levels);
+        let mut counts = Vec::with_capacity((levels + 1) * d);
+        for _ in 0..levels {
+            counts.extend_from_slice(&s);
+            let scaled = |j: usize| i32::from(log2_inv[j]) - i32::from(s[j]);
+            let j = (0..d).fold(0, |best, j| if scaled(j) > scaled(best) { j } else { best });
+            dims.push(j as u8);
+            s[j] += 1;
+        }
+        counts.extend_from_slice(&s);
+        Self { dims, counts }
+    }
+
+    fn shared(log2_inv: &[i8]) -> Arc<Self> {
+        static LAST: Mutex<Option<(Vec<i8>, Arc<Schedule>)>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((key, schedule)) = last.as_ref() {
+            if key.as_slice() == log2_inv {
+                return Arc::clone(schedule);
+            }
+        }
+        let schedule = Arc::new(Self::build(log2_inv));
+        *last = Some((log2_inv.to_vec(), Arc::clone(&schedule)));
+        schedule
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,20 +76,8 @@ impl Grid {
     }
 
     fn from_log2(log2_inv: Vec<i8>) -> Self {
-        let d = log2_inv.len();
-        let levels = LEVELS_PER_DIM * d;
-        let mut s = vec![0u16; d];
-        let mut dims = Vec::with_capacity(levels);
-        let mut counts = Vec::with_capacity((levels + 1) * d);
-        for _ in 0..levels {
-            counts.extend_from_slice(&s);
-            let scaled = |j: usize| i32::from(log2_inv[j]) - i32::from(s[j]);
-            let j = (0..d).fold(0, |best, j| if scaled(j) > scaled(best) { j } else { best });
-            dims.push(j as u8);
-            s[j] += 1;
-        }
-        counts.extend_from_slice(&s);
-        Self { log2_inv, dims, counts }
+        let schedule = Schedule::shared(&log2_inv);
+        Self { log2_inv, schedule }
     }
 
     pub(crate) fn num_dim(&self) -> usize {
@@ -51,7 +85,7 @@ impl Grid {
     }
 
     fn splits(&self, c: &Cell, j: usize) -> u32 {
-        u32::from(self.counts[c.level as usize * self.num_dim() + j])
+        u32::from(self.schedule.counts[c.level as usize * self.num_dim() + j])
     }
 
     fn side(&self, c: &Cell, j: usize) -> f64 {
@@ -63,11 +97,11 @@ impl Grid {
     }
 
     pub(crate) fn can_split(&self, c: &Cell) -> bool {
-        (c.level as usize) < self.dims.len()
+        (c.level as usize) < self.schedule.dims.len()
     }
 
     pub(crate) fn split_dim(&self, c: &Cell) -> usize {
-        self.dims[c.level as usize] as usize
+        self.schedule.dims[c.level as usize] as usize
     }
 
     pub(crate) fn split_value(&self, c: &Cell) -> f64 {
@@ -202,6 +236,7 @@ impl Cell {
 #[cfg(test)]
 mod tests {
     use super::{Cell, Grid};
+    use std::sync::Arc;
 
     fn cell_of(g: &Grid, x: &[f64], level: u16) -> Cell {
         let mut c = g.root();
@@ -209,6 +244,20 @@ mod tests {
             c = g.child(&c, g.goes_left(&c, x));
         }
         c
+    }
+
+    #[test]
+    fn grids_of_one_scale_share_one_split_schedule_and_compare_by_scale() {
+        let a = Grid::from_inv_scale(&[1.0, 2.0, 4.0]);
+        let b = Grid::from_inv_scale(&[1.1, 2.0, 3.9]);
+        assert_eq!(a, b);
+        assert!(Arc::ptr_eq(&a.schedule, &b.schedule));
+        let c = Grid::from_inv_scale(&[8.0, 1.0, 1.0]);
+        assert_ne!(a, c);
+        assert_eq!((a.split_dim(&a.root()), c.split_dim(&c.root())), (2, 0));
+        let rebuilt = Grid::from_inv_scale(&[1.0, 2.0, 4.0]);
+        assert_eq!(rebuilt.schedule.dims, a.schedule.dims);
+        assert_eq!(rebuilt.schedule.counts, a.schedule.counts);
     }
 
     #[test]

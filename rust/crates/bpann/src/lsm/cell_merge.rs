@@ -139,11 +139,12 @@ impl CellMerge {
                 continue;
             }
             if finer.is_some() || !self.grid.can_split(&cell) {
+                held.reserve_rows(finer.unwrap_or(0));
                 self.stack.pop();
                 let work = self.unit(runs, &cell, held, inv_scale, out)?;
                 return Ok(CellOutcome::Progressed(work.max(512)));
             }
-            let (left, right) = split_rows(&self.grid, &held, &cell);
+            let (left, right) = split_rows(&self.grid, held, &cell);
             let f = self.stack.last_mut().unwrap();
             f.held = right;
             f.stage = Stage::AwaitLeft;

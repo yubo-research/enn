@@ -40,9 +40,6 @@ impl OutputWriter {
         layout: LeafLayout,
         medium: RunMedium,
     ) -> Result<Self, BpannError> {
-        if medium == RunMedium::Disk {
-            run::remove_node_files(path_nodes);
-        }
         Ok(Self {
             layout,
             medium,

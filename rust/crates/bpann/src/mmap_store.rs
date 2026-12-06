@@ -181,6 +181,37 @@ impl MmapColumnStore {
         Ok(slice)
     }
 
+    pub fn prefetch_rows(&self, rows: &mut Vec<u32>) {
+        const PAGE: usize = 4096;
+        const MAX_SPAN: usize = 128 << 10;
+        rows.sort_unstable();
+        rows.dedup();
+        let rb = self.row_bytes();
+        let mut span: Option<(usize, usize)> = None;
+        for &r in rows.iter().filter(|&&r| (r as usize) < self.nrows) {
+            let start = r as usize * rb / PAGE * PAGE;
+            let end = ((r as usize + 1) * rb).div_ceil(PAGE) * PAGE;
+            span = match span {
+                Some((s, e)) if start <= e && end - s <= MAX_SPAN => Some((s, e.max(end))),
+                Some((s, e)) => {
+                    self.advise_willneed(s, e);
+                    Some((start, end))
+                }
+                None => Some((start, end)),
+            };
+        }
+        if let Some((s, e)) = span {
+            self.advise_willneed(s, e);
+        }
+    }
+
+    fn advise_willneed(&self, start: usize, end: usize) {
+        let end = end.min(self.mmap.len());
+        if start < end {
+            let _ = self.mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);
+        }
+    }
+
     pub fn mmap_gather(&self, indices: &[usize]) -> Result<Array2<f64>, BpannError> {
         let mut out = Array2::zeros((indices.len(), self.ncols));
         for (new_i, &old_i) in indices.iter().enumerate() {
@@ -213,6 +244,17 @@ mod tests {
         let store =
             MmapColumnStore::mmap_open_or_create(dir.path().join("c.bin"), 2, None).unwrap();
         assert_eq!(store.bytes_for_rows(5), 80);
+    }
+
+    #[test]
+    fn prefetch_rows_sorts_dedups_and_ignores_rows_past_the_end() {
+        let dir = TempDir::new().unwrap();
+        let mut store = MmapColumnStore::mmap_open_or_create(dir.path().join("c.bin"), 2, None).unwrap();
+        store.mmap_append(&array![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]].view()).unwrap();
+        let mut rows = vec![2, 0, 2, 99];
+        store.prefetch_rows(&mut rows);
+        assert_eq!(rows, vec![0, 2, 99]);
+        assert_eq!(store.mmap_row_slice(2).unwrap(), &[5.0, 6.0]);
     }
 
     #[test]

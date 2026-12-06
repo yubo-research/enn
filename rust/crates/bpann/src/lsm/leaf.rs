@@ -1,6 +1,7 @@
 use crate::distance::HeavyDims;
 use crate::lsm::quant;
 use crate::lsm::topk::{Bounds, TopK};
+pub use crate::lsm::row_batch::RowBatch;
 
 pub const PAGE_SIZE: usize = 4096;
 const MIN_LEAF_ROWS: usize = 32;
@@ -48,59 +49,6 @@ pub(crate) fn full_leaf_split(n: usize, capacity: usize) -> usize {
         return n / 2;
     }
     (leaves / 2) * capacity
-}
-
-#[derive(Clone, Debug)]
-pub struct RowBatch {
-    pub num_dim: usize,
-    pub num_metrics: usize,
-    pub ids: Vec<u32>,
-    pub xs: Vec<f64>,
-    pub ys: Vec<f64>,
-}
-
-impl RowBatch {
-    pub fn with_capacity(num_dim: usize, num_metrics: usize, cap: usize) -> Self {
-        Self {
-            num_dim,
-            num_metrics,
-            ids: Vec::with_capacity(cap),
-            xs: Vec::with_capacity(cap * num_dim),
-            ys: Vec::with_capacity(cap * num_metrics),
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-
-    pub fn push(&mut self, id: u32, x: &[f64], y: &[f64]) {
-        self.ids.push(id);
-        self.xs.extend_from_slice(x);
-        self.ys.extend_from_slice(y);
-    }
-
-    #[inline]
-    pub fn x_row(&self, i: usize) -> &[f64] {
-        let d = self.num_dim;
-        &self.xs[i * d..(i + 1) * d]
-    }
-
-    #[inline]
-    pub fn y_row(&self, i: usize) -> &[f64] {
-        let m = self.num_metrics;
-        &self.ys[i * m..(i + 1) * m]
-    }
-
-    pub fn clear(&mut self) {
-        self.ids.clear();
-        self.xs.clear();
-        self.ys.clear();
-    }
 }
 
 #[inline]

@@ -6,8 +6,14 @@ use crate::mmap_store::MmapColumnStore;
 
 #[test]
 fn stores_up_to_the_exact_scan_size_return_exact_neighbors() {
+    for d in [3, 40] {
+        exact_up_to_the_scan_size(d);
+    }
+}
+
+fn exact_up_to_the_scan_size(d: usize) {
     let dir = TempDir::new().unwrap();
-    let (d, m, n, k) = (40, 1, crate::lsm::profile::EXACT_SCAN_ROWS, 10);
+    let (m, n, k) = (1, crate::lsm::profile::exact_scan_rows(d), 10);
     let mut state = 31u64;
     let mut next = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

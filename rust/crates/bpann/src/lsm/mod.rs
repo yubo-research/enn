@@ -31,6 +31,7 @@ pub mod prefetch;
 pub mod profile;
 pub mod quant;
 pub mod query;
+pub mod row_batch;
 pub mod run;
 pub mod sample_tree;
 pub mod scan;
@@ -120,6 +121,7 @@ pub struct LsmKdIndex {
     compactions: Vec<CompactionJob>,
     indexed_rows: usize,
     next_gen: u64,
+    search_scope: profile::SearchScope,
 }
 
 impl LsmKdIndex {
@@ -133,7 +135,12 @@ impl LsmKdIndex {
             compactions: Vec::new(),
             indexed_rows: 0,
             next_gen: 1,
+            search_scope: profile::SearchScope::Budgeted,
         }
+    }
+
+    pub fn set_search_scope(&mut self, scope: profile::SearchScope) {
+        self.search_scope = scope;
     }
 
     pub fn indexed_rows(&self) -> usize {
@@ -302,7 +309,12 @@ impl LsmKdIndex {
             self.compactions[idx].credit = self.compactions[idx].credit.saturating_sub(work);
             if let StepOutcome::Done(new_run) = outcome {
                 let done = self.compactions.remove(idx);
-                self.push_run(done.level + 1, *new_run);
+                let level = done.level + 1;
+                drop(done);
+                if !new_run.is_in_memory() {
+                    crate::heap::release_free_heap();
+                }
+                self.push_run(level, *new_run);
             }
         }
         Ok(())
@@ -432,7 +444,7 @@ impl LsmKdIndex {
             train_y,
             indexed_rows: self.indexed_rows,
             metric,
-            leaf_budget: profile::LEAF_BUDGET,
+            leaves_per_query: self.search_scope.leaves_per_query(),
         };
         search_batch(&ctx, queries, search_k, exclude_nearest)
     }

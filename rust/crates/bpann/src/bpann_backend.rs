@@ -45,6 +45,11 @@ impl BpannBackend {
         self
     }
 
+    pub fn with_search_scope(mut self, scope: crate::lsm::profile::SearchScope) -> Self {
+        self.lsm.set_search_scope(scope);
+        self
+    }
+
     pub fn defer_append_indexing(&self) -> bool {
         self.defer_append_indexing
     }

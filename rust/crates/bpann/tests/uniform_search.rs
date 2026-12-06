@@ -66,7 +66,8 @@ fn leaf_scoring_matches_f64_neighbours_and_distances_on_novel_queries() {
         Array2::zeros((10000, 1)),
         None,
     )
-    .unwrap();
+    .unwrap()
+    .with_search_scope(ennbo_bpann::lsm::profile::SearchScope::Exhaustive);
     for _ in 0..30 {
         backend.rescale_metric(&Array1::from_elem(16, 0.3)).unwrap();
         backend.rescale_metric(&Array1::ones(16)).unwrap();

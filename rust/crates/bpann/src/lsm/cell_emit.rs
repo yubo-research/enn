@@ -19,15 +19,10 @@ pub(crate) const fn cell_rows(num_dim: usize, num_metrics: usize) -> usize {
     }
 }
 
-pub(crate) fn split_rows(grid: &Grid, rows: &RowBatch, cell: &Cell) -> (RowBatch, RowBatch) {
-    let (d, m) = (rows.num_dim, rows.num_metrics);
-    let mut left = RowBatch::with_capacity(d, m, 0);
-    let mut right = RowBatch::with_capacity(d, m, 0);
-    for i in 0..rows.len() {
-        let side = if grid.goes_left(cell, rows.x_row(i)) { &mut left } else { &mut right };
-        side.push(rows.ids[i], rows.x_row(i), rows.y_row(i));
-    }
-    (left, right)
+pub(crate) fn split_rows(grid: &Grid, mut rows: RowBatch, cell: &Cell) -> (RowBatch, RowBatch) {
+    let (dim, value) = (grid.split_dim(cell), grid.split_value(cell));
+    let right = rows.split_off_where(|x| x[dim] < value);
+    (rows, right)
 }
 
 fn partition_by(idx: &mut [usize], left: impl Fn(usize) -> bool) -> usize {

@@ -188,6 +188,19 @@ impl TopK {
         self.heap.iter().any(|it| it.row_id == row_id)
     }
 
+    pub fn rescore_candidates(&self, out: &mut Vec<u32>) {
+        let t = self.limit();
+        let pooled = self.pool.iter().filter(|p| p.lb <= t);
+        let min_lb = pooled.clone().map(|p| p.lb).reduce(f64::min);
+        out.extend(pooled.map(|p| p.row_id));
+        out.extend(
+            self.heap
+                .iter()
+                .filter(|h| min_lb.is_some_and(|m| h.ub.0 >= m) || h.ub.0 - h.lb > DIST_REL_TOL * h.lb)
+                .map(|h| h.row_id),
+        );
+    }
+
     pub fn resolve<E>(
         self,
         mut rescore: impl FnMut(u32) -> Result<f64, E>,
@@ -268,6 +281,29 @@ mod tests {
         calls.sort_unstable();
         assert_eq!(calls, vec![2, 3]);
         assert_eq!(out, vec![(1, 0.01, vec![]), (2, 2.0, vec![])]);
+    }
+
+    #[test]
+    fn rescore_candidates_cover_every_row_that_resolve_rescores() {
+        for (k, offers) in [
+            (1, vec![(1u32, 0.04, 0.5), (2, 0.30, 0.5), (3, 0.5, 0.0)]),
+            (2, vec![(1, 0.01, 1e-7), (2, 1.0, 0.5), (3, 1.1, 0.5)]),
+            (2, vec![(4, 1.0, 0.0), (5, 2.0, 0.0), (6, 3.0, 0.0)]),
+        ] {
+            let mut top = TopK::new(k);
+            for &(row, d, err) in &offers {
+                top.offer_bounded(row, Bounds::quantised(d, err), &[]);
+            }
+            let mut listed = Vec::new();
+            top.rescore_candidates(&mut listed);
+            let mut called = Vec::new();
+            top.resolve(|row| {
+                called.push(row);
+                Ok::<f64, ()>(f64::from(row) / 10.0)
+            })
+            .unwrap();
+            assert!(called.iter().all(|r| listed.contains(r)), "called {called:?} listed {listed:?}");
+        }
     }
 
     #[test]

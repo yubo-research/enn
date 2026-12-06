@@ -42,6 +42,8 @@ impl BpannBackend {
         train_yvar: Option<Array2<f64>>,
     ) -> Result<Self, BpannError> {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
+        crate::heap::bound_heap_retention();
+        crate::fd_limit::raise_open_file_limit();
         fs::create_dir_all(&work_dir).map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
         let store_lock = crate::store_file::bpann_lock_store(&work_dir)?;
         obs::bpann_validate_index_backend(&work_dir, INDEX_BACKEND)?;

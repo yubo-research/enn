@@ -58,8 +58,8 @@ pub fn cells_path(path_nodes: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub fn remove_node_files(path_nodes: &Path) {
-    for band in 0..MAX_BANDS {
+pub fn remove_node_files(path_nodes: &Path, num_bands: usize) {
+    for band in 0..num_bands.clamp(1, MAX_BANDS) {
         let _ = fs::remove_file(band_path(path_nodes, band));
     }
     let _ = fs::remove_file(blocks_path(path_nodes));

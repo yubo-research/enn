@@ -293,7 +293,7 @@ impl CompactionJob {
         }
         self.out.take();
         self.cells_out.take();
-        run::remove_node_files(&self.path_nodes);
+        run::remove_node_files(&self.path_nodes, run::MAX_BANDS);
         let _ = fs::remove_file(&self.path_leaves);
     }
 }
@@ -433,6 +433,31 @@ mod tests {
                 let first = a.1.iter().zip(&b.1).position(|(x, y)| x != y);
                 panic!("{} differs: len {} vs {}, first diff at {:?}", a.0, a.1.len(), b.1.len(), first);
             }
+        }
+    }
+
+    #[test]
+    fn a_finished_merge_leaves_only_the_output_run_files_and_deleting_it_leaves_none() {
+        for medium in [RunMedium::Disk, RunMedium::Memory] {
+            let dir = TempDir::new().unwrap();
+            let layout = LeafLayout::new(4, 1);
+            let inv = vec![1.0; 4];
+            let per = 2_100;
+            let runs: Vec<LsmRun> = (0..8u64)
+                .map(|r| build_run(dir.path(), r + 1, layout, &uniform(r + 1, per, r as usize * per), &[], &inv, medium).unwrap())
+                .collect();
+            let mut job = CompactionJob::start(1, runs, dir.path().to_path_buf(), 99, layout, inv).unwrap();
+            let run = loop {
+                if let (StepOutcome::Done(run), _) = job.step().unwrap() {
+                    break run;
+                }
+            };
+            let prefix = format!("lsm_{}_99.", std::process::id());
+            let names: Vec<String> =
+                fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            assert!(!names.is_empty() && names.iter().all(|n| n.starts_with(&prefix)), "{names:?}");
+            run.delete_files();
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         }
     }
 

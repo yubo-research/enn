@@ -65,7 +65,9 @@ mod tests {
 
     fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {
         let y = Array2::zeros((x.nrows(), 1));
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), x.ncols(), 1).unwrap();
+        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), x.ncols(), 1)
+            .unwrap()
+            .with_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
         for lo in (0..x.nrows()).step_by(1500) {
             let hi = (lo + 1500).min(x.nrows());
             b.append_rows(

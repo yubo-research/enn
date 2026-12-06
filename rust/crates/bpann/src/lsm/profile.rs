@@ -1,18 +1,38 @@
 use crate::lsm::page_sink::RunMedium;
 
 pub const L0_CAP: usize = 64;
-pub const EXACT_SCAN_ROWS: usize = 512;
+pub const EXACT_SCAN_COORDS: usize = 512 * 100;
 pub const FAN_IN: usize = 8;
 pub const SUB_BUILD_MAX: usize = 131_072;
 pub const IN_MEM_BUILD_BYTES: usize = 16 << 20;
 pub const MAX_PARTITION_DEPTH: usize = 13;
 pub const COMPACT_WORK_RATE: usize = 8;
-pub const LEAF_BUDGET: usize = 1;
+pub const LEAF_BUDGET: usize = 2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchScope {
+    #[default]
+    Budgeted,
+    Exhaustive,
+}
+
+impl SearchScope {
+    pub const fn leaves_per_query(self) -> usize {
+        match self {
+            Self::Budgeted => LEAF_BUDGET,
+            Self::Exhaustive => usize::MAX,
+        }
+    }
+}
 pub const MEMORY_RUN_ROWS: usize = 16_384;
 pub const PARTITION_BUF_BYTES: usize = 8 * 1024 * 1024;
 pub const BUCKET_BUF_MIN: usize = 1024;
 pub const STEP_ROWS: usize = 2_048;
 const MIN_SAMPLE_ROWS: usize = 4_096;
+
+pub const fn exact_scan_rows(num_dim: usize) -> usize {
+    EXACT_SCAN_COORDS / if num_dim > 0 { num_dim } else { 1 }
+}
 
 pub const fn mem_row_bytes(num_dim: usize, num_metrics: usize) -> usize {
     4 + 8 * (num_dim + num_metrics) + 8
@@ -134,6 +154,22 @@ mod tests {
                 level_rows = merge_rows;
             }
         }
+    }
+
+    #[test]
+    fn exact_scan_covers_the_same_number_of_coordinates_at_every_dimension() {
+        assert_eq!(exact_scan_rows(100), 512);
+        assert_eq!(exact_scan_rows(10), 5_120);
+        assert_eq!(exact_scan_rows(3), 17_066);
+        assert_eq!(exact_scan_rows(0), EXACT_SCAN_COORDS);
+        assert!(exact_scan_rows(1_000) * 1_000 <= EXACT_SCAN_COORDS);
+    }
+
+    #[test]
+    fn search_scope_defaults_to_the_leaf_budget_and_exhaustive_has_no_limit() {
+        assert_eq!(SearchScope::default(), SearchScope::Budgeted);
+        assert_eq!(SearchScope::Budgeted.leaves_per_query(), LEAF_BUDGET);
+        assert_eq!(SearchScope::Exhaustive.leaves_per_query(), usize::MAX);
     }
 
     #[test]

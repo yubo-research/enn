@@ -70,7 +70,7 @@ fn reopen_after(damage: impl FnOnce(&std::path::Path)) -> (TempDir, BpannBackend
     b.persist_index_to_disk().unwrap();
     drop(b);
     damage(&path);
-    let b2 = BpannBackend::reopen(path).unwrap();
+    let b2 = BpannBackend::reopen(path).unwrap().with_search_scope(ennbo_bpann::lsm::profile::SearchScope::Exhaustive);
     assert_eq!(b2.indexed_rows(), 3000);
     let q = random_rows(20, 4, 6);
     let (_, idx) = b2.search(&q.view(), 5, false).unwrap();

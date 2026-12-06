@@ -26,7 +26,8 @@ fn assert_matches_brute_force(label: &str, x: Array2<f64>, queries: &Array2<f64>
     let n = x.nrows();
     let mut backend =
         BpannBackend::new(dir.path().to_path_buf(), x.clone(), Array2::zeros((n, 1)), None)
-            .unwrap();
+            .unwrap()
+            .with_search_scope(ennbo_bpann::lsm::profile::SearchScope::Exhaustive);
     backend.ensure_index_sync().unwrap();
     let (dist2s, ids) = backend.search(&queries.view(), k, false).unwrap();
     let mut wrong = Vec::new();

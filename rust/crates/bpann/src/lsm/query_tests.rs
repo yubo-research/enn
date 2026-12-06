@@ -177,7 +177,7 @@ fn query_landing_in_an_empty_leaf_still_gets_k_neighbours() {
         train_y: &train_y,
         indexed_rows: 50,
         metric: &crate::distance::ScaledMetric::unscaled(2),
-        leaf_budget: 1,
+        leaves_per_query: 1,
     };
     let q = Array2::from_shape_vec((20, d), (0..40).map(|i| 0.6 + 0.01 * i as f64).collect())
         .unwrap();
@@ -330,6 +330,7 @@ fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
     let mut train_y =
         MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
     let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    idx.set_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
     let mut state = 99u64;
     let mut next = || {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -361,6 +362,7 @@ fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
     check(&idx, "after scale change and add");
     idx.persist(&crate::distance::ScaledMetric::scaled(&new_scale)).unwrap();
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    reopened.set_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
     assert!(reopened.adopt_persisted().unwrap());
     check(&reopened, "after reopen");
 }
@@ -445,6 +447,7 @@ fn wide_rows_with_few_heavy_dims_stay_exact_and_return_inline_targets() {
     let metric = crate::distance::ScaledMetric::scaled(&scale);
     assert!(LeafLayout::new(d, m).inline_y && !metric.heavy_dims().dims().is_empty());
     let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    idx.set_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
     idx.sync_from_stores(&train_x, &train_y, &metric, n).unwrap();
     let q = Array2::from_shape_fn((25, d), |_| next());
     let res = idx.search(&train_x, &train_y, &q.view(), k, false, &metric).unwrap();
@@ -456,4 +459,40 @@ fn wide_rows_with_few_heavy_dims_stay_exact_and_return_inline_targets() {
             assert_eq!(ys[[r * k + j, 0]], id as f64);
         }
     }
+}
+
+#[test]
+fn budgeted_search_fills_k_but_only_exhaustive_search_is_exact() {
+    let dir = TempDir::new().unwrap();
+    let (d, m, k) = (8, 1, 5);
+    let mut train_x =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y =
+        MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut state = 3u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let n = 20_000;
+    let x = Array2::from_shape_fn((n, d), |_| next());
+    let y = Array2::from_shape_fn((n, m), |_| next());
+    train_x.mmap_append(&x.view()).unwrap();
+    train_y.mmap_append(&y.view()).unwrap();
+    let scale = vec![1.0; d];
+    let metric = crate::distance::ScaledMetric::scaled(&scale);
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    idx.sync_from_stores(&train_x, &train_y, &metric, n).unwrap();
+    let q = Array2::from_shape_fn((40, d), |_| next());
+    let budgeted = idx.search(&train_x, &train_y, &q.view(), k, false, &metric).unwrap();
+    idx.set_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
+    let exhaustive = idx.search(&train_x, &train_y, &q.view(), k, false, &metric).unwrap();
+    let mut differing_rows = 0;
+    for r in 0..q.nrows() {
+        let want = brute_knn(&train_x, q.row(r).as_slice().unwrap(), &scale, k);
+        assert_eq!(exhaustive.indices.row(r).to_vec(), want, "row {r}");
+        assert!(budgeted.indices.row(r).iter().all(|&id| id >= 0), "row {r} not filled");
+        differing_rows += usize::from(budgeted.indices.row(r).to_vec() != want);
+    }
+    assert!(differing_rows > 0, "a 2-leaf budget cannot be exact on 20k rows in 8 dimensions");
 }
