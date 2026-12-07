@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -8,14 +7,15 @@ use crate::lsm::leaf::{pack_leaf_into_bbox, LeafLayout, RowBatch};
 use crate::lsm::page_sink::{PageSink, RunMedium};
 use crate::lsm::run::{self, io_err, KdNode, LsmRun, LEAF_BIT};
 
+const LEAF_RELEASE_BYTES: usize = 4 << 20;
+
 pub(crate) struct OutputWriter {
     pub(crate) layout: LeafLayout,
     medium: RunMedium,
     path_nodes: PathBuf,
     path_leaves: PathBuf,
-    band_writers: Vec<PageSink>,
-    band_counts: Vec<u32>,
-    pending_heights: HashMap<u32, u32>,
+    nodes_writer: PageSink,
+    num_nodes: u32,
     blocks: BlockWriter,
     leaves_writer: PageSink,
     num_leaves: u32,
@@ -45,9 +45,8 @@ impl OutputWriter {
             medium,
             path_nodes: path_nodes.to_path_buf(),
             path_leaves: path_leaves.to_path_buf(),
-            band_writers: vec![PageSink::create(path_nodes, medium, 32 * 1024)?],
-            band_counts: vec![0],
-            pending_heights: HashMap::new(),
+            nodes_writer: PageSink::create(path_nodes, medium, 32 * 1024)?,
+            num_nodes: 0,
             blocks: BlockWriter::create(path_nodes, medium, layout.num_dim)?,
             leaves_writer: PageSink::create(path_leaves, medium, 32 * 1024)?,
             num_leaves: 0,
@@ -55,6 +54,10 @@ impl OutputWriter {
             bbox_min: vec![f64::INFINITY; layout.num_dim],
             bbox_max: vec![f64::NEG_INFINITY; layout.num_dim],
         })
+    }
+
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.medium == RunMedium::Memory
     }
 
     pub(crate) fn num_leaves(&self) -> u64 {
@@ -74,8 +77,9 @@ impl OutputWriter {
         self.leaves_writer.write_all(&self.leaf_buf)?;
         let id = self.num_leaves;
         self.num_leaves += 1;
-        if self.num_leaves.is_multiple_of(1024) {
-            let page_bytes = self.layout.page_bytes;
+        let page_bytes = self.layout.page_bytes;
+        let stride = (LEAF_RELEASE_BYTES / page_bytes).max(1) as u32;
+        if self.num_leaves.is_multiple_of(stride) {
             let num_leaves = self.num_leaves;
             if let Some(w) = self.leaves_writer.file_mut() {
                 w.flush().map_err(io_err)?;
@@ -83,29 +87,12 @@ impl OutputWriter {
                 run::advise_writeback(f);
                 let written = (num_leaves as usize) * page_bytes;
                 if written > run::COLD_RUN_BYTES {
-                    let release_end = ((num_leaves - 1024) as u64) * (page_bytes as u64);
+                    let release_end = ((num_leaves - stride) as u64) * (page_bytes as u64);
                     run::fadvise_dontneed(f, 0, release_end);
                 }
             }
         }
         Ok(id | LEAF_BIT)
-    }
-
-    fn take_height(&mut self, child: u32) -> u32 {
-        if child & LEAF_BIT != 0 {
-            0
-        } else {
-            self.pending_heights.remove(&child).unwrap_or(0)
-        }
-    }
-
-    fn band_writer(&mut self, band: usize) -> Result<&mut PageSink, BpannError> {
-        while self.band_writers.len() <= band {
-            let path = run::band_path(&self.path_nodes, self.band_writers.len());
-            self.band_writers.push(PageSink::create(&path, self.medium, 8 * 1024)?);
-            self.band_counts.push(0);
-        }
-        Ok(&mut self.band_writers[band])
     }
 
     pub(crate) fn push_node(&mut self, mut node: KdNode) -> Result<u32, BpannError> {
@@ -119,16 +106,9 @@ impl OutputWriter {
                 node.right = bw.place(right)?;
             }
         }
-        self.write_node(node)
-    }
-
-    fn write_node(&mut self, node: KdNode) -> Result<u32, BpannError> {
-        let height = 1 + self.take_height(node.left).max(self.take_height(node.right));
-        let band = (((height - 1) / run::BAND_LEVELS) as usize).min(run::MAX_NODE_BAND);
-        self.band_writer(band)?.write_all(&node.to_bytes())?;
-        let id = run::band_node_id(band, self.band_counts[band]);
-        self.band_counts[band] += 1;
-        self.pending_heights.insert(id, height);
+        self.nodes_writer.write_all(&node.to_bytes())?;
+        let id = self.num_nodes;
+        self.num_nodes += 1;
         Ok(id)
     }
 
@@ -152,13 +132,10 @@ impl OutputWriter {
             }
             PageSink::Memory(v) => v,
         };
-        let mut bands = Vec::with_capacity(self.band_writers.len());
-        for w in self.band_writers {
-            bands.push(w.into_bytes()?);
-        }
+        let nodes = self.nodes_writer.into_bytes()?;
         let shape = run::RunShape {
             num_rows,
-            num_nodes: self.band_counts.iter().map(|&c| c as usize).sum(),
+            num_nodes: self.num_nodes as usize,
             num_leaves: self.num_leaves as usize,
             block_bytes,
             root,
@@ -167,16 +144,15 @@ impl OutputWriter {
         };
         match self.medium {
             RunMedium::Disk => LsmRun::open_shape(self.path_nodes, self.path_leaves, self.layout, shape),
-            RunMedium::Memory => LsmRun::in_memory(
+            RunMedium::Memory => Ok(LsmRun::in_memory(
                 self.path_nodes,
                 self.path_leaves,
                 self.layout,
                 shape,
-                bands,
+                nodes,
                 blocks,
                 leaves,
-            )
-            .write_through(),
+            )),
         }
     }
 }

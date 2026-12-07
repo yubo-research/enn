@@ -56,16 +56,25 @@ impl RowBatch {
         self.ys.reserve_exact(rows * self.num_metrics);
     }
 
-    pub fn split_off_where(&mut self, keep: impl Fn(&[f64]) -> bool) -> RowBatch {
+    fn shrink_if_sparse(&mut self) {
+        if self.xs.capacity().saturating_sub(self.xs.len()) >= self.xs.capacity() / 8 {
+            self.ids.shrink_to_fit();
+            self.xs.shrink_to_fit();
+            self.ys.shrink_to_fit();
+        }
+    }
+
+    fn extract_matching(&mut self, keep_in_self: impl Fn(&[f64]) -> bool, out_count: usize) -> RowBatch {
         let (d, m) = (self.num_dim, self.num_metrics);
-        let kept = (0..self.len()).filter(|&i| keep(self.x_row(i))).count();
-        let mut out = RowBatch::with_capacity(d, m, self.len() - kept);
+        let mut out = RowBatch::with_capacity(d, m, out_count);
         let mut w = 0;
         for i in 0..self.len() {
-            if keep(self.x_row(i)) {
-                self.ids[w] = self.ids[i];
-                self.xs.copy_within(i * d..(i + 1) * d, w * d);
-                self.ys.copy_within(i * m..(i + 1) * m, w * m);
+            if keep_in_self(self.x_row(i)) {
+                if w != i {
+                    self.ids[w] = self.ids[i];
+                    self.xs.copy_within(i * d..(i + 1) * d, w * d);
+                    self.ys.copy_within(i * m..(i + 1) * m, w * m);
+                }
                 w += 1;
             } else {
                 out.push(self.ids[i], self.x_row(i), self.y_row(i));
@@ -74,10 +83,27 @@ impl RowBatch {
         self.ids.truncate(w);
         self.xs.truncate(w * d);
         self.ys.truncate(w * m);
-        self.ids.shrink_to_fit();
-        self.xs.shrink_to_fit();
-        self.ys.shrink_to_fit();
+        self.shrink_if_sparse();
         out
+    }
+
+    pub fn split_off_where(&mut self, keep: impl Fn(&[f64]) -> bool) -> RowBatch {
+        let (d, m) = (self.num_dim, self.num_metrics);
+        let total = self.len();
+        let kept = (0..total).filter(|&i| keep(self.x_row(i))).count();
+        if kept == total {
+            return RowBatch::with_capacity(d, m, 0);
+        }
+        if kept == 0 {
+            return std::mem::replace(self, RowBatch::with_capacity(d, m, 0));
+        }
+        if kept >= total - kept {
+            self.extract_matching(keep, total - kept)
+        } else {
+            let mut left = self.extract_matching(|x| !keep(x), kept);
+            std::mem::swap(self, &mut left);
+            left
+        }
     }
 }
 
@@ -104,5 +130,30 @@ mod tests {
         }
         assert_eq!(rows.xs.capacity(), rows.xs.len());
         assert_eq!(right.xs.capacity(), right.xs.len());
+    }
+
+    #[test]
+    fn split_off_where_handles_all_none_and_minority_kept() {
+        let make = |n: u32| {
+            let mut b = RowBatch::with_capacity(2, 1, n as usize);
+            for id in 0..n {
+                let x = f64::from(id);
+                b.push(id, &[x, -x], &[x * 3.0]);
+            }
+            b
+        };
+        let mut all = make(20);
+        let right = all.split_off_where(|_| true);
+        assert_eq!((all.len(), right.len()), (20, 0));
+
+        let mut none = make(20);
+        let right = none.split_off_where(|_| false);
+        assert_eq!((none.len(), right.len()), (0, 20));
+        assert_eq!(right.ids, (0..20u32).collect::<Vec<_>>());
+
+        let mut minor = make(100);
+        let right = minor.split_off_where(|x| x[0] < 10.0);
+        assert_eq!(minor.ids, (0..10u32).collect::<Vec<_>>());
+        assert_eq!(right.ids, (10..100u32).collect::<Vec<_>>());
     }
 }

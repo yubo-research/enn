@@ -59,17 +59,18 @@ fn disk_runs(dir: &Path, first_gen: u64, count: u64, per: usize) -> Vec<LsmRun> 
 /// Walks the run's cell directory, checks that cells tile the leaves in order, that every
 /// row lies in its cell, and that no cell nests in its predecessor. Returns all row ids, sorted.
 fn check_directory(run: &LsmRun) -> Vec<u32> {
+    let d = run.layout.num_dim;
     let mut r = DirReader::open(&cells_path(&run.path_nodes)).unwrap();
     let g = r.grid.clone();
     let mut buf = vec![0u8; run.layout.page_bytes];
-    let (mut lo, mut hi) = (vec![0.0; D], vec![0.0; D]);
+    let (mut lo, mut hi) = (vec![0.0; d], vec![0.0; d]);
     let mut ids = Vec::with_capacity(run.num_rows);
     let (mut next_leaf, mut total, mut prev) = (0u64, 0u64, None);
     while let Some(e) = r.pop().unwrap() {
         assert_eq!(e.leaf_start, next_leaf);
         next_leaf += e.leaves;
         total += e.rows;
-        let mut got = RowBatch::with_capacity(D, 1, 0);
+        let mut got = RowBatch::with_capacity(d, 1, 0);
         for l in e.leaf_start..e.leaf_start + e.leaves {
             run.read_leaf(l as u32, &mut buf).unwrap();
             unpack_leaf(&run.layout, &buf, &mut got);
@@ -176,4 +177,73 @@ fn skewed_runs_keep_a_complete_cell_directory_and_then_merge_cell_by_cell() {
     assert_eq!(check_directory(&a), (first..first + 4 * PER_RUN as u32).collect::<Vec<_>>());
     let job = CompactionJob::start(1, vec![a, b], dir.path().to_path_buf(), 52, LeafLayout::new(D, 1), vec![1.0; D]).unwrap();
     assert_eq!(job.phase_name(), "cells");
+}
+
+#[test]
+fn high_dim_cell_merge_handles_boundary_crossing_and_matches_exact_rows() {
+    use crate::lsm::cell_dir::DirWriter;
+    use crate::lsm::cell_emit::{emit, Emit};
+    use crate::lsm::cell_merge::{CellMerge, CellOutcome};
+    use crate::lsm::dyadic::Grid;
+    use crate::lsm::output::OutputWriter;
+    use crate::lsm::run::run_paths;
+
+    let dir = TempDir::new().unwrap();
+    let d = 1_000;
+    let layout = LeafLayout::new(d, 1);
+    let mut inv = vec![0.125; d];
+    for w in inv.iter_mut().take(5) {
+        *w = 64.0;
+    }
+    let grid = Grid::from_inv_scale(&inv);
+    let build_cell_run = |gen: u64, n: usize, id0: usize, cross_zero: bool| {
+        let mut s = gen.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let mut next = move || {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut b = RowBatch::with_capacity(d, 1, n);
+        let mut lo = vec![f64::INFINITY; d];
+        let mut hi = vec![f64::NEG_INFINITY; d];
+        for i in 0..n {
+            let mut x: Vec<f64> = (0..d).map(|_| next()).collect();
+            if cross_zero && i == 0 {
+                x[883] = -1e-7;
+            }
+            for j in 0..d {
+                lo[j] = lo[j].min(x[j]);
+                hi[j] = hi[j].max(x[j]);
+            }
+            b.push((id0 + i) as u32, &x, &[next()]);
+        }
+        let (pn, pl) = run_paths(dir.path(), gen);
+        let mut out = OutputWriter::new(&pn, &pl, layout).unwrap();
+        let mut dir_w = DirWriter::create(&cells_path(&pn), &grid).unwrap();
+        let cover = grid.smallest_holding(&lo, &hi).unwrap();
+        let mut idx: Vec<usize> = (0..n).collect();
+        let root = emit(&grid, &cover, &b, &mut idx, &mut Emit { inv_scale: &inv, out: &mut out, dir: &mut dir_w }).unwrap().unwrap();
+        dir_w.finish().unwrap();
+        let mut run = out.into_run(n, root).unwrap();
+        run.has_cells = true;
+        run
+    };
+    let per = 1_100;
+    let mut a = build_cell_run(10, per, 0, true);
+    let b = build_cell_run(20, per, per, false);
+    for v in &mut a.bbox_max {
+        *v = (*v).min(0.49);
+    }
+    let (pn, pl) = run_paths(dir.path(), 30);
+    let mut out = OutputWriter::new(&pn, &pl, layout).unwrap();
+    let runs = [a, b];
+    let mut cm = CellMerge::open(&runs, &out, grid).unwrap().expect("cell merge opens");
+    let root = loop {
+        if let CellOutcome::Built(r) = cm.step(&runs, &inv, &mut out).unwrap() {
+            break r;
+        }
+    };
+    let mut merged = out.into_run(2 * per, root).unwrap();
+    merged.has_cells = true;
+    assert_eq!(cm.rows_out(), 2 * per);
+    assert_eq!(check_directory(&merged), (0..(2 * per) as u32).collect::<Vec<_>>());
 }

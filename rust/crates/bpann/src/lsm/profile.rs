@@ -7,7 +7,8 @@ pub const SUB_BUILD_MAX: usize = 131_072;
 pub const IN_MEM_BUILD_BYTES: usize = 16 << 20;
 pub const MAX_PARTITION_DEPTH: usize = 13;
 pub const COMPACT_WORK_RATE: usize = 8;
-pub const LEAF_BUDGET: usize = 2;
+pub const LEAF_BUDGET: usize = 1;
+pub const MEM_LEAF_BUDGET: usize = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchScope {
@@ -17,7 +18,7 @@ pub enum SearchScope {
 }
 
 impl SearchScope {
-    pub const fn leaves_per_query(self) -> usize {
+    pub fn leaves_per_query(self) -> usize {
         match self {
             Self::Budgeted => LEAF_BUDGET,
             Self::Exhaustive => usize::MAX,
@@ -25,7 +26,10 @@ impl SearchScope {
     }
 }
 pub const MEMORY_RUN_ROWS: usize = 16_384;
+const MEMORY_RUN_BYTES: usize = 4 << 20;
 pub const PARTITION_BUF_BYTES: usize = 8 * 1024 * 1024;
+const HIGH_DIM_PARTITION_BUF_BYTES: usize = 4 * 1024 * 1024;
+const HIGH_DIM_BUF_THRESHOLD: usize = 256;
 pub const BUCKET_BUF_MIN: usize = 1024;
 pub const STEP_ROWS: usize = 2_048;
 const MIN_SAMPLE_ROWS: usize = 4_096;
@@ -69,7 +73,16 @@ pub const fn sample_cap_for(buckets: usize, num_dim: usize, num_metrics: usize) 
 }
 
 pub const fn compact_io_buf_for(n_buckets: usize) -> usize {
-    let per = PARTITION_BUF_BYTES / n_buckets;
+    compact_io_buf_for_dim(n_buckets, 0)
+}
+
+pub const fn compact_io_buf_for_dim(n_buckets: usize, num_dim: usize) -> usize {
+    let budget = if num_dim > HIGH_DIM_BUF_THRESHOLD {
+        HIGH_DIM_PARTITION_BUF_BYTES
+    } else {
+        PARTITION_BUF_BYTES
+    };
+    let per = budget / n_buckets;
     if per > 64 * 1024 {
         64 * 1024
     } else if per < BUCKET_BUF_MIN {
@@ -79,8 +92,13 @@ pub const fn compact_io_buf_for(n_buckets: usize) -> usize {
     }
 }
 
-pub(crate) const fn run_medium(rows: usize) -> RunMedium {
-    if rows <= MEMORY_RUN_ROWS {
+pub const fn memory_run_rows(num_dim: usize, num_metrics: usize) -> usize {
+    let quant_row = 4 + 2 * num_dim + 8 * num_metrics;
+    min(MEMORY_RUN_ROWS, MEMORY_RUN_BYTES / quant_row)
+}
+
+pub(crate) const fn run_medium(rows: usize, num_dim: usize, num_metrics: usize) -> RunMedium {
+    if rows <= memory_run_rows(num_dim, num_metrics) {
         RunMedium::Memory
     } else {
         RunMedium::Disk
@@ -135,8 +153,13 @@ mod tests {
     #[test]
     fn small_runs_live_in_memory() {
         for rows in [1, 16_384, 16_385, 1 << 20] {
-            assert_eq!(run_medium(rows) == RunMedium::Memory, rows <= MEMORY_RUN_ROWS);
+            assert_eq!(run_medium(rows, 100, 1) == RunMedium::Memory, rows <= MEMORY_RUN_ROWS);
         }
+        assert_eq!(memory_run_rows(10, 1), MEMORY_RUN_ROWS);
+        assert_eq!(memory_run_rows(100, 1), MEMORY_RUN_ROWS);
+        assert!(memory_run_rows(1_000, 1) >= 512 && memory_run_rows(1_000, 1) < 4_096);
+        assert_eq!(run_medium(512, 1_000, 1), RunMedium::Memory);
+        assert_eq!(run_medium(4_096, 1_000, 1), RunMedium::Disk);
     }
 
     #[test]

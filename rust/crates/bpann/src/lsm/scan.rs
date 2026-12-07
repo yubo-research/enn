@@ -5,7 +5,7 @@ use crate::lsm::sample_tree::SampleTree;
 use crate::lsm::cell_dir::DirWriter;
 use crate::lsm::cell_emit::{emit, Emit};
 use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
-use crate::lsm::run::{self, LeafStream, LsmRun};
+use crate::lsm::run::{LeafStream, LsmRun};
 
 pub(crate) enum ScanOutcome {
     Progressed(usize),
@@ -29,7 +29,7 @@ pub(crate) struct ScanMerge {
 }
 
 pub(crate) const SCAN_MAX_BUCKETS: usize = 64;
-const SCAN_MAX_INPUT_BYTES: usize = 4 * run::COLD_RUN_BYTES;
+const SCAN_MAX_INPUT_BYTES: usize = 64 << 20;
 
 pub(crate) fn scan_beats_temp_files(in_runs: &[LsmRun], n_buckets: usize) -> bool {
     let bytes: usize = in_runs
@@ -165,8 +165,8 @@ impl ScanMerge {
         let mut built = 0;
         for (k, batch) in std::mem::take(&mut self.group_rows).into_iter().enumerate() {
             let mut idx: Vec<usize> = (0..batch.len()).collect();
-            let cell = self.stree.cells.get(g0 + k);
-            self.roots[g0 + k] = match (cells.as_deref_mut(), cell, self.stree.grid.as_deref()) {
+            let cell = self.stree.cell_at(g0 + k);
+            self.roots[g0 + k] = match (cells.as_deref_mut(), cell.as_ref(), self.stree.grid.as_deref()) {
                 _ if batch.is_empty() => None,
                 (Some(dir), Some(cell), Some(grid)) => {
                     emit(grid, cell, &batch, &mut idx, &mut Emit { inv_scale, out, dir })?

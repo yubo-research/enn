@@ -8,7 +8,7 @@ use crate::lsm::dyadic::{Cell, Grid};
 use crate::lsm::page_sink::create_truncated;
 use crate::lsm::run::io_err;
 
-const DIR_BUF_BYTES: usize = 64 * 1024;
+const DIR_BUF_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DirEntry {

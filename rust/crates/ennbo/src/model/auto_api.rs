@@ -111,7 +111,11 @@ impl EpistemicNearestNeighbors {
             ));
         }
         validate_tied_dims(&tied, self.num_dim)?;
-        self.auto_metric = Some(AutoMetric::new(self.num_dim, self.num_metrics, tied, 0)?);
+        let mut metric = AutoMetric::new(self.num_dim, self.num_metrics, tied, 0)?;
+        if self.num_dim > 256 {
+            metric.attach_disk_reservoir(self.layout.work_dir())?;
+        }
+        self.auto_metric = Some(metric);
         self.observe_auto_metric(x, y)
     }
 

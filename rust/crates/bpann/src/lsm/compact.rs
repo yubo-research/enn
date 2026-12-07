@@ -30,7 +30,7 @@ enum JobPhase {
         part_depth: usize,
     },
     Partition {
-        stree: SampleTree,
+        stree: Box<SampleTree>,
         buckets: temp_rows::BucketFiles,
         counts: Vec<usize>,
         part_depth: usize,
@@ -79,7 +79,7 @@ impl CompactionJob {
             &path_nodes,
             &path_leaves,
             layout,
-            profile::run_medium(total_rows),
+            profile::run_medium(total_rows, layout.num_dim, layout.num_metrics),
         )?;
         let (phase, cells_out) = choose_phase(&in_runs, &out, &dir, total_rows, &inv_scale)?;
         let writes_cells = cells_out.is_some() || matches!(phase, JobPhase::Cells { .. });
@@ -174,7 +174,7 @@ impl CompactionJob {
 
     fn scan_to_partition(&mut self) -> Result<(), BpannError> {
         if let JobPhase::Scan { merge, part_depth } = std::mem::replace(&mut self.phase, JobPhase::Finished) {
-            self.phase = partition_phase(&self.dir, merge.into_tree(), part_depth)?;
+            self.phase = partition_phase(&self.dir, merge.into_tree(), part_depth, self.layout.num_dim)?;
         }
         Ok(())
     }
@@ -236,7 +236,8 @@ impl CompactionJob {
             } = prev
             {
                 let paths = bucket_io::flush_buckets(buckets)?;
-                let frame = BuildFrame::new(stree, paths, counts, part_depth);
+                crate::heap::release_free_heap();
+                let frame = BuildFrame::new(*stree, paths, counts, part_depth);
                 self.phase = JobPhase::Build { stack: vec![frame] };
             }
         }
@@ -293,7 +294,7 @@ impl CompactionJob {
         }
         self.out.take();
         self.cells_out.take();
-        run::remove_node_files(&self.path_nodes, run::MAX_BANDS);
+        run::remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
     }
 }
@@ -314,7 +315,11 @@ fn choose_phase(
     let (d, m) = (out.layout.num_dim, out.layout.num_metrics);
     let in_mem_rows = profile::in_mem_build_rows(d, m);
     if total_rows <= in_mem_rows {
-        let (cells, cells_out) = cell_plan::SmallCells::plan(in_runs, out, inv_scale)?;
+        let (cells, cells_out) = if out.is_in_memory() {
+            (None, None)
+        } else {
+            cell_plan::SmallCells::plan(in_runs, out, inv_scale)?
+        };
         return Ok((JobPhase::Small { cells }, cells_out));
     }
     if let Some(merge) = cell_plan::cell_merge(in_runs, out, inv_scale)? {
@@ -337,7 +342,7 @@ fn choose_phase(
         let n = if stree.is_dyadic() { stree.num_buckets() } else { n_buckets };
         JobPhase::Scan { merge: Box::new(scan::ScanMerge::new(stree, n, in_mem_rows)), part_depth }
     } else {
-        partition_phase(dir, stree, part_depth)?
+        partition_phase(dir, stree, part_depth, d)?
     };
     Ok((phase, cells_out))
 }
@@ -346,11 +351,12 @@ fn partition_phase(
     dir: &Path,
     stree: SampleTree,
     part_depth: usize,
+    num_dim: usize,
 ) -> Result<JobPhase, BpannError> {
     let n_buckets = if stree.is_dyadic() { stree.num_buckets() } else { 1usize << part_depth };
-    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, profile::compact_io_buf_for(n_buckets))?;
+    let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, profile::compact_io_buf_for_dim(n_buckets, num_dim))?;
     Ok(JobPhase::Partition {
-        stree,
+        stree: Box::new(stree),
         buckets,
         counts: vec![0; n_buckets],
         part_depth,
@@ -459,6 +465,36 @@ mod tests {
             run.delete_files();
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn an_in_memory_small_merge_writes_no_files_to_disk() {
+        let dir = TempDir::new().unwrap();
+        let layout = LeafLayout::new(4, 1);
+        let inv = vec![1.0; 4];
+        let per = 500;
+        let runs: Vec<LsmRun> = (0..8u64)
+            .map(|r| {
+                build_run(
+                    dir.path(),
+                    r + 1,
+                    layout,
+                    &uniform(r + 1, per, r as usize * per),
+                    &[],
+                    &inv,
+                    RunMedium::Memory,
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut job = CompactionJob::start(1, runs, dir.path().to_path_buf(), 99, layout, inv).unwrap();
+        let run = loop {
+            if let (StepOutcome::Done(run), _) = job.step().unwrap() {
+                break run;
+            }
+        };
+        assert!(run.is_in_memory() && !run.has_cells);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

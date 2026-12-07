@@ -1,12 +1,13 @@
 use memmap2::MmapMut;
 use ndarray::{Array2, ArrayView2, Axis};
 use std::fs::{File, OpenOptions};
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 
 use crate::error::BpannError;
-use crate::residency::{Residency, DEFAULT_RESIDENT_BUDGET_BYTES};
 
 pub(crate) const MMAP_GROW_ROWS: usize = 64;
+const MMAP_GROW_MAX_BYTES: usize = 4 << 20;
 
 pub(crate) fn map_random(file: &std::fs::File) -> Result<MmapMut, BpannError> {
     let map = unsafe { MmapMut::map_mut(file) }
@@ -24,7 +25,6 @@ pub struct MmapColumnStore {
     pub nrows: usize,
     file: File,
     mmap: MmapMut,
-    residency: Residency,
 }
 
 impl MmapColumnStore {
@@ -41,24 +41,17 @@ impl MmapColumnStore {
         if need_bytes <= self.mmap.len() {
             return Ok(());
         }
-        let grow_rows = (need_rows - self.nrows).max(MMAP_GROW_ROWS);
+        let cap_rows = (MMAP_GROW_MAX_BYTES / self.row_bytes().max(1)).max(MMAP_GROW_ROWS);
+        let grow_rows = (need_rows - self.nrows)
+            .max(MMAP_GROW_ROWS)
+            .max((self.nrows / 8).min(cap_rows));
         let new_len = self.bytes_for_rows(self.nrows + grow_rows);
 
         self.file
             .set_len(new_len as u64)
             .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
         self.mmap = map_random(&self.file)?;
-        self.residency.update_tracking(new_len, 0);
         Ok(())
-    }
-
-    pub fn set_resident_budget(&mut self, bytes: usize) {
-        self.residency.set_budget(bytes);
-        self.residency.update_tracking(self.mmap.len(), 0);
-    }
-
-    fn touch(&self, offset: usize, len: usize) {
-        self.residency.touch(offset, len, &[&self.mmap]);
     }
 
     pub fn mmap_open_or_create(
@@ -93,15 +86,12 @@ impl MmapColumnStore {
             )));
         }
         let mmap = map_random(&file)?;
-        let mut residency = Residency::new(DEFAULT_RESIDENT_BUDGET_BYTES);
-        residency.update_tracking(mmap.len(), 0);
         Ok(Self {
             path,
             ncols,
             nrows,
             file,
             mmap,
-            residency,
         })
     }
 
@@ -130,7 +120,6 @@ impl MmapColumnStore {
         let row_bytes = self.row_bytes();
         let offset = self.nrows * row_bytes;
         let n = rows.nrows() * self.ncols;
-        self.touch(offset, n * std::mem::size_of::<f64>());
         let dst = &mut self.mmap[offset..offset + n * std::mem::size_of::<f64>()];
 
         if let Some(src) = rows.as_slice() {
@@ -161,7 +150,6 @@ impl MmapColumnStore {
             crate::lsm::run::fadvise_dontneed(&self.file, 0, self.mmap.len() as u64);
         }
         self.mmap = map_random(&self.file)?;
-        self.residency.forget();
         Ok(())
     }
 
@@ -174,11 +162,30 @@ impl MmapColumnStore {
         }
         let byte_start = i * self.row_bytes();
         let byte_end = byte_start + self.row_bytes();
-        self.touch(byte_start, self.row_bytes());
         let bytes = &self.mmap[byte_start..byte_end];
         let slice: &[f64] =
             unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f64, self.ncols) };
         Ok(slice)
+    }
+
+    pub fn read_row_into(&self, i: usize, dst: &mut [f64]) -> Result<(), BpannError> {
+        if i >= self.nrows {
+            return Err(BpannError::InvalidParameter(format!(
+                "row {i} out of range [0, {})",
+                self.nrows
+            )));
+        }
+        if dst.len() != self.ncols {
+            return Err(BpannError::InvalidShape {
+                expected: vec![self.ncols],
+                got: vec![dst.len()],
+            });
+        }
+        let rb = self.row_bytes();
+        let bytes = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, rb) };
+        self.file
+            .read_exact_at(bytes, (i * rb) as u64)
+            .map_err(|e| BpannError::InvalidParameter(e.to_string()))
     }
 
     pub fn prefetch_rows(&self, rows: &mut Vec<u32>) {
@@ -206,19 +213,18 @@ impl MmapColumnStore {
     }
 
     fn advise_willneed(&self, start: usize, end: usize) {
-        let end = end.min(self.mmap.len());
+        let end = end.min(self.nrows * self.row_bytes());
         if start < end {
-            let _ = self.mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);
+            crate::lsm::advise::fadvise_willneed(&self.file, start as u64, (end - start) as u64);
         }
     }
 
     pub fn mmap_gather(&self, indices: &[usize]) -> Result<Array2<f64>, BpannError> {
         let mut out = Array2::zeros((indices.len(), self.ncols));
         for (new_i, &old_i) in indices.iter().enumerate() {
-            let row = self.mmap_row_slice(old_i)?;
-            for j in 0..self.ncols {
-                out[[new_i, j]] = row[j];
-            }
+            let mut row = out.row_mut(new_i);
+            let dst = row.as_slice_mut().expect("contiguous gather row");
+            self.read_row_into(old_i, dst)?;
         }
         Ok(out)
     }
@@ -286,22 +292,28 @@ mod tests {
     }
 
     #[test]
-    fn a_small_budget_bounds_residency_and_keeps_rows() {
+    fn geometric_growth_caps_stride_and_preserves_rows() {
         let dir = TempDir::new().unwrap();
+        let d = 100;
         let mut store =
-            MmapColumnStore::mmap_open_or_create(dir.path().join("c.bin"), 2, None).unwrap();
-        store.set_resident_budget(1 << 17);
-        let rows = Array2::from_shape_fn((40_000, 2), |(i, j)| (2 * i + j) as f64);
-        store.mmap_append(&rows.view()).unwrap();
-        assert!(store.residency.tracking());
-        for i in (0..40_000).step_by(97) {
-            assert_eq!(
-                store.mmap_row_slice(i).unwrap(),
-                &[(2 * i) as f64, (2 * i + 1) as f64]
-            );
-            assert!(store.residency.estimate() <= 1 << 17);
+            MmapColumnStore::mmap_open_or_create(dir.path().join("g.bin"), d, None).unwrap();
+        let mut row = Array2::zeros((1, d));
+        let total = 7_000;
+        for i in 0..total {
+            row[[0, 0]] = i as f64;
+            row[[0, d - 1]] = -(i as f64);
+            store.mmap_append(&row.view()).unwrap();
         }
-        store.release_resident_pages().unwrap();
-        assert_eq!(store.residency.estimate(), 0);
+        assert_eq!(store.nrows, total);
+        let mapped_rows = store.mmap.len() / store.row_bytes();
+        assert!(mapped_rows >= total);
+        assert!(mapped_rows - total <= super::MMAP_GROW_MAX_BYTES / store.row_bytes() + 1);
+        let mut buf = vec![0.0; d];
+        for i in [0, 63, 64, 511, 512, total - 1] {
+            let s = store.mmap_row_slice(i).unwrap();
+            assert_eq!((s[0], s[d - 1]), (i as f64, -(i as f64)));
+            store.read_row_into(i, &mut buf).unwrap();
+            assert_eq!(buf.as_slice(), s);
+        }
     }
 }

@@ -10,7 +10,12 @@ pub(crate) const fn header_bytes(num_dim: usize) -> usize {
     FIXED_HEADER_BYTES + 8 * num_dim
 }
 
+const BLOCK_MAX_DIM: usize = 256;
+
 pub const fn block_max_nodes(num_dim: usize) -> usize {
+    if num_dim > BLOCK_MAX_DIM {
+        return 0;
+    }
     BLOCK_MAX_BYTES.saturating_sub(header_bytes(num_dim)) / NODE_BYTES
 }
 
@@ -192,6 +197,15 @@ mod tests {
             decoded.push(n.split);
         }
         assert!(decoded[1] > decoded[0] && decoded[2] < decoded[0] && decoded[4] < decoded[0]);
+    }
+
+    #[test]
+    fn block_max_nodes_disables_compressed_blocks_above_256_dims() {
+        assert!(block_max_nodes(10) > 1_000);
+        assert!(block_max_nodes(100) > 1_000);
+        assert!(block_max_nodes(256) > 800);
+        assert_eq!(block_max_nodes(257), 0);
+        assert_eq!(block_max_nodes(1_000), 0);
     }
 
 }

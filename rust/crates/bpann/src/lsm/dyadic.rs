@@ -10,8 +10,12 @@ const LOG2_CLAMP: f64 = 60.0;
 
 #[derive(Debug)]
 struct Schedule {
-    dims: Vec<u8>,
-    counts: Vec<u16>,
+    d: usize,
+    levels: usize,
+    max_q: i32,
+    min_q: i32,
+    layer_start: Vec<usize>,
+    prefix_dims: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -32,18 +36,82 @@ impl Schedule {
     fn build(log2_inv: &[i8]) -> Self {
         let d = log2_inv.len();
         let levels = LEVELS_PER_DIM * d;
-        let mut s = vec![0u16; d];
-        let mut dims = Vec::with_capacity(levels);
-        let mut counts = Vec::with_capacity((levels + 1) * d);
-        for _ in 0..levels {
-            counts.extend_from_slice(&s);
-            let scaled = |j: usize| i32::from(log2_inv[j]) - i32::from(s[j]);
-            let j = (0..d).fold(0, |best, j| if scaled(j) > scaled(best) { j } else { best });
-            dims.push(j as u8);
-            s[j] += 1;
+        if d == 0 {
+            return Self {
+                d: 0,
+                levels: 0,
+                max_q: 0,
+                min_q: 0,
+                layer_start: vec![0],
+                prefix_dims: Vec::new(),
+            };
         }
-        counts.extend_from_slice(&s);
-        Self { dims, counts }
+        let max_q = i32::from(*log2_inv.iter().max().unwrap());
+        let min_q = i32::from(*log2_inv.iter().min().unwrap());
+        let mut layer_start = Vec::with_capacity((max_q - min_q) as usize + 1);
+        layer_start.push(0);
+        let mut prefix_dims = Vec::new();
+        for p in (min_q + 1..=max_q).rev() {
+            if prefix_dims.len() == levels {
+                break;
+            }
+            for (j, &q) in log2_inv.iter().enumerate() {
+                if i32::from(q) >= p {
+                    prefix_dims.push(j as u32);
+                    if prefix_dims.len() == levels {
+                        break;
+                    }
+                }
+            }
+            layer_start.push(prefix_dims.len());
+        }
+        Self {
+            d,
+            levels,
+            max_q,
+            min_q,
+            layer_start,
+            prefix_dims,
+        }
+    }
+
+    #[inline]
+    fn state_at(&self, level: usize) -> (i32, usize) {
+        let prefix_len = self.prefix_dims.len();
+        if level < prefix_len {
+            let r = self.layer_start.partition_point(|&s| s <= level) - 1;
+            (self.max_q - r as i32, self.prefix_dims[level] as usize)
+        } else if prefix_len == self.levels && self.levels > 0 {
+            let r = self.layer_start.len() - 2;
+            let last_dim = self.prefix_dims[prefix_len - 1] as usize;
+            (self.max_q - r as i32, last_dim + 1)
+        } else {
+            let rem = level - prefix_len;
+            match rem.checked_div(self.d) {
+                Some(q) => (self.min_q - q as i32, rem % self.d),
+                None => (0, 0),
+            }
+        }
+    }
+
+    #[inline]
+    fn split_dim_at(&self, level: usize) -> usize {
+        if level < self.prefix_dims.len() {
+            self.prefix_dims[level] as usize
+        } else {
+            (level - self.prefix_dims.len()) % self.d
+        }
+    }
+
+    #[inline]
+    fn splits_for_state(log2_inv: &[i8], state: (i32, usize), j: usize) -> u32 {
+        let (p, cur_dim) = state;
+        let q = i32::from(log2_inv[j]);
+        if q < p {
+            0
+        } else {
+            ((q - p) + i32::from(j < cur_dim)) as u32
+        }
     }
 
     fn shared(log2_inv: &[i8]) -> Arc<Self> {
@@ -62,7 +130,7 @@ impl Schedule {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cell {
-    pub(crate) level: u16,
+    pub(crate) level: u32,
     pub(crate) k: Vec<i64>,
 }
 
@@ -84,8 +152,13 @@ impl Grid {
         self.log2_inv.len()
     }
 
+    pub(crate) fn max_levels(&self) -> usize {
+        self.schedule.levels
+    }
+
+    #[inline]
     fn splits(&self, c: &Cell, j: usize) -> u32 {
-        u32::from(self.schedule.counts[c.level as usize * self.num_dim() + j])
+        Schedule::splits_for_state(&self.log2_inv, self.schedule.state_at(c.level as usize), j)
     }
 
     fn side(&self, c: &Cell, j: usize) -> f64 {
@@ -97,11 +170,12 @@ impl Grid {
     }
 
     pub(crate) fn can_split(&self, c: &Cell) -> bool {
-        (c.level as usize) < self.schedule.dims.len()
+        (c.level as usize) < self.schedule.levels
     }
 
+    #[inline]
     pub(crate) fn split_dim(&self, c: &Cell) -> usize {
-        self.schedule.dims[c.level as usize] as usize
+        self.schedule.split_dim_at(c.level as usize)
     }
 
     pub(crate) fn split_value(&self, c: &Cell) -> f64 {
@@ -118,77 +192,142 @@ impl Grid {
         x[self.split_dim(c)] < self.split_value(c)
     }
 
-    pub(crate) fn child(&self, c: &Cell, left: bool) -> Cell {
+    pub(crate) fn advance_child(&self, c: &mut Cell, left: bool) {
         let j = self.split_dim(c);
-        let mut k = c.k.clone();
-        k[j] = if self.splits(c, j) == 0 {
+        c.k[j] = if self.splits(c, j) == 0 {
             if left { -1 } else { 0 }
         } else {
             2 * c.k[j] + i64::from(!left)
         };
-        Cell { level: c.level + 1, k }
+        c.level += 1;
+    }
+
+    pub(crate) fn retreat_child(&self, c: &mut Cell) {
+        debug_assert!(c.level > 0);
+        c.level -= 1;
+        let j = self.split_dim(c);
+        if self.splits(c, j) == 0 {
+            c.k[j] = 0;
+        } else {
+            c.k[j] >>= 1;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn child(&self, c: &Cell, left: bool) -> Cell {
+        let mut out = c.clone();
+        self.advance_child(&mut out, left);
+        out
     }
 
     pub(crate) fn contains(&self, a: &Cell, b: &Cell) -> bool {
-        a.level <= b.level
-            && (0..a.k.len()).all(|j| {
-                let (s, t) = (self.splits(a, j), self.splits(b, j));
-                s == 0 || b.k[j] >> (t - s) == a.k[j]
-            })
+        if a.level > b.level {
+            return false;
+        }
+        let sa = self.schedule.state_at(a.level as usize);
+        let sb = self.schedule.state_at(b.level as usize);
+        (0..a.k.len()).all(|j| {
+            let s = Schedule::splits_for_state(&self.log2_inv, sa, j);
+            let t = Schedule::splits_for_state(&self.log2_inv, sb, j);
+            s == 0 || b.k[j] >> (t - s) == a.k[j]
+        })
     }
 
-    fn bounds(&self, c: &Cell, j: usize) -> (f64, f64) {
-        if self.splits(c, j) == 0 {
+    fn bounds_for(&self, state: (i32, usize), c: &Cell, j: usize) -> (f64, f64) {
+        let s = Schedule::splits_for_state(&self.log2_inv, state, j);
+        if s == 0 {
             let r = 2f64.powi(ROOT_EXP);
             return (-r, r);
         }
-        let side = self.side(c, j);
+        let side = 2f64.powi(ROOT_EXP + 1 - s as i32);
         (c.k[j] as f64 * side, (c.k[j] + 1) as f64 * side)
     }
 
+    #[cfg(test)]
+    fn bounds(&self, c: &Cell, j: usize) -> (f64, f64) {
+        self.bounds_for(self.schedule.state_at(c.level as usize), c, j)
+    }
+
+    #[cfg(test)]
     pub(crate) fn meets_box(&self, c: &Cell, lo: &[f64], hi: &[f64]) -> bool {
+        let st = self.schedule.state_at(c.level as usize);
         (0..c.k.len()).all(|j| {
-            let (a, b) = self.bounds(c, j);
+            let (a, b) = self.bounds_for(st, c, j);
             a <= hi[j] && lo[j] < b
         })
     }
 
     pub(crate) fn holds_box(&self, c: &Cell, lo: &[f64], hi: &[f64]) -> bool {
+        let st = self.schedule.state_at(c.level as usize);
         (0..c.k.len()).all(|j| {
-            let (a, b) = self.bounds(c, j);
+            let (a, b) = self.bounds_for(st, c, j);
             a <= lo[j] && hi[j] < b
         })
     }
 
-    pub(crate) fn smallest_holding(&self, lo: &[f64], hi: &[f64]) -> Option<Cell> {
-        let mut cell = self.root();
-        if !self.holds_box(&cell, lo, hi) {
-            return None;
-        }
+    pub(crate) fn descend_holding(&self, mut cell: Cell, lo: &[f64], hi: &[f64]) -> Cell {
         while self.can_split(&cell) {
             let (dim, mid) = (self.split_dim(&cell), self.split_value(&cell));
             if hi[dim] < mid {
-                cell = self.child(&cell, true);
+                self.advance_child(&mut cell, true);
             } else if lo[dim] >= mid {
-                cell = self.child(&cell, false);
+                self.advance_child(&mut cell, false);
             } else {
                 break;
             }
         }
-        Some(cell)
+        cell
+    }
+
+    pub(crate) fn smallest_holding(&self, lo: &[f64], hi: &[f64]) -> Option<Cell> {
+        let cell = self.root();
+        if !self.holds_box(&cell, lo, hi) {
+            return None;
+        }
+        Some(self.descend_holding(cell, lo, hi))
     }
 
     pub(crate) fn common_ancestor(&self, a: &Cell, b: &Cell) -> Cell {
-        let mut c = self.root();
-        while c.level < a.level.min(b.level) {
-            let left = self.child(&c, true);
-            let next = if self.contains(&left, a) { left } else { self.child(&c, false) };
-            if !self.contains(&next, b) {
-                break;
+        let d = self.num_dim();
+        let sa = self.schedule.state_at(a.level as usize);
+        let sb = self.schedule.state_at(b.level as usize);
+        let common_s: Vec<u32> = (0..d)
+            .map(|j| {
+                let ta = Schedule::splits_for_state(&self.log2_inv, sa, j);
+                let tb = Schedule::splits_for_state(&self.log2_inv, sb, j);
+                let tm = ta.min(tb);
+                if tm == 0 {
+                    return 0;
+                }
+                let ka = a.k[j] >> (ta - tm);
+                let kb = b.k[j] >> (tb - tm);
+                let diff = (ka ^ kb) as u64;
+                if diff == 0 {
+                    tm
+                } else {
+                    tm.saturating_sub(64 - diff.leading_zeros())
+                }
+            })
+            .collect();
+        let (mut lo, mut hi) = (0usize, a.level.min(b.level) as usize);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            let sm = self.schedule.state_at(mid);
+            if (0..d).all(|j| Schedule::splits_for_state(&self.log2_inv, sm, j) <= common_s[j]) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
             }
-            c = next;
         }
-        c
+        let sc = self.schedule.state_at(lo);
+        let k = (0..d)
+            .map(|j| {
+                let s = Schedule::splits_for_state(&self.log2_inv, sc, j);
+                let ta = Schedule::splits_for_state(&self.log2_inv, sa, j);
+                if s == 0 { 0 } else { a.k[j] >> (ta - s) }
+            })
+            .collect();
+        Cell { level: lo as u32, k }
     }
 
     pub(crate) fn write_header(&self, w: &mut impl Write) -> Result<(), BpannError> {
@@ -209,7 +348,7 @@ impl Grid {
 impl Cell {
     #[cfg(test)]
     pub(crate) fn encoded_bytes(num_dim: usize) -> usize {
-        2 + 8 * num_dim
+        4 + 8 * num_dim
     }
 
     pub(crate) fn write_to(&self, w: &mut impl Write) -> Result<(), BpannError> {
@@ -221,24 +360,24 @@ impl Cell {
     }
 
     pub(crate) fn read_from(r: &mut impl Read, num_dim: usize) -> Result<Self, BpannError> {
-        let mut b2 = [0u8; 2];
-        r.read_exact(&mut b2).map_err(io_err)?;
+        let mut b4 = [0u8; 4];
+        r.read_exact(&mut b4).map_err(io_err)?;
         let mut k = Vec::with_capacity(num_dim);
         let mut b8 = [0u8; 8];
         for _ in 0..num_dim {
             r.read_exact(&mut b8).map_err(io_err)?;
             k.push(i64::from_le_bytes(b8));
         }
-        Ok(Self { level: u16::from_le_bytes(b2), k })
+        Ok(Self { level: u32::from_le_bytes(b4), k })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Grid};
+    use super::{Cell, Grid, Schedule, LEVELS_PER_DIM};
     use std::sync::Arc;
 
-    fn cell_of(g: &Grid, x: &[f64], level: u16) -> Cell {
+    fn cell_of(g: &Grid, x: &[f64], level: u32) -> Cell {
         let mut c = g.root();
         while c.level < level {
             c = g.child(&c, g.goes_left(&c, x));
@@ -256,8 +395,66 @@ mod tests {
         assert_ne!(a, c);
         assert_eq!((a.split_dim(&a.root()), c.split_dim(&c.root())), (2, 0));
         let rebuilt = Grid::from_inv_scale(&[1.0, 2.0, 4.0]);
-        assert_eq!(rebuilt.schedule.dims, a.schedule.dims);
-        assert_eq!(rebuilt.schedule.counts, a.schedule.counts);
+        assert_eq!(rebuilt.schedule.prefix_dims, a.schedule.prefix_dims);
+        assert_eq!(rebuilt.schedule.layer_start, a.schedule.layer_start);
+    }
+
+    #[test]
+    fn compact_schedule_matches_naive_greedy_and_handles_high_dim() {
+        let cases: Vec<Vec<i8>> = vec![
+            vec![0, 0, 0, 0],
+            vec![3, 0, 1, -2],
+            vec![60, -60],
+            vec![60, 60, 60, 60, 60, 60, 60, 60, 60, -60],
+        ];
+        for q in cases {
+            let d = q.len();
+            let levels = LEVELS_PER_DIM * d;
+            let sched = Schedule::build(&q);
+            let mut s = vec![0u32; d];
+            for lvl in 0..levels {
+                let st = sched.state_at(lvl);
+                for (j, &sj) in s.iter().enumerate() {
+                    assert_eq!(Schedule::splits_for_state(&q, st, j), sj, "q={q:?} lvl={lvl} j={j}");
+                }
+                let scaled = |j: usize| i32::from(q[j]) - s[j] as i32;
+                let want = (0..d).fold(0, |best, j| if scaled(j) > scaled(best) { j } else { best });
+                assert_eq!(sched.split_dim_at(lvl), want, "q={q:?} lvl={lvl}");
+                s[want] += 1;
+            }
+            let st_end = sched.state_at(levels);
+            for (j, &sj) in s.iter().enumerate() {
+                assert_eq!(Schedule::splits_for_state(&q, st_end, j), sj, "end q={q:?} j={j}");
+            }
+        }
+        let mut inv_hi = vec![1.0; 1_000];
+        inv_hi[0] = 16.0;
+        inv_hi[512] = 8.0;
+        inv_hi[999] = 32.0;
+        let g = Grid::from_inv_scale(&inv_hi);
+        assert_eq!(g.split_dim(&g.root()), 999);
+        let lo = vec![0.0; 1_000];
+        let hi = vec![1.0; 1_000];
+        let cover = g.smallest_holding(&lo, &hi).unwrap();
+        assert!(cover.level > 25_000);
+        assert!(g.holds_box(&cover, &lo, &hi));
+        let left = g.child(&cover, true);
+        let right = g.child(&cover, false);
+        assert_eq!(g.common_ancestor(&left, &right), cover);
+        assert_eq!(g.common_ancestor(&left, &left), left);
+        let mut cursor = g.root();
+        let mut history = vec![cursor.clone()];
+        for (i, left_step) in [true, false, true, true, false, false, true].into_iter().enumerate() {
+            let _ = i;
+            g.advance_child(&mut cursor, left_step);
+            history.push(cursor.clone());
+        }
+        while let Some(prev) = history.pop() {
+            assert_eq!(cursor, prev);
+            if cursor.level > 0 {
+                g.retreat_child(&mut cursor);
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,41 @@ use crate::lsm::output::OutputWriter;
 use crate::lsm::run::{KdNode, LEAF_BIT};
 
 const DYADIC_MAX_BUCKETS: usize = 8_192;
+const DYADIC_MAX_DEPTH: usize = 128;
+const DYADIC_MAX_PATH_BYTES: usize = 4 << 20;
+
+enum DyadicFrame {
+    Enter { start: usize, end: usize, depth: usize },
+    LeaveSingle(usize),
+    Right { dim: u16, split: f64, r_start: usize, r_end: usize, depth: usize },
+    FinishJoin { dim: u16, split: f64, left: u32 },
+}
+
+fn descend_single_sided(
+    grid: &Grid,
+    cover: &mut Cell,
+    steps: &mut Vec<bool>,
+    target: &DyadicTarget<'_>,
+    max_steps: usize,
+) -> usize {
+    let mut skipped = 0;
+    while grid.can_split(cover) && steps.len() < max_steps {
+        let dim = grid.split_dim(cover);
+        let split = grid.split_value(cover);
+        if target.hi[dim] < split {
+            grid.advance_child(cover, true);
+            steps.push(true);
+            skipped += 1;
+        } else if target.lo[dim] >= split {
+            grid.advance_child(cover, false);
+            steps.push(false);
+            skipped += 1;
+        } else {
+            break;
+        }
+    }
+    skipped
+}
 
 pub(crate) fn pick_split_dim(batch: &RowBatch, indices: &[usize], inv_scale: &[f64]) -> usize {
     let d = batch.num_dim;
@@ -27,8 +62,11 @@ pub(crate) struct SampleTree {
     nodes: Vec<(u16, f64, u32, u32)>,
     pub(crate) root: u32,
     pub(crate) grid: Option<Box<Grid>>,
-    pub(crate) cells: Vec<Cell>,
+    cover: Option<Cell>,
+    path_bits: Vec<u8>,
+    cell_spans: Vec<(u32, u32)>,
     depth_sum: usize,
+    max_bucket_samples: usize,
 }
 
 pub(crate) struct DyadicTarget<'a> {
@@ -51,47 +89,134 @@ impl SampleTree {
             &mut nodes,
             &mut next_bucket,
         );
-        Self { nodes, root, grid: None, cells: Vec::new(), depth_sum: 0 }
+        Self {
+            nodes,
+            root,
+            grid: None,
+            cover: None,
+            path_bits: Vec::new(),
+            cell_spans: Vec::new(),
+            depth_sum: 0,
+            max_bucket_samples: 0,
+        }
     }
 
-    pub(crate) fn build_dyadic(sample: &RowBatch, grid: Grid, cover: Cell, target: &DyadicTarget<'_>) -> Self {
-        let mut tree = Self { nodes: Vec::new(), root: 0, grid: None, cells: Vec::new(), depth_sum: 0 };
+    pub(crate) fn build_dyadic(sample: &RowBatch, grid: Grid, mut cover: Cell, target: &DyadicTarget<'_>) -> Self {
+        let mut tree = Self {
+            nodes: Vec::new(),
+            root: 0,
+            grid: None,
+            cover: Some(cover.clone()),
+            path_bits: Vec::new(),
+            cell_spans: Vec::new(),
+            depth_sum: 0,
+            max_bucket_samples: 0,
+        };
         let mut idx: Vec<usize> = (0..sample.len()).collect();
-        tree.root = tree.dyadic_rec(&grid, sample, cover, &mut idx, target, 0);
+        let mut steps: Vec<bool> = Vec::new();
+        let max_steps = grid.max_levels();
+        let mut stack = vec![DyadicFrame::Enter { start: 0, end: idx.len(), depth: 0 }];
+        let mut results: Vec<u32> = Vec::new();
+        while let Some(frame) = stack.pop() {
+            match frame {
+                DyadicFrame::Enter { start, end, depth } => {
+                    let count = end - start;
+                    let small = count as f64 * target.rows_per_sample <= target.bucket_rows;
+                    let stop = small
+                        || !grid.can_split(&cover)
+                        || tree.cell_spans.len() >= DYADIC_MAX_BUCKETS
+                        || depth >= DYADIC_MAX_DEPTH
+                        || steps.len() >= max_steps
+                        || tree.path_bits.len() >= DYADIC_MAX_PATH_BYTES;
+                    if stop {
+                        tree.depth_sum += count * depth;
+                        tree.max_bucket_samples = tree.max_bucket_samples.max(count);
+                        results.push(tree.push_cell_path(&steps));
+                        continue;
+                    }
+                    let skipped = descend_single_sided(&grid, &mut cover, &mut steps, target, max_steps);
+                    if skipped > 0 {
+                        stack.push(DyadicFrame::LeaveSingle(skipped));
+                        stack.push(DyadicFrame::Enter { start, end, depth });
+                        continue;
+                    }
+                    let mut mid = start;
+                    for i in start..end {
+                        if grid.goes_left(&cover, sample.x_row(idx[i])) {
+                            idx.swap(i, mid);
+                            mid += 1;
+                        }
+                    }
+                    let dim = grid.split_dim(&cover) as u16;
+                    let split = grid.split_value(&cover);
+                    let next_depth = depth + usize::from(mid > start && mid < end);
+                    grid.advance_child(&mut cover, true);
+                    steps.push(true);
+                    stack.push(DyadicFrame::Right { dim, split, r_start: mid, r_end: end, depth: next_depth });
+                    stack.push(DyadicFrame::Enter { start, end: mid, depth: next_depth });
+                }
+                DyadicFrame::LeaveSingle(n) => {
+                    for _ in 0..n {
+                        grid.retreat_child(&mut cover);
+                        steps.pop();
+                    }
+                }
+                DyadicFrame::Right { dim, split, r_start, r_end, depth } => {
+                    let left = results.pop().expect("left dyadic child");
+                    grid.retreat_child(&mut cover);
+                    steps.pop();
+                    grid.advance_child(&mut cover, false);
+                    steps.push(false);
+                    stack.push(DyadicFrame::FinishJoin { dim, split, left });
+                    stack.push(DyadicFrame::Enter { start: r_start, end: r_end, depth });
+                }
+                DyadicFrame::FinishJoin { dim, split, left } => {
+                    let right = results.pop().expect("right dyadic child");
+                    grid.retreat_child(&mut cover);
+                    steps.pop();
+                    tree.nodes.push((dim, split, left, right));
+                    results.push((tree.nodes.len() - 1) as u32);
+                }
+            }
+        }
+        tree.root = results.pop().expect("dyadic root");
         tree.grid = Some(Box::new(grid));
         tree
     }
 
-    fn dyadic_rec(&mut self, g: &Grid, sample: &RowBatch, cell: Cell, idx: &mut [usize], t: &DyadicTarget<'_>, depth: usize) -> u32 {
-        let small = idx.len() as f64 * t.rows_per_sample <= t.bucket_rows;
-        if small || !g.can_split(&cell) || self.cells.len() >= DYADIC_MAX_BUCKETS {
-            self.depth_sum += idx.len() * depth;
-            self.cells.push(cell);
-            return (self.cells.len() - 1) as u32 | LEAF_BIT;
-        }
-        let mut mid = 0;
-        for i in 0..idx.len() {
-            if g.goes_left(&cell, sample.x_row(idx[i])) {
-                idx.swap(i, mid);
-                mid += 1;
+    fn push_cell_path(&mut self, steps: &[bool]) -> u32 {
+        let start = (self.path_bits.len() * 8) as u32;
+        let len = steps.len() as u32;
+        let bytes = steps.len().div_ceil(8);
+        let base = self.path_bits.len();
+        self.path_bits.resize(base + bytes, 0);
+        for (i, &left) in steps.iter().enumerate() {
+            if left {
+                self.path_bits[base + i / 8] |= 1u8 << (i % 8);
             }
         }
-        let (l, r) = idx.split_at_mut(mid);
-        let (lc, rc) = (g.child(&cell, true), g.child(&cell, false));
-        match (g.meets_box(&lc, t.lo, t.hi), g.meets_box(&rc, t.lo, t.hi)) {
-            (true, false) => return self.dyadic_rec(g, sample, lc, l, t, depth),
-            (false, true) => return self.dyadic_rec(g, sample, rc, r, t, depth),
-            _ => {}
+        self.cell_spans.push((start, len));
+        (self.cell_spans.len() - 1) as u32 | LEAF_BIT
+    }
+
+    pub(crate) fn cell_at(&self, b: usize) -> Option<Cell> {
+        let (grid, cover) = (self.grid.as_deref()?, self.cover.as_ref()?);
+        let &(start_bit, len) = self.cell_spans.get(b)?;
+        let mut cell = cover.clone();
+        let base = (start_bit / 8) as usize;
+        for i in 0..len as usize {
+            let left = (self.path_bits[base + i / 8] >> (i % 8)) & 1 != 0;
+            grid.advance_child(&mut cell, left);
         }
-        let depth = depth + usize::from(!l.is_empty() && !r.is_empty());
-        let left = self.dyadic_rec(g, sample, lc, l, t, depth);
-        let right = self.dyadic_rec(g, sample, rc, r, t, depth);
-        self.nodes.push((g.split_dim(&cell) as u16, g.split_value(&cell), left, right));
-        (self.nodes.len() - 1) as u32
+        Some(cell)
     }
 
     pub(crate) fn mean_sample_depth(&self, sample_len: usize) -> f64 {
         self.depth_sum as f64 / sample_len.max(1) as f64
+    }
+
+    pub(crate) fn max_bucket_samples(&self) -> usize {
+        self.max_bucket_samples
     }
 
     pub(crate) fn is_dyadic(&self) -> bool {
@@ -100,7 +225,7 @@ impl SampleTree {
 
     pub(crate) fn num_buckets(&self) -> usize {
         if self.is_dyadic() {
-            self.cells.len()
+            self.cell_spans.len()
         } else {
             self.nodes.len() + 1
         }

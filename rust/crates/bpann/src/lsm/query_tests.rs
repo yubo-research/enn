@@ -389,9 +389,9 @@ fn manifest_adoption_follows_name_version_and_staging_rules() {
     std::fs::write(idx_dir.join("lnn_manifest.json.tmp"), b"{").unwrap();
     assert!(adopts(), "a half-written staged manifest is ignored");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    std::fs::write(&manifest, text.replace("\"version\":2", "\"version\":3")).unwrap();
+    std::fs::write(&manifest, text.replace("\"version\":4", "\"version\":5")).unwrap();
     assert!(!adopts(), "a newer format version is not misread");
-    std::fs::write(&manifest, text.replace("\"version\":2", "\"version\":1")).unwrap();
+    std::fs::write(&manifest, text.replace("\"version\":4", "\"version\":1")).unwrap();
     assert!(adopts(), "a version-1 single-page layout is unchanged and still read");
     std::fs::remove_file(&manifest).unwrap();
     std::fs::write(idx_dir.join("pages.bin"), &text).unwrap();
@@ -421,8 +421,18 @@ fn version_one_manifest_with_multi_page_leaves_is_rebuilt_not_misread() {
     let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
     assert!(adopts());
     let text = std::fs::read_to_string(&manifest).unwrap();
-    std::fs::write(&manifest, text.replace("\"version\":2", "\"version\":1")).unwrap();
-    assert!(!adopts(), "version-1 leaves at this width stored targets out of line");
+    for old_ver in [1, 2] {
+        std::fs::write(&manifest, text.replace("\"version\":4", &format!("\"version\":{old_ver}"))).unwrap();
+        assert!(!adopts(), "version-{old_ver} multi-page leaves use a different page size");
+    }
+    std::fs::write(&manifest, text.replace("\"version\":4", "\"version\":3")).unwrap();
+    assert!(adopts(), "version-3 D<=256 layout is unchanged and still read");
+    let bad_page = text.replace(
+        &format!("\"page_bytes\":{}", LeafLayout::new(d, m).page_bytes),
+        "\"page_bytes\":8192",
+    );
+    std::fs::write(&manifest, bad_page).unwrap();
+    assert!(!adopts(), "mismatched page_bytes triggers rebuild");
 }
 
 #[test]
@@ -494,5 +504,5 @@ fn budgeted_search_fills_k_but_only_exhaustive_search_is_exact() {
         assert!(budgeted.indices.row(r).iter().all(|&id| id >= 0), "row {r} not filled");
         differing_rows += usize::from(budgeted.indices.row(r).to_vec() != want);
     }
-    assert!(differing_rows > 0, "a 2-leaf budget cannot be exact on 20k rows in 8 dimensions");
+    assert!(differing_rows > 0, "a budgeted leaf search cannot be exact on 20k rows in 8 dimensions");
 }

@@ -34,7 +34,7 @@ impl SmallCells {
         inv_scale: &[f64],
     ) -> Result<(Option<Box<Self>>, Option<DirWriter>), BpannError> {
         let grid = Grid::from_inv_scale(inv_scale);
-        let (lo, hi) = runs_box(runs, out.layout.num_dim);
+        let (lo, hi) = run::runs_box(runs, out.layout.num_dim);
         let Some(cover) = grid.smallest_holding(&lo, &hi) else {
             return Ok((None, None));
         };
@@ -60,18 +60,6 @@ impl SmallCells {
     }
 }
 
-pub(crate) fn runs_box(runs: &[LsmRun], d: usize) -> (Vec<f64>, Vec<f64>) {
-    let mut lo = vec![f64::INFINITY; d];
-    let mut hi = vec![f64::NEG_INFINITY; d];
-    for run in runs.iter().filter(|r| r.num_rows > 0) {
-        for j in 0..d {
-            lo[j] = lo[j].min(run.bbox_min[j]);
-            hi[j] = hi[j].max(run.bbox_max[j]);
-        }
-    }
-    (lo, hi)
-}
-
 pub(crate) fn dyadic_tree(
     runs: &[LsmRun],
     sample: &RowBatch,
@@ -82,22 +70,25 @@ pub(crate) fn dyadic_tree(
         return None;
     }
     let d = sample.num_dim;
-    let (lo, hi) = runs_box(runs, d);
+    let (lo, hi) = run::runs_box(runs, d);
     let grid = Grid::from_inv_scale(inv_scale);
     let cover = grid.smallest_holding(&lo, &hi)?;
+    let mem_target = crate::lsm::profile::in_mem_build_rows(d, sample.num_metrics) / 4;
+    let floor_rows = CELL_ROWS.min(mem_target.max(1));
     let target = DyadicTarget {
         rows_per_sample: total_rows as f64 / sample.len() as f64,
-        bucket_rows: CELL_ROWS.max(total_rows / DYADIC_BUCKETS_TARGET) as f64,
+        bucket_rows: floor_rows.max(total_rows / DYADIC_BUCKETS_TARGET) as f64,
         lo: &lo,
         hi: &hi,
     };
     let tree = SampleTree::build_dyadic(sample, grid, cover, &target);
-    balanced_enough(&tree, sample.len(), d).then_some(tree)
+    let unskewed = tree.max_bucket_samples() * 2 <= sample.len();
+    (unskewed && balanced_enough(&tree, sample.len(), d)).then_some(tree)
 }
 
 fn balanced_enough(tree: &SampleTree, sample_len: usize, num_dim: usize) -> bool {
     let balanced = (tree.num_buckets().max(1) as f64).log2();
-    tree.mean_sample_depth(sample_len) <= balanced + num_dim as f64 + DYADIC_DEPTH_SLACK
+    tree.mean_sample_depth(sample_len) <= balanced + num_dim.min(64) as f64 + DYADIC_DEPTH_SLACK
 }
 
 #[cfg(test)]
@@ -162,5 +153,26 @@ mod tests {
         let cover = grid.smallest_holding(&lo, &hi).unwrap();
         let t = DyadicTarget { rows_per_sample: 1e8 / 16_384.0, bucket_rows: CELL_ROWS as f64, lo: &lo, hi: &hi };
         assert!(!balanced_enough(&SampleTree::build_dyadic(&s, grid, cover, &t), s.len(), d));
+    }
+
+    #[test]
+    fn high_dim_negative_boundary_keeps_cell_aligned_runs() {
+        let d = 1_000;
+        let s = sample(2_048, d, 0.0, 1.0);
+        let mut lo = vec![0.0; d];
+        let hi = vec![1.0; d];
+        lo[883] = -1.8e-8;
+        let mut inv = vec![0.125; d];
+        inv[0] = 128.0;
+        inv[1] = 64.0;
+        inv[2] = 32.0;
+        inv[3] = 32.0;
+        inv[4] = 16.0;
+        let grid = Grid::from_inv_scale(&inv);
+        let cover = grid.smallest_holding(&lo, &hi).unwrap();
+        let t = DyadicTarget { rows_per_sample: 2.0, bucket_rows: 512.0, lo: &lo, hi: &hi };
+        let tree = SampleTree::build_dyadic(&s, grid, cover, &t);
+        assert!(tree.max_bucket_samples() * 2 <= s.len());
+        assert!(balanced_enough(&tree, s.len(), d));
     }
 }

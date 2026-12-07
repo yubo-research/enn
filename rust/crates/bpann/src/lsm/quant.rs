@@ -1,9 +1,32 @@
 pub(crate) const Q_MAX: f64 = 32767.0;
+const INV_Q_MAX: f64 = 1.0 / Q_MAX;
 
 #[inline]
-pub(crate) fn quantize(x: f64, center: f64, half: f64) -> i16 {
-    if half > 0.0 {
-        round_clamp(((x - center) / half) * Q_MAX)
+pub(crate) fn half_to_f32_ceil(half: f64) -> f32 {
+    if !half.is_finite() || half <= 0.0 {
+        return half as f32;
+    }
+    let f = half as f32;
+    if f64::from(f) < half {
+        f.next_up()
+    } else {
+        f
+    }
+}
+
+#[inline]
+pub(crate) fn inv_step(half: f64) -> f64 {
+    if half.is_finite() && half > 0.0 {
+        Q_MAX / half
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+pub(crate) fn quantize_scaled(x: f64, center: f64, inv_step: f64) -> i16 {
+    if inv_step > 0.0 {
+        round_clamp((x - center) * inv_step)
     } else {
         0
     }
@@ -11,7 +34,7 @@ pub(crate) fn quantize(x: f64, center: f64, half: f64) -> i16 {
 
 #[inline]
 pub(crate) fn step(half: f64) -> f64 {
-    half / Q_MAX
+    half * INV_Q_MAX
 }
 
 pub(crate) const ERR_SLACK: f64 = 1.0 + 1e-9;

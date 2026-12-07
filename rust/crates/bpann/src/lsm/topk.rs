@@ -54,23 +54,65 @@ impl Bounds {
 }
 
 #[derive(Clone, Debug)]
+enum InlineY {
+    Empty,
+    One(f64),
+    Many(Box<[f64]>),
+}
+
+impl InlineY {
+    #[inline]
+    fn from_slice(y: &[f64]) -> Self {
+        match y {
+            [] => Self::Empty,
+            [v] => Self::One(*v),
+            _ => Self::Many(y.into()),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[f64] {
+        match self {
+            Self::Empty => &[],
+            Self::One(v) => std::slice::from_ref(v),
+            Self::Many(b) => b,
+        }
+    }
+
+    #[inline]
+    fn into_vec(self) -> Vec<f64> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::One(v) => vec![v],
+            Self::Many(b) => b.into_vec(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct TopKItem {
     pub ub: OrderedFloat<f64>,
     pub row_id: u32,
     pub dist: f64,
     pub lb: f64,
-    pub y: Vec<f64>,
+    y: InlineY,
 }
 
 impl TopKItem {
+    #[inline]
     fn new(row_id: u32, b: Bounds, y: &[f64]) -> Self {
         Self {
             ub: OrderedFloat(b.ub),
             row_id,
             dist: b.dist,
             lb: b.lb,
-            y: y.to_vec(),
+            y: InlineY::from_slice(y),
         }
+    }
+
+    #[inline]
+    pub fn y_slice(&self) -> &[f64] {
+        self.y.as_slice()
     }
 
     fn settle(&mut self, exact: f64) {
@@ -123,10 +165,16 @@ impl TopK {
     }
 
     #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.heap.is_empty()
+    }
+
+    #[inline]
     pub fn is_full(&self) -> bool {
         self.heap.len() >= self.k
     }
 
+    #[inline]
     pub fn limit(&self) -> f64 {
         if self.heap.len() < self.k {
             f64::INFINITY
@@ -144,10 +192,24 @@ impl TopK {
         self.offer_bounded(row_id, Bounds::exact(dist), y);
     }
 
+    #[inline]
     pub fn offer_bounded(&mut self, row_id: u32, b: Bounds, y: &[f64]) {
         if b.lb > self.limit() || self.contains(row_id) {
             return;
         }
+        self.insert_checked(row_id, b, y);
+    }
+
+    #[inline]
+    pub fn offer_bounded_unique(&mut self, row_id: u32, b: Bounds, y: &[f64]) {
+        if b.lb > self.limit() {
+            return;
+        }
+        self.insert_checked(row_id, b, y);
+    }
+
+    #[inline]
+    fn insert_checked(&mut self, row_id: u32, b: Bounds, y: &[f64]) {
         if self.heap.len() < self.k {
             self.heap.push(TopKItem::new(row_id, b, y));
             return;
@@ -201,36 +263,46 @@ impl TopK {
         );
     }
 
-    pub fn resolve<E>(
+    pub fn resolve_items<E>(
         self,
         mut rescore: impl FnMut(u32) -> Result<f64, E>,
-    ) -> Result<Vec<(u32, f64, Vec<f64>)>, E> {
+    ) -> Result<Vec<TopKItem>, E> {
         let t = self.limit();
         let k = self.k;
         let mut items = self.heap.into_vec();
-        let mut pool: Vec<TopKItem> = self
-            .pool
-            .into_iter()
-            .filter(|p| p.lb <= t && !items.iter().any(|h| h.row_id == p.row_id))
-            .collect();
-        pool.sort_by_key(|p| p.row_id);
-        pool.dedup_by_key(|p| p.row_id);
-        if let Some(min_lb) = pool.iter().map(|p| p.lb).reduce(f64::min) {
-            for it in items.iter_mut().filter(|h| h.ub.0 >= min_lb) {
-                it.settle(rescore(it.row_id)?);
+        if !self.pool.is_empty() {
+            let mut pool: Vec<TopKItem> = self
+                .pool
+                .into_iter()
+                .filter(|p| p.lb <= t && !items.iter().any(|h| h.row_id == p.row_id))
+                .collect();
+            pool.sort_by_key(|p| p.row_id);
+            pool.dedup_by_key(|p| p.row_id);
+            if let Some(min_lb) = pool.iter().map(|p| p.lb).reduce(f64::min) {
+                for it in items.iter_mut().filter(|h| h.ub.0 >= min_lb) {
+                    it.settle(rescore(it.row_id)?);
+                }
+                for p in &mut pool {
+                    p.settle(rescore(p.row_id)?);
+                }
+                items.extend(pool);
+                sort_by_dist(&mut items);
+                items.truncate(k);
             }
-            for p in &mut pool {
-                p.settle(rescore(p.row_id)?);
-            }
-            items.extend(pool);
-            sort_by_dist(&mut items);
-            items.truncate(k);
         }
         for it in items.iter_mut().filter(|it| it.ub.0 - it.lb > DIST_REL_TOL * it.lb) {
             it.settle(rescore(it.row_id)?);
         }
         sort_by_dist(&mut items);
-        Ok(items.into_iter().map(|it| (it.row_id, it.dist, it.y)).collect())
+        Ok(items)
+    }
+
+    pub fn resolve<E>(
+        self,
+        rescore: impl FnMut(u32) -> Result<f64, E>,
+    ) -> Result<Vec<(u32, f64, Vec<f64>)>, E> {
+        let items = self.resolve_items(rescore)?;
+        Ok(items.into_iter().map(|it| (it.row_id, it.dist, it.y.into_vec())).collect())
     }
 }
 

@@ -142,6 +142,7 @@ impl BpannBackend {
     }
 
     fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
+        const RELEASE_OBS_BYTES: usize = 4 << 20;
         let end = self.len();
         let x_rows_inserted = end.saturating_sub(self.indexed_rows());
         self.lsm.sync_from_stores(
@@ -152,7 +153,9 @@ impl BpannBackend {
         )?;
         self.pending_unindexed.store(0, Ordering::Relaxed);
         self.rows_since_release += x_rows_inserted;
-        if self.rows_since_release >= self.pending_hard_flush_threshold {
+        let byte_rows = (RELEASE_OBS_BYTES / self.mapped_row_bytes().max(1)).max(1);
+        let release_rows = self.pending_hard_flush_threshold.min(byte_rows);
+        if self.rows_since_release >= release_rows {
             self.release_observation_pages()?;
         }
         Ok(())
@@ -166,6 +169,9 @@ impl BpannBackend {
                 pacer.finish(window, 0);
             }
         }
+        if self.rows_since_release > 0 && self.train_x.bytes_for_rows(self.len()) > (8 << 20) {
+            self.release_observation_pages()?;
+        }
         self.pending_unindexed.store(0, Ordering::Relaxed);
         Ok(())
     }
@@ -177,6 +183,7 @@ impl BpannBackend {
         if let Some(store) = self.train_yvar.as_mut() {
             store.release_resident_pages()?;
         }
+        crate::heap::release_free_heap();
         Ok(())
     }
 

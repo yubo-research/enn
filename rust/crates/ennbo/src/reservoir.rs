@@ -1,8 +1,28 @@
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
 use ndarray::ArrayView2;
 
 use crate::error::ENNError;
 use crate::numpy_pcg::NumpyPcg64;
 use serde::{Deserialize, Serialize};
+
+fn f64_as_bytes(vals: &[f64]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(vals.as_ptr() as *const u8, std::mem::size_of_val(vals)) }
+}
+
+fn f64_as_bytes_mut(vals: &mut [f64]) -> &mut [u8] {
+    unsafe {
+        std::slice::from_raw_parts_mut(vals.as_mut_ptr() as *mut u8, std::mem::size_of_val(vals))
+    }
+}
+
+fn write_x_slot(file: &File, slot: usize, num_dim: usize, x: &[f64]) {
+    let off = (slot * num_dim * std::mem::size_of::<f64>()) as u64;
+    let _ = file.write_all_at(f64_as_bytes(x), off);
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ReservoirState {
@@ -20,6 +40,7 @@ pub struct RowReservoir {
     seed: u64,
     rng: NumpyPcg64,
     xs: Vec<f64>,
+    disk_x: Option<File>,
     ys: Vec<f64>,
     len: usize,
     num_seen: usize,
@@ -44,12 +65,66 @@ impl RowReservoir {
             capacity,
             seed,
             rng: NumpyPcg64::from_seed(seed),
-            xs: vec![0.0; capacity * num_dim],
-            ys: vec![0.0; capacity * num_outputs],
+            xs: Vec::new(),
+            disk_x: None,
+            ys: Vec::new(),
             len: 0,
             num_seen: 0,
             slots: Vec::new(),
         })
+    }
+
+    pub(crate) fn attach_disk_x(&mut self, path: &Path) -> Result<(), ENNError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| ENNError::InvalidParameter(format!("{}: {e}", path.display())))?;
+        if self.len > 0 && !self.xs.is_empty() {
+            file.write_all_at(f64_as_bytes(&self.xs[..self.len * self.num_dim]), 0)
+                .map_err(|e| ENNError::InvalidParameter(format!("{}: {e}", path.display())))?;
+            ennbo_bpann::lsm::advise::fadvise_dontneed(&file, 0, 0);
+        }
+        self.xs = Vec::new();
+        self.disk_x = Some(file);
+        Ok(())
+    }
+
+    pub(crate) fn with_x_slice<R>(&self, f: impl FnOnce(&[f64]) -> R) -> R {
+        if let Some(ref file) = self.disk_x {
+            let n = self.len * self.num_dim;
+            let mut buf = vec![0.0f64; n];
+            if n > 0 {
+                let _ = file.read_exact_at(f64_as_bytes_mut(&mut buf), 0);
+            }
+            let out = f(&buf);
+            drop(buf);
+            ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
+            ennbo_bpann::heap::release_free_heap();
+            out
+        } else {
+            f(self.x())
+        }
+    }
+
+    pub(crate) fn write_x_to(&self, w: &mut impl Write) -> std::io::Result<()> {
+        if let Some(ref file) = self.disk_x {
+            let total = self.len * self.num_dim * std::mem::size_of::<f64>();
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut off = 0usize;
+            while off < total {
+                let take = (total - off).min(buf.len());
+                file.read_exact_at(&mut buf[..take], off as u64)?;
+                w.write_all(&buf[..take])?;
+                off += take;
+            }
+            ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
+            Ok(())
+        } else {
+            w.write_all(f64_as_bytes(self.x()))
+        }
     }
 
     pub fn num_dim(&self) -> usize {
@@ -110,13 +185,14 @@ impl RowReservoir {
             self.rng = NumpyPcg64::from_seed(seed);
         }
         if capacity != self.capacity {
-            let mut xs = vec![0.0; capacity * self.num_dim];
-            let mut ys = vec![0.0; capacity * self.num_outputs];
-            let n = self.len;
-            xs[..n * self.num_dim].copy_from_slice(&self.xs[..n * self.num_dim]);
-            ys[..n * self.num_outputs].copy_from_slice(&self.ys[..n * self.num_outputs]);
-            self.xs = xs;
-            self.ys = ys;
+            let max_x = capacity * self.num_dim;
+            let max_y = capacity * self.num_outputs;
+            if self.xs.capacity() > max_x {
+                self.xs.shrink_to(max_x);
+            }
+            if self.ys.capacity() > max_y {
+                self.ys.shrink_to(max_y);
+            }
             self.capacity = capacity;
         }
         Ok(())
@@ -151,17 +227,48 @@ impl RowReservoir {
         Ok(())
     }
 
+    fn ensure_row_capacity(&mut self, next_rows: usize) {
+        let need_y = next_rows * self.num_outputs;
+        if self.disk_x.is_some() {
+            if self.ys.capacity() < need_y {
+                let cur_rows = self.ys.capacity() / self.num_outputs.max(1);
+                let target_rows = (cur_rows.saturating_mul(2)).max(next_rows).max(256).min(self.capacity);
+                self.ys.reserve_exact(target_rows * self.num_outputs - self.ys.len());
+            }
+            return;
+        }
+        let need_x = next_rows * self.num_dim;
+        if self.xs.capacity() >= need_x {
+            return;
+        }
+        let cur_rows = self.xs.capacity() / self.num_dim.max(1);
+        let target_rows = (cur_rows.saturating_mul(2)).max(next_rows).max(256).min(self.capacity);
+        self.xs.reserve_exact(target_rows * self.num_dim - self.xs.len());
+        self.ys.reserve_exact(target_rows * self.num_outputs - self.ys.len());
+    }
+
     pub fn push_row(&mut self, x: &[f64], y: &[f64]) {
         if self.len < self.capacity {
-            let i = self.len;
-            self.xs[i * self.num_dim..(i + 1) * self.num_dim].copy_from_slice(x);
-            self.ys[i * self.num_outputs..(i + 1) * self.num_outputs].copy_from_slice(y);
+            self.ensure_row_capacity(self.len + 1);
+            if let Some(ref file) = self.disk_x {
+                write_x_slot(file, self.len, self.num_dim, x);
+                if (self.len + 1) == self.capacity || (self.len + 1).is_multiple_of(512) {
+                    ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
+                }
+            } else {
+                self.xs.extend_from_slice(x);
+            }
+            self.ys.extend_from_slice(y);
             self.slots.push(self.num_seen);
             self.len += 1;
         } else {
             let slot = self.rng.integers_high(self.num_seen as u64 + 1) as usize;
             if slot < self.capacity {
-                self.xs[slot * self.num_dim..(slot + 1) * self.num_dim].copy_from_slice(x);
+                if let Some(ref file) = self.disk_x {
+                    write_x_slot(file, slot, self.num_dim, x);
+                } else {
+                    self.xs[slot * self.num_dim..(slot + 1) * self.num_dim].copy_from_slice(x);
+                }
                 self.ys[slot * self.num_outputs..(slot + 1) * self.num_outputs].copy_from_slice(y);
                 self.slots[slot] = self.num_seen;
             }
@@ -189,11 +296,52 @@ impl RowReservoir {
 
     pub(crate) fn restore(&mut self, s: &ReservoirState, x: &[f64], y: &[f64]) {
         let n = s.slots.len();
-        self.xs[..n * self.num_dim].copy_from_slice(&x[..n * self.num_dim]);
-        self.ys[..n * self.num_outputs].copy_from_slice(&y[..n * self.num_outputs]);
+        self.xs.clear();
+        self.ys.clear();
+        self.ensure_row_capacity(n);
+        if let Some(ref file) = self.disk_x {
+            if n > 0 {
+                let _ = file.write_all_at(f64_as_bytes(&x[..n * self.num_dim]), 0);
+                ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
+            }
+        } else {
+            self.xs.extend_from_slice(&x[..n * self.num_dim]);
+        }
+        self.ys.extend_from_slice(&y[..n * self.num_outputs]);
         self.len = n;
         self.num_seen = s.num_seen;
         self.slots.clone_from(&s.slots);
         self.rng = NumpyPcg64::from_words(s.rng);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn disk_backed_reservoir_matches_in_memory_and_keeps_xs_empty() {
+        let dir = TempDir::new().unwrap();
+        let d = 12;
+        let cap = 8;
+        let mut mem = RowReservoir::new(cap, d, 1, 7).unwrap();
+        let mut disk = RowReservoir::new(cap, d, 1, 7).unwrap();
+        disk.attach_disk_x(&dir.path().join("res.bin")).unwrap();
+        for i in 0..40 {
+            let x: Vec<f64> = (0..d).map(|j| (i * d + j) as f64 * 0.25).collect();
+            let y = [i as f64 * 0.5];
+            mem.push_row(&x, &y);
+            disk.push_row(&x, &y);
+        }
+        assert!(disk.xs.is_empty());
+        assert_eq!(disk.len(), mem.len());
+        assert_eq!(disk.y(), mem.y());
+        disk.with_x_slice(|got| assert_eq!(got, mem.x()));
+        let mut stream_mem = Vec::new();
+        let mut stream_disk = Vec::new();
+        mem.write_x_to(&mut stream_mem).unwrap();
+        disk.write_x_to(&mut stream_disk).unwrap();
+        assert_eq!(stream_disk, stream_mem);
     }
 }

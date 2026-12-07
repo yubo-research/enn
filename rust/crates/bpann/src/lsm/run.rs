@@ -9,10 +9,9 @@ use crate::lsm::block::{BlockSpan, BlockView, BLOCK_IO_PAGE};
 use crate::lsm::leaf::LeafLayout;
 pub use crate::lsm::page_range::{PageRange, RunFile};
 pub use crate::lsm::node_id::{
-    band_node_id, band_path, block_id, block_index, blocks_path, cells_path, is_block_id, node_band,
-    remove_node_files, BAND_LEVELS, BLOCK_BAND, BLOCK_INDEX_LIMIT, LEAF_BIT, MAX_BANDS, MAX_NODE_BAND,
+    block_id, block_index, blocks_path, cells_path, is_block_id, pending_block_id,
+    remove_node_files, BLOCK_BAND, BLOCK_INDEX_LIMIT, LEAF_BIT,
 };
-use crate::lsm::node_id::band_index;
 pub use crate::lsm::advise::{
     advise_writeback, advise_writeback_range, fadvise_dontneed, fadvise_random, fadvise_willneed, prefetch_file, Readahead,
     WRITEBACK_PAGE,
@@ -53,12 +52,12 @@ pub fn io_err(e: std::io::Error) -> BpannError {
 
 enum RunPages {
     Disk {
-        nodes_mmaps: Vec<Mmap>,
+        nodes_mmap: Option<Mmap>,
         blocks_mmap: Option<Mmap>,
         leaves_file: File,
     },
     Memory {
-        bands: Vec<Vec<u8>>,
+        nodes: Vec<u8>,
         blocks: Vec<u8>,
         leaves: Vec<u8>,
     },
@@ -79,7 +78,8 @@ pub struct LsmRun {
     pages: RunPages,
 }
 
-pub const COLD_RUN_BYTES: usize = 16 << 20;
+pub const COLD_RUN_BYTES: usize = 4 << 20;
+const BLOCK_WARM_BYTES: usize = 32 << 20;
 
 pub struct RunShape {
     pub num_rows: usize,
@@ -92,16 +92,8 @@ pub struct RunShape {
 }
 
 impl LsmRun {
-    fn num_bands(shape: &RunShape) -> usize {
-        Self::band_count(shape.num_nodes, shape.root)
-    }
-
-    fn band_count(num_nodes: usize, root: u32) -> usize {
-        if num_nodes > 0 && root & LEAF_BIT == 0 && !is_block_id(root) {
-            node_band(root) + 1
-        } else {
-            0
-        }
+    fn has_nodes(shape: &RunShape) -> bool {
+        shape.num_nodes > 0 && shape.root & LEAF_BIT == 0 && !is_block_id(shape.root)
     }
 
     pub fn open_shape(
@@ -110,18 +102,21 @@ impl LsmRun {
         layout: LeafLayout,
         shape: RunShape,
     ) -> Result<Self, BpannError> {
-        let num_bands = Self::num_bands(&shape);
-        let mut nodes_mmaps = Vec::with_capacity(num_bands);
-        for band in 0..num_bands {
-            let nf = File::open(band_path(&path_nodes, band)).map_err(io_err)?;
+        let nodes_mmap = if Self::has_nodes(&shape) {
+            let nf = File::open(&path_nodes).map_err(io_err)?;
             let mm = unsafe { Mmap::map(&nf) }.map_err(io_err)?;
             let _ = mm.advise(memmap2::Advice::WillNeed);
             let _ = mm.advise(memmap2::Advice::Random);
-            nodes_mmaps.push(mm);
-        }
+            Some(mm)
+        } else {
+            None
+        };
         let blocks_mmap = if shape.block_bytes > 0 {
             let bf = File::open(blocks_path(&path_nodes)).map_err(io_err)?;
             let mm = unsafe { Mmap::map(&bf) }.map_err(io_err)?;
+            if shape.block_bytes <= BLOCK_WARM_BYTES {
+                let _ = mm.advise(memmap2::Advice::WillNeed);
+            }
             let _ = mm.advise(memmap2::Advice::Random);
             Some(mm)
         } else {
@@ -135,7 +130,7 @@ impl LsmRun {
             layout,
             shape,
             RunPages::Disk {
-                nodes_mmaps,
+                nodes_mmap,
                 blocks_mmap,
                 leaves_file,
             },
@@ -147,18 +142,20 @@ impl LsmRun {
         path_leaves: PathBuf,
         layout: LeafLayout,
         shape: RunShape,
-        mut bands: Vec<Vec<u8>>,
+        mut nodes: Vec<u8>,
         blocks: Vec<u8>,
         leaves: Vec<u8>,
     ) -> Self {
-        bands.truncate(Self::num_bands(&shape));
+        if !Self::has_nodes(&shape) {
+            nodes.clear();
+        }
         Self::assemble(
             path_nodes,
             path_leaves,
             layout,
             shape,
             RunPages::Memory {
-                bands,
+                nodes,
                 blocks,
                 leaves,
             },
@@ -196,35 +193,25 @@ impl LsmRun {
         match &self.pages {
             RunPages::Disk { .. } => 0,
             RunPages::Memory {
-                bands,
+                nodes,
                 blocks,
                 leaves,
-            } => leaves.len() + blocks.len() + bands.iter().map(Vec::len).sum::<usize>(),
+            } => leaves.len() + blocks.len() + nodes.len(),
         }
-    }
-
-    pub(crate) fn write_through(self) -> Result<Self, BpannError> {
-        self.write_page_files()?;
-        Ok(self)
     }
 
     fn write_page_files(&self) -> Result<(), BpannError> {
         let RunPages::Memory {
-            bands,
+            nodes,
             blocks,
             leaves,
         } = &self.pages
         else {
             return Ok(());
         };
-        for (band, bytes) in bands.iter().enumerate() {
-            fs::write(band_path(&self.path_nodes, band), bytes).map_err(io_err)?;
-        }
+        fs::write(&self.path_nodes, nodes).map_err(io_err)?;
         if !blocks.is_empty() {
             fs::write(blocks_path(&self.path_nodes), blocks).map_err(io_err)?;
-        }
-        if bands.is_empty() {
-            fs::write(&self.path_nodes, []).map_err(io_err)?;
         }
         fs::write(&self.path_leaves, leaves).map_err(io_err)?;
         Ok(())
@@ -258,27 +245,18 @@ impl LsmRun {
 
     #[inline]
     pub fn box_sq_dist(&self, query: &[f64], inv_scale: &[f64]) -> f64 {
-        if self.bbox_min.len() != query.len() || self.bbox_max.len() != query.len() {
-            return 0.0;
-        }
-        let mut lb = 0.0f64;
-        for (((&q, &lo), &hi), &inv) in query.iter().zip(&self.bbox_min).zip(&self.bbox_max).zip(inv_scale) {
-            let gap = (lo - q).max(q - hi).max(0.0);
-            let sgap = gap * inv;
-            lb += sgap * sgap;
-        }
-        lb
+        crate::distance::box_sq_dist(query, &self.bbox_min, &self.bbox_max, inv_scale)
     }
 
     #[inline]
     pub fn node(&self, idx: u32) -> KdNode {
-        let off = band_index(idx) as usize * NODE_BYTES;
-        let band: &[u8] = match &self.pages {
-            RunPages::Disk { nodes_mmaps, .. } => &nodes_mmaps[node_band(idx)],
-            RunPages::Memory { bands, .. } => &bands[node_band(idx)],
+        let off = idx as usize * NODE_BYTES;
+        let nodes: &[u8] = match &self.pages {
+            RunPages::Disk { nodes_mmap, .. } => nodes_mmap.as_deref().unwrap_or(&[]),
+            RunPages::Memory { nodes, .. } => nodes,
         };
-        debug_assert!(off + NODE_BYTES <= band.len());
-        unsafe { std::ptr::read_unaligned(band.as_ptr().add(off) as *const KdNode) }
+        debug_assert!(off + NODE_BYTES <= nodes.len());
+        unsafe { std::ptr::read_unaligned(nodes.as_ptr().add(off) as *const KdNode) }
     }
 
     #[inline]
@@ -309,8 +287,7 @@ impl LsmRun {
     }
 
     pub fn node_page(idx: u32) -> usize {
-        let page = band_index(idx) as usize * NODE_BYTES / NODE_PAGE_BYTES;
-        (node_band(idx) << PAGE_KEY_SHIFT) | page
+        idx as usize * NODE_BYTES / NODE_PAGE_BYTES
     }
 
     pub fn node_page_range(page_key: usize) -> PageRange {
@@ -324,7 +301,7 @@ impl LsmRun {
             }
         } else {
             PageRange {
-                file: RunFile::Band(band),
+                file: RunFile::Nodes,
                 off: page * NODE_PAGE_BYTES,
                 len: NODE_PAGE_BYTES,
             }
@@ -333,7 +310,7 @@ impl LsmRun {
 
     pub fn prefetch_range(&self, range: PageRange) {
         let RunPages::Disk {
-            nodes_mmaps,
+            nodes_mmap,
             blocks_mmap,
             leaves_file,
         } = &self.pages
@@ -346,7 +323,7 @@ impl LsmRun {
                 return;
             }
             RunFile::Blocks => blocks_mmap.as_ref(),
-            RunFile::Band(band) => nodes_mmaps.get(band),
+            RunFile::Nodes => nodes_mmap.as_ref(),
         };
         if let Some(mm) = mm {
             if range.off < mm.len() {
@@ -367,6 +344,21 @@ impl LsmRun {
                 let start = off as usize;
                 buf[..page].copy_from_slice(&leaves[start..start + page]);
                 Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn leaf_bytes<'a>(&'a self, leaf_id: u32, buf: &'a mut [u8]) -> Result<&'a [u8], BpannError> {
+        let off = self.leaf_offset(leaf_id);
+        let page = self.layout.page_bytes;
+        match &self.pages {
+            RunPages::Disk { leaves_file, .. } => {
+                leaves_file.read_exact_at(&mut buf[..page], off).map_err(io_err)?;
+                Ok(&buf[..page])
+            }
+            RunPages::Memory { leaves, .. } => {
+                let start = off as usize;
+                Ok(&leaves[start..start + page])
             }
         }
     }
@@ -407,13 +399,31 @@ impl LsmRun {
     }
 
     pub fn delete_files(&self) {
-        remove_node_files(&self.path_nodes, Self::band_count(self.num_nodes, self.root));
+        if self.is_in_memory() {
+            if self.has_cells {
+                let _ = fs::remove_file(cells_path(&self.path_nodes));
+            }
+            return;
+        }
+        remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
     }
 
     pub fn nodes_bytes(&self) -> usize {
         self.num_nodes * NODE_BYTES + self.block_bytes
     }
+}
+
+pub(crate) fn runs_box(runs: &[LsmRun], d: usize) -> (Vec<f64>, Vec<f64>) {
+    let mut lo = vec![f64::INFINITY; d];
+    let mut hi = vec![f64::NEG_INFINITY; d];
+    for run in runs.iter().filter(|r| r.num_rows > 0) {
+        for j in 0..d {
+            lo[j] = lo[j].min(run.bbox_min[j]);
+            hi[j] = hi[j].max(run.bbox_max[j]);
+        }
+    }
+    (lo, hi)
 }
 
 const LEAF_STREAM_BUF_BYTES: usize = 256 * 1024;

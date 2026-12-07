@@ -166,7 +166,7 @@ impl BlockWriter {
             let id = self.write(&b)?;
             self.flushed.insert(old, id);
         }
-        Ok(run::band_node_id(run::BLOCK_BAND, run::BLOCK_INDEX_LIMIT + key))
+        Ok(run::pending_block_id(key))
     }
 
     fn write(&mut self, b: &PendingBlock) -> Result<u32, BpannError> {

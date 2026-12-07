@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_run_matches_disk_run_writes_through_and_persists() {
+    fn memory_run_matches_disk_run_and_persists_on_demand() {
         let dir = TempDir::new().unwrap();
         let layout = LeafLayout::new(2, 1);
         let batch = uniform_batch(3, 5_000);
@@ -154,8 +154,7 @@ mod tests {
         let disk = build_run(dir.path(), 1, layout, &batch, &[], &inv_scale, RunMedium::Disk).unwrap();
         let mem = build_run(dir.path(), 2, layout, &batch, &[], &inv_scale, RunMedium::Memory).unwrap();
         assert!(mem.is_in_memory() && !disk.is_in_memory());
-        assert!(mem.path_leaves.exists() && mem.path_nodes.exists());
-        assert_eq!(std::fs::read(&mem.path_leaves).unwrap(), std::fs::read(&disk.path_leaves).unwrap());
+        assert!(!mem.path_leaves.exists() && !mem.path_nodes.exists());
         assert!(mem.memory_page_bytes() >= mem.num_leaves * layout.page_bytes);
         assert_eq!(
             (mem.num_nodes, mem.num_leaves, mem.root, mem.block_bytes),
@@ -175,6 +174,7 @@ mod tests {
         let mut persisted = mem;
         persisted.persist_to_disk().unwrap();
         assert!(!persisted.is_in_memory() && persisted.path_leaves.exists());
+        assert_eq!(std::fs::read(&persisted.path_leaves).unwrap(), std::fs::read(&disk.path_leaves).unwrap());
         assert_eq!(leaf_pages(&persisted), leaf_pages(&disk));
         assert_eq!(routes(&persisted), routes(&disk));
     }

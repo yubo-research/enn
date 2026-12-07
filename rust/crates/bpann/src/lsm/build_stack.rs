@@ -44,10 +44,10 @@ impl BuildFrame {
         let b = self.next_b;
         self.roots[b] = root;
         self.next_b += 1;
-        if let (true, Some(_), Some(w), Some(cell)) = (top, root, cells.as_deref_mut(), self.stree.cells.get(b)) {
+        if let (true, Some(_), Some(w), Some(cell)) = (top, root, cells.as_deref_mut(), self.stree.cell_at(b)) {
             let now = out.num_leaves();
             let rows = self.counts[b] as u64;
-            w.push(&DirEntry { cell: cell.clone(), leaf_start: self.leaf_mark, leaves: now - self.leaf_mark, rows })?;
+            w.push(&DirEntry { cell, leaf_start: self.leaf_mark, leaves: now - self.leaf_mark, rows })?;
             self.leaf_mark = now;
         }
         Ok(())
@@ -117,8 +117,8 @@ fn build_bucket_in_memory(
     let batch = temp_rows::read_batch(&frame.paths[b], d, m, frame.counts[b], bucket_io::IO_BUF_BYTES)?;
     let _ = fs::remove_file(&frame.paths[b]);
     let mut idx: Vec<usize> = (0..batch.len()).collect();
-    let cell_target = frame.stree.grid.as_deref().zip(frame.stree.cells.get(b)).filter(|_| top && !batch.is_empty());
-    if let (Some((grid, cell)), Some(dir)) = (cell_target, cells.as_deref_mut()) {
+    let cell = if top && !batch.is_empty() { frame.stree.cell_at(b) } else { None };
+    if let (Some(grid), Some(cell), Some(dir)) = (frame.stree.grid.as_deref(), cell.as_ref(), cells.as_deref_mut()) {
         let emitted = emit(grid, cell, &batch, &mut idx, &mut Emit { inv_scale, out, dir })?;
         frame.complete_emitted(emitted.expect("a non-empty cell emits a subtree"), out);
         return Ok(());
@@ -185,7 +185,7 @@ pub(crate) fn advance_build_stack(
     let sample =
         temp_rows::sample_rows(&path, d, m, count, profile::sample_cap_for(n_buckets, d, m))?;
     let stree = SampleTree::build(&sample, inv_scale, split_depth);
-    let io_buf = profile::compact_io_buf_for(n_buckets);
+    let io_buf = profile::compact_io_buf_for_dim(n_buckets, d);
     let buckets = bucket_io::create_bucket_files_buf(dir, n_buckets, io_buf)?;
     let reader = SegmentReader::open(&path, d, m, io_buf * 4)?;
     frame.split = Some(SubSplit {

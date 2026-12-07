@@ -110,9 +110,15 @@ impl NodeRef {
     }
 }
 
-pub(crate) fn size_ranks(runs: &[&LsmRun]) -> Vec<u16> {
+pub(crate) fn size_order(runs: &[&LsmRun]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..runs.len()).collect();
     order.sort_by_key(|&i| (Reverse(runs[i].num_rows), i));
+    order
+}
+
+#[cfg(test)]
+pub(crate) fn size_ranks(runs: &[&LsmRun]) -> Vec<u16> {
+    let order = size_order(runs);
     let mut ranks = vec![0u16; runs.len()];
     for (rank, &i) in order.iter().enumerate() {
         ranks[i] = rank as u16;

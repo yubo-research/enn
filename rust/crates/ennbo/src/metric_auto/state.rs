@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
@@ -10,6 +12,7 @@ use crate::reservoir::ReservoirState;
 pub(crate) const METRIC_STATE_FILE: &str = "metric_state.json";
 pub(crate) const RESERVOIR_STATE_FILE: &str = "metric_reservoir.json";
 pub(crate) const RESERVOIR_ROWS_FILE: &str = "metric_reservoir_rows.bin";
+pub(crate) const RESERVOIR_LIVE_FILE: &str = "metric_reservoir_live.bin";
 pub(crate) const RESERVOIR_SAVE_PERIODS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,15 +64,30 @@ impl AutoMetric {
         self.save_reservoir(work_dir)
     }
 
+    pub(crate) fn attach_disk_reservoir(&mut self, work_dir: &Path) -> Result<(), ENNError> {
+        self.rows.attach_disk_x(&work_dir.join(RESERVOIR_LIVE_FILE))
+    }
+
     pub(crate) fn save_reservoir(&mut self, work_dir: &Path) -> Result<(), ENNError> {
         let rows_path = work_dir.join(RESERVOIR_ROWS_FILE);
         let staged = rows_path.with_extension("bin.tmp");
-        std::fs::write(
-            &staged,
-            encode_rows(self.rows.num_seen(), self.rows.x(), self.rows.y()),
-        )
-        .and_then(|()| std::fs::rename(&staged, &rows_path))
-        .map_err(|e| ENNError::InvalidParameter(format!("{}: {e}", rows_path.display())))?;
+        let count = self.rows.len() * (self.rows.num_dim() + self.rows.num_outputs());
+        let io_err = |e: std::io::Error| {
+            ENNError::InvalidParameter(format!("{}: {e}", rows_path.display()))
+        };
+        let file = File::create(&staged).map_err(io_err)?;
+        let mut w = BufWriter::with_capacity(64 * 1024, file);
+        w.write_all(&(self.rows.num_seen() as u64).to_le_bytes())
+            .map_err(io_err)?;
+        w.write_all(&(count as u64).to_le_bytes()).map_err(io_err)?;
+        self.rows.write_x_to(&mut w).map_err(io_err)?;
+        for v in self.rows.y() {
+            w.write_all(&v.to_le_bytes()).map_err(io_err)?;
+        }
+        let file = w.into_inner().map_err(|e| io_err(e.into_error()))?;
+        ennbo_bpann::lsm::advise::fadvise_dontneed(&file, 0, 0);
+        drop(file);
+        std::fs::rename(&staged, &rows_path).map_err(io_err)?;
         bpann_write_json(&work_dir.join(RESERVOIR_STATE_FILE), &self.rows.state())
             .map_err(file_error)?;
         self.saved_seen = self.rows.num_seen();
@@ -134,16 +152,6 @@ impl AutoMetric {
         self.counters = state.counters;
         self.prev_fit = state.prev_fit;
     }
-}
-
-fn encode_rows(num_seen: usize, x: &[f64], y: &[f64]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 * (2 + x.len() + y.len()));
-    out.extend_from_slice(&(num_seen as u64).to_le_bytes());
-    out.extend_from_slice(&((x.len() + y.len()) as u64).to_le_bytes());
-    for v in x.iter().chain(y) {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    out
 }
 
 fn decode_rows(

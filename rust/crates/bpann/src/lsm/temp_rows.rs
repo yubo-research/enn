@@ -42,14 +42,20 @@ pub(crate) struct SegView<'a> {
 pub(crate) struct Groups {
     order: Vec<u64>,
     scratch: Vec<u8>,
+    raw_buf: Vec<u8>,
+    x_buf: Vec<f64>,
+    y_buf: Vec<f64>,
+    center_buf: Vec<f64>,
+    step_buf: Vec<f64>,
 }
 
 impl Groups {
-    pub(crate) fn write(
+    fn write_with_decoded(
         &mut self,
         buckets: &mut Buckets,
         counts: &mut [usize],
         seg: SegView<'_>,
+        decoded: Option<&RowBatch>,
         dest: &[usize],
     ) -> Result<(), BpannError> {
         self.order.clear();
@@ -57,21 +63,47 @@ impl Groups {
             .extend(dest.iter().enumerate().map(|(i, &b)| ((b as u64) << 32) | i as u64));
         self.order.sort_unstable();
         let rb = seg.row_bytes;
+        let raw_rb = raw_row_bytes(seg.d, seg.m);
+        let mut head_ready = false;
         let mut k = 0;
         while k < self.order.len() {
             let b = (self.order[k] >> 32) as usize;
             let e = k + self.order[k..].iter().take_while(|&&o| (o >> 32) as usize == b).count();
             let n = e - k;
             let w = &mut buckets[b].1;
-            if seg.quant && seg.head.len() + n * rb > n * raw_row_bytes(seg.d, seg.m) {
+            if seg.quant && seg.head.len() + n * rb > n * raw_rb {
                 w.write_all(&(n as u32).to_le_bytes()).map_err(io_err)?;
-                let mut raw = vec![0u8; raw_row_bytes(seg.d, seg.m)];
-                let (mut x, mut y) = (vec![0.0f64; seg.d], vec![0.0f64; seg.m]);
-                for &o in &self.order[k..e] {
-                    let i = (o & 0xffff_ffff) as usize;
-                    let id = decode_row(true, seg.head, &seg.rows[i * rb..(i + 1) * rb], &mut x, &mut y);
-                    encode_raw_row(&mut raw, id, &x, &y);
-                    w.write_all(&raw).map_err(io_err)?;
+                self.raw_buf.resize(raw_rb, 0);
+                if let Some(batch) = decoded {
+                    for &o in &self.order[k..e] {
+                        let i = (o & 0xffff_ffff) as usize;
+                        encode_raw_row(&mut self.raw_buf, batch.ids[i], batch.x_row(i), batch.y_row(i));
+                        w.write_all(&self.raw_buf).map_err(io_err)?;
+                    }
+                } else {
+                    if !head_ready {
+                        self.center_buf.resize(seg.d, 0.0);
+                        self.step_buf.resize(seg.d, 0.0);
+                        for j in 0..seg.d {
+                            self.center_buf[j] = f64_at(seg.head, j * 8);
+                            self.step_buf[j] = quant::step(LeafLayout::read_half_from_payload(seg.head, seg.d, j));
+                        }
+                        self.x_buf.resize(seg.d, 0.0);
+                        self.y_buf.resize(seg.m, 0.0);
+                        head_ready = true;
+                    }
+                    for &o in &self.order[k..e] {
+                        let i = (o & 0xffff_ffff) as usize;
+                        let id = decode_quant_row(
+                            &self.center_buf,
+                            &self.step_buf,
+                            &seg.rows[i * rb..(i + 1) * rb],
+                            &mut self.x_buf,
+                            &mut self.y_buf,
+                        );
+                        encode_raw_row(&mut self.raw_buf, id, &self.x_buf, &self.y_buf);
+                        w.write_all(&self.raw_buf).map_err(io_err)?;
+                    }
                 }
             } else {
                 let flag = if seg.quant { QUANT } else { 0 };
@@ -86,6 +118,16 @@ impl Groups {
             k = e;
         }
         Ok(())
+    }
+
+    pub(crate) fn write(
+        &mut self,
+        buckets: &mut Buckets,
+        counts: &mut [usize],
+        seg: SegView<'_>,
+        dest: &[usize],
+    ) -> Result<(), BpannError> {
+        self.write_with_decoded(buckets, counts, seg, None, dest)
     }
 
     pub(crate) fn write_batch(
@@ -131,7 +173,7 @@ impl Groups {
             rows: &page[layout.header_bytes..end],
             row_bytes: layout.row_bytes,
         };
-        self.write(buckets, counts, seg, dest)
+        self.write_with_decoded(buckets, counts, seg, Some(rows), dest)
     }
 }
 
@@ -180,12 +222,25 @@ impl Segment {
     }
 }
 
+fn decode_quant_row(center: &[f64], step: &[f64], row: &[u8], x: &mut [f64], y: &mut [f64]) -> u32 {
+    let d = x.len();
+    for (j, slot) in x.iter_mut().enumerate() {
+        let q = i16::from_le_bytes([row[4 + 2 * j], row[5 + 2 * j]]);
+        *slot = f64::from(quant::dequantize(center[j], step[j], q) as f32);
+    }
+    let y_off = 4 + 2 * d;
+    for (k, slot) in y.iter_mut().enumerate() {
+        *slot = f64_at(row, y_off + 8 * k);
+    }
+    u32_at(row, 0)
+}
+
 fn decode_row(quant: bool, head: &[u8], row: &[u8], x: &mut [f64], y: &mut [f64]) -> u32 {
     let d = x.len();
     let y_off = if quant {
         for (j, slot) in x.iter_mut().enumerate() {
             let q = i16::from_le_bytes([row[4 + 2 * j], row[5 + 2 * j]]);
-            let step = quant::step(f64_at(head, (d + j) * 8));
+            let step = quant::step(LeafLayout::read_half_from_payload(head, d, j));
             *slot = f64::from(quant::dequantize(f64_at(head, j * 8), step, q) as f32);
         }
         4 + 2 * d
@@ -247,7 +302,7 @@ impl SegmentReader {
         let s = &mut self.seg;
         s.quant = word & QUANT != 0;
         s.n = (word & !QUANT) as usize;
-        s.head.resize(if s.quant { 16 * s.d } else { 0 }, 0);
+        s.head.resize(if s.quant { LeafLayout::head_payload_bytes(s.d) } else { 0 }, 0);
         self.r.read_exact(&mut s.head).map_err(io_err)?;
         s.rows.resize(s.n * s.row_bytes(), 0);
         self.r.read_exact(&mut s.rows).map_err(io_err)?;

@@ -110,8 +110,8 @@ fn a_crash_while_staging_the_manifest_keeps_the_previous_one() {
 fn a_manifest_from_a_newer_format_version_is_not_misread() {
     reopen_after(|p| {
         let text = std::fs::read_to_string(p.join(MANIFEST)).unwrap();
-        assert!(text.contains("\"version\":2"), "{text}");
-        std::fs::write(p.join(MANIFEST), text.replace("\"version\":2", "\"version\":99")).unwrap();
+        assert!(text.contains("\"version\":4"), "{text}");
+        std::fs::write(p.join(MANIFEST), text.replace("\"version\":4", "\"version\":99")).unwrap();
     });
 }
 

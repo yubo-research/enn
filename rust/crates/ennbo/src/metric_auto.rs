@@ -1,5 +1,5 @@
 use crate::error::ENNError;
-use crate::metric_loo::loo_loglik_rows;
+use crate::metric_loo::loo_loglik_pair;
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
 use crate::metric_weights::{too_few_rows, validate_tied_dims, Dependence, DEPENDENCE_FLOOR};
 use crate::reservoir::RowReservoir;
@@ -127,9 +127,17 @@ fn fit_metric(
     }
     let dep = Dependence::new(x, n, d, y, m, tied)?;
     let w = dep.weights(DEPENDENCE_FLOOR, None);
+    if w.first().is_some_and(|&w0| w.iter().all(|&v| v == w0)) {
+        return Ok(MetricFit {
+            weights: w,
+            gain: 0.0,
+            se: 0.0,
+            dependence: Some(dep),
+        });
+    }
     let ones = vec![1.0; d];
-    let (learned, learned_rows) = loo_loglik_rows(x, n, d, y, m, &w, k);
-    let (uniform, uniform_rows) = loo_loglik_rows(x, n, d, y, m, &ones, k);
+    let ((learned, learned_rows), (uniform, uniform_rows)) =
+        loo_loglik_pair(x, (n, d), y, m, (&w, &ones), k);
     Ok(MetricFit {
         weights: w,
         gain: learned - uniform,
@@ -317,15 +325,11 @@ impl AutoMetric {
 
     fn refit_untimed(&mut self) -> Result<Option<ScaleUpdate>, ENNError> {
         let n = self.rows.len();
-        let fit = fit_metric(
-            self.rows.x(),
-            n,
-            self.rows.num_dim(),
-            self.rows.y(),
-            self.rows.num_outputs(),
-            AUTO_K,
-            &self.tied,
-        )?;
+        let d = self.rows.num_dim();
+        let m = self.rows.num_outputs();
+        let fit = self
+            .rows
+            .with_x_slice(|x| fit_metric(x, n, d, self.rows.y(), m, AUTO_K, &self.tied))?;
         let (gain, se) = (fit.gain, fit.se);
         self.heldout_gain = Some(gain);
         self.gain_se = Some(se);
@@ -359,7 +363,7 @@ impl AutoMetric {
                 .zip(self.weights.iter())
                 .map(|(t, w)| (t / w).ln().abs())
                 .fold(0.0, f64::max);
-        if n >= 512 {
+        if n >= 2048 {
             release_free_heap();
         }
         if change > AUTO_RESCALE_TOL {
@@ -602,5 +606,21 @@ mod tests {
         assert_eq!(w, w2);
         assert_eq!(gain, gain2);
         assert!(se.is_finite() && se > 0.0);
+    }
+
+    #[test]
+    fn fit_metric_uniform_weights_short_circuits_zero_gain() {
+        let (n, d) = (120, 4);
+        let mut x = vec![0.0; n * d];
+        for i in 0..n {
+            let v = (i % 10) as f64;
+            for j in 0..d {
+                x[i * d + j] = v;
+            }
+        }
+        let y: Vec<f64> = (0..n).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        let (w, gain, se) = auto_weights_with_error(&x, n, d, &y, 1, 10, &[]).unwrap();
+        assert!(w.iter().all(|&v| v == w[0]));
+        assert_eq!((gain, se), (0.0, 0.0));
     }
 }

@@ -15,6 +15,7 @@ mod exact_scan_tests;
 mod query_tests;
 pub mod cell_plan;
 mod exact;
+mod gram;
 pub mod compact;
 pub mod dyadic;
 #[cfg(test)]
@@ -22,6 +23,8 @@ mod merge_probe;
 #[cfg(test)]
 mod path_probe;
 pub mod leaf;
+pub(crate) mod leaf_score;
+mod leaf_simd;
 pub mod node_id;
 pub mod node_ref;
 pub mod output;
@@ -31,6 +34,7 @@ pub mod prefetch;
 pub mod profile;
 pub mod quant;
 pub mod query;
+mod route;
 pub mod row_batch;
 pub mod run;
 pub mod sample_tree;
@@ -59,8 +63,9 @@ const BULK_CHUNK: usize = 16_384;
 pub const MANIFEST_FILE: &str = "lnn_manifest.json";
 const LEGACY_MANIFEST_FILE: &str = "pages.bin";
 const MANIFEST_FORMAT: &str = "lnn";
-const MANIFEST_VERSION: u32 = 2;
-const SINGLE_PAGE_LAYOUT_VERSION: u32 = 1;
+const MANIFEST_VERSION: u32 = 4;
+const LEGACY_MULTI_PAGE_VERSION: u32 = 2;
+const LEGACY_F64_HALF_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct RunMeta {
@@ -88,6 +93,8 @@ struct Manifest {
     version: u32,
     num_dim: usize,
     num_metrics: usize,
+    #[serde(default)]
+    page_bytes: usize,
     indexed_rows: usize,
     next_gen: u64,
     levels: Vec<Vec<RunMeta>>,
@@ -190,8 +197,14 @@ impl LsmKdIndex {
         if m.num_dim != self.layout.num_dim || m.num_metrics != self.layout.num_metrics {
             return Ok(false);
         }
+        if m.page_bytes > 0 && m.page_bytes != self.layout.page_bytes {
+            return Ok(false);
+        }
         let single_page = self.layout.page_bytes == leaf::PAGE_SIZE || self.layout.num_metrics == 0;
-        if m.version <= SINGLE_PAGE_LAYOUT_VERSION && !single_page {
+        if m.version <= LEGACY_MULTI_PAGE_VERSION && !single_page {
+            return Ok(false);
+        }
+        if m.version <= LEGACY_F64_HALF_VERSION && self.layout.f32_half {
             return Ok(false);
         }
         let mut levels = Vec::with_capacity(m.levels.len());
@@ -242,7 +255,7 @@ impl LsmKdIndex {
         let level = (self.l0.len() / profile::L0_CAP).max(1).ilog(profile::FAN_IN) as usize;
         let gen_id = self.next_gen;
         self.next_gen += 1;
-        let medium = profile::run_medium(self.l0.len());
+        let medium = profile::run_medium(self.l0.len(), self.layout.num_dim, self.layout.num_metrics);
         let run = build_run(
             &self.index_dir,
             gen_id,
@@ -414,6 +427,7 @@ impl LsmKdIndex {
             version: MANIFEST_VERSION,
             num_dim: self.layout.num_dim,
             num_metrics: self.layout.num_metrics,
+            page_bytes: self.layout.page_bytes,
             indexed_rows: persisted_rows,
             next_gen: self.next_gen,
             levels,

@@ -1,16 +1,52 @@
-use crate::distance::HeavyDims;
 use crate::lsm::quant;
-use crate::lsm::topk::{Bounds, TopK};
+pub use crate::lsm::leaf_score::score_leaf;
 pub use crate::lsm::row_batch::RowBatch;
 
 pub const PAGE_SIZE: usize = 4096;
-const MIN_LEAF_ROWS: usize = 32;
+const MIN_LEAF_ROWS: usize = 64;
+const MIN_WIDE_LEAF_ROWS: usize = 16;
+const TARGET_MAX_LEAF_BYTES: usize = 44 * 1024;
+pub(crate) const F32_HALF_MIN_DIM: usize = 257;
+const STACK_DIM: usize = 1024;
+
+pub(crate) struct DimBuf {
+    stack: [f64; STACK_DIM],
+    heap: Vec<f64>,
+    len: usize,
+}
+
+impl DimBuf {
+    pub(crate) fn filled(len: usize, val: f64) -> Self {
+        if len <= STACK_DIM {
+            Self {
+                stack: [val; STACK_DIM],
+                heap: Vec::new(),
+                len,
+            }
+        } else {
+            Self {
+                stack: [0.0; STACK_DIM],
+                heap: vec![val; len],
+                len,
+            }
+        }
+    }
+
+    pub(crate) fn as_mut(&mut self) -> &mut [f64] {
+        if self.len <= STACK_DIM {
+            &mut self.stack[..self.len]
+        } else {
+            &mut self.heap
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeafLayout {
     pub num_dim: usize,
     pub num_metrics: usize,
     pub inline_y: bool,
+    pub f32_half: bool,
     pub header_bytes: usize,
     pub row_bytes: usize,
     pub page_bytes: usize,
@@ -18,8 +54,32 @@ pub struct LeafLayout {
 }
 
 impl LeafLayout {
+    pub const fn uses_f32_half(num_dim: usize) -> bool {
+        num_dim >= F32_HALF_MIN_DIM
+    }
+
+    pub const fn head_payload_bytes(num_dim: usize) -> usize {
+        if Self::uses_f32_half(num_dim) {
+            12 * num_dim
+        } else {
+            16 * num_dim
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn read_half_from_payload(payload: &[u8], num_dim: usize, j: usize) -> f64 {
+        if Self::uses_f32_half(num_dim) {
+            let off = num_dim * 8 + j * 4;
+            f64::from(f32::from_le_bytes(payload[off..off + 4].try_into().unwrap()))
+        } else {
+            let off = (num_dim + j) * 8;
+            f64::from_le_bytes(payload[off..off + 8].try_into().unwrap())
+        }
+    }
+
     pub fn new(num_dim: usize, num_metrics: usize) -> Self {
-        let header_bytes = 4 + 16 * num_dim;
+        let f32_half = Self::uses_f32_half(num_dim);
+        let header_bytes = 4 + Self::head_payload_bytes(num_dim);
         let row_with_y = 4 + 2 * num_dim + 8 * num_metrics;
         let inline_y = num_metrics > 0;
         let row_bytes = if inline_y {
@@ -27,7 +87,13 @@ impl LeafLayout {
         } else {
             4 + 2 * num_dim
         };
-        let min_bytes = header_bytes + MIN_LEAF_ROWS * row_bytes;
+        let target_rows = if header_bytes + MIN_LEAF_ROWS * row_bytes <= TARGET_MAX_LEAF_BYTES {
+            MIN_LEAF_ROWS
+        } else {
+            let fit = TARGET_MAX_LEAF_BYTES.saturating_sub(header_bytes) / row_bytes;
+            fit.clamp(MIN_WIDE_LEAF_ROWS, MIN_LEAF_ROWS)
+        };
+        let min_bytes = header_bytes + target_rows * row_bytes;
         let pages = min_bytes.div_ceil(PAGE_SIZE).max(1);
         let page_bytes = pages * PAGE_SIZE;
         let capacity = (page_bytes - header_bytes) / row_bytes;
@@ -35,6 +101,7 @@ impl LeafLayout {
             num_dim,
             num_metrics,
             inline_y,
+            f32_half,
             header_bytes,
             row_bytes,
             page_bytes,
@@ -100,28 +167,38 @@ pub(crate) fn pack_leaf_into_bbox(
     if count == 0 {
         return;
     }
-    let mut mins = vec![f64::INFINITY; d];
-    let mut maxs = vec![f64::NEG_INFINITY; d];
-    extend_bbox(batch, indices, &mut mins, &mut maxs);
-    for (((lo, hi), &a), &b) in run_mins.iter_mut().zip(run_maxs.iter_mut()).zip(&mins).zip(&maxs) {
+    let mut mins_buf = DimBuf::filled(d, f64::INFINITY);
+    let mut maxs_buf = DimBuf::filled(d, f64::NEG_INFINITY);
+    let (mins, maxs) = (mins_buf.as_mut(), maxs_buf.as_mut());
+    extend_bbox(batch, indices, mins, maxs);
+    for (((lo, hi), &a), &b) in run_mins.iter_mut().zip(run_maxs.iter_mut()).zip(mins.iter()).zip(maxs.iter()) {
         *lo = if a < *lo { a } else { *lo };
         *hi = if b > *hi { b } else { *hi };
     }
-    let mut center = vec![0.0f64; d];
-    let mut half = vec![0.0f64; d];
+    let mut center_buf = DimBuf::filled(d, 0.0);
+    let mut inv_step_buf = DimBuf::filled(d, 0.0);
+    let (center, inv_step) = (center_buf.as_mut(), inv_step_buf.as_mut());
     for j in 0..d {
         center[j] = 0.5 * (mins[j] + maxs[j]);
-        half[j] = 0.5 * (maxs[j] - mins[j]);
+        let half_raw = 0.5 * (maxs[j] - mins[j]);
         put_f64(buf, 4 + j * 8, center[j]);
-        put_f64(buf, 4 + d * 8 + j * 8, half[j]);
+        let half = if layout.f32_half {
+            let h32 = quant::half_to_f32_ceil(half_raw);
+            buf[4 + d * 8 + j * 4..4 + d * 8 + j * 4 + 4].copy_from_slice(&h32.to_le_bytes());
+            f64::from(h32)
+        } else {
+            put_f64(buf, 4 + d * 8 + j * 8, half_raw);
+            half_raw
+        };
+        inv_step[j] = quant::inv_step(half);
     }
     let rows = &mut buf[layout.header_bytes..layout.header_bytes + count * layout.row_bytes];
     for (row, &idx) in rows.chunks_exact_mut(layout.row_bytes).zip(indices) {
         row[0..4].copy_from_slice(&batch.ids[idx].to_le_bytes());
         let x = batch.x_row(idx);
         let qs = &mut row[4..4 + 2 * d];
-        for (((q, &xj), &c), &h) in qs.chunks_exact_mut(2).zip(x).zip(&center).zip(&half) {
-            let v = quant::quantize(xj, c, h);
+        for (((q, &xj), &c), &ist) in qs.chunks_exact_mut(2).zip(x).zip(center.iter()).zip(inv_step.iter()) {
+            let v = quant::quantize_scaled(xj, c, ist);
             q.copy_from_slice(&v.to_le_bytes());
         }
         if layout.inline_y {
@@ -152,14 +229,16 @@ pub fn unpack_leaf(layout: &LeafLayout, buf: &[u8], out: &mut RowBatch) {
     if count == 0 {
         return;
     }
-    let mut center = vec![0.0f64; d];
-    let mut step = vec![0.0f64; d];
+    let mut center_buf = DimBuf::filled(d, 0.0);
+    let mut step_buf = DimBuf::filled(d, 0.0);
+    let mut x_buf = DimBuf::filled(d, 0.0);
+    let mut y_buf = DimBuf::filled(m, 0.0);
+    let (center, step, x, y) = (center_buf.as_mut(), step_buf.as_mut(), x_buf.as_mut(), y_buf.as_mut());
+    let payload = &buf[4..layout.header_bytes];
     for j in 0..d {
         center[j] = get_f64(buf, 4 + j * 8);
-        step[j] = quant::step(get_f64(buf, 4 + d * 8 + j * 8));
+        step[j] = quant::step(LeafLayout::read_half_from_payload(payload, d, j));
     }
-    let mut x = vec![0.0f64; d];
-    let mut y = vec![0.0f64; m];
     let mut off = layout.header_bytes;
     for _ in 0..count {
         let id = get_u32(buf, off);
@@ -174,123 +253,7 @@ pub fn unpack_leaf(layout: &LeafLayout, buf: &[u8], out: &mut RowBatch) {
                 off += 8;
             }
         }
-        out.push(id, &x, &y);
-    }
-}
-
-#[inline]
-fn coded_term(coded: &[u8], j: usize, rel_query: &[f64], step: &[f64]) -> f64 {
-    let q = f64::from(i16::from_le_bytes([coded[2 * j], coded[2 * j + 1]]));
-    let delta = rel_query[j] - q * step[j];
-    delta * delta
-}
-
-#[inline]
-fn coded_sq_dist(coded: &[u8], rel_query: &[f64], step: &[f64]) -> f64 {
-    let mut dist = 0.0f64;
-    for ((pair, &rel), &st) in coded.chunks_exact(2).zip(rel_query).zip(step) {
-        let q = f64::from(i16::from_le_bytes([pair[0], pair[1]]));
-        let delta = rel - q * st;
-        dist += delta * delta;
-    }
-    dist
-}
-
-#[inline]
-fn box_term(buf: &[u8], d: usize, j: usize, query: &[f64], inv_scale: &[f64]) -> (f64, f64, f64) {
-    let c = get_f64(buf, 4 + j * 8);
-    let h = get_f64(buf, 4 + d * 8 + j * 8);
-    let s = inv_scale[j];
-    let rel = (query[j] - c) * s;
-    let gap = (rel.abs() - h * s).max(0.0);
-    (rel, h, gap * gap)
-}
-
-fn leaf_frame(
-    buf: &[u8],
-    query: &[f64],
-    inv_scale: &[f64],
-    qr: &mut [f64],
-    st: &mut [f64],
-) -> (f64, f64) {
-    let d = qr.len();
-    let mut box_lb = 0.0f64;
-    let mut err2 = 0.0f64;
-    for j in 0..d {
-        let (rel, h, gap_sq) = box_term(buf, d, j, query, inv_scale);
-        box_lb += gap_sq;
-        qr[j] = rel;
-        st[j] = quant::step(h) * inv_scale[j];
-        err2 += st[j] * st[j];
-    }
-    (box_lb, quant::leaf_dist_err(err2))
-}
-
-#[inline(never)]
-pub fn score_leaf(
-    layout: &LeafLayout,
-    buf: &[u8],
-    query: &[f64],
-    inv_scale: &[f64],
-    heavy: &HeavyDims,
-    top: &mut TopK,
-) {
-    let d = layout.num_dim;
-    let m = layout.num_metrics;
-    let count = get_u32(buf, 0) as usize;
-    if count == 0 {
-        return;
-    }
-    let mut q_rel = [0.0f64; 64];
-    let mut step = [0.0f64; 64];
-    let mut q_rel_v;
-    let mut step_v;
-    let (qr, st): (&mut [f64], &mut [f64]) = if d <= 64 {
-        (&mut q_rel[..d], &mut step[..d])
-    } else {
-        q_rel_v = vec![0.0f64; d];
-        step_v = vec![0.0f64; d];
-        (&mut q_rel_v, &mut step_v)
-    };
-    if heavy.exceeds(top.limit(), |j| box_term(buf, d, j, query, inv_scale).2) {
-        return;
-    }
-    let (box_lb, err) = leaf_frame(buf, query, inv_scale, qr, st);
-    if box_lb > top.limit() {
-        return;
-    }
-    let mut y_buf = [0.0f64; 8];
-    let mut y_vec = Vec::new();
-    let mut off = layout.header_bytes;
-    for _ in 0..count {
-        let row_id = get_u32(buf, off);
-        let x_off = off + 4;
-        let admit = Bounds::admit_limit(top.limit(), err);
-        let coded = &buf[x_off..x_off + 2 * d];
-        if heavy.exceeds(admit, |j| coded_term(coded, j, qr, st)) {
-            off += layout.row_bytes;
-            continue;
-        }
-        let dist = coded_sq_dist(coded, qr, st);
-        if dist <= admit {
-            let bounds = Bounds::quantised(dist, err);
-            if layout.inline_y {
-                let y_off = x_off + 2 * d;
-                let y_slice: &mut [f64] = if m <= 8 {
-                    &mut y_buf[..m]
-                } else {
-                    y_vec.resize(m, 0.0);
-                    &mut y_vec
-                };
-                for (j, yv) in y_slice.iter_mut().enumerate() {
-                    *yv = get_f64(buf, y_off + j * 8);
-                }
-                top.offer_bounded(row_id, bounds, y_slice);
-            } else {
-                top.offer_bounded(row_id, bounds, &[]);
-            }
-        }
-        off += layout.row_bytes;
+        out.push(id, x, y);
     }
 }
 
@@ -319,6 +282,38 @@ mod tests {
             assert!(sizes.iter().all(|&s| 2 * s >= capacity), "n = {n}: {sizes:?}");
             let partial = sizes.iter().filter(|&&s| s < capacity).count();
             assert!(partial <= 2, "n = {n}: {partial} partial leaves");
+        }
+    }
+
+    #[test]
+    fn dim_buf_handles_stack_and_heap_dimensions() {
+        for d in [16usize, super::STACK_DIM, super::STACK_DIM + 44] {
+            let layout = super::LeafLayout::new(d, 1);
+            let mut batch = super::RowBatch::with_capacity(d, 1, 4);
+            for i in 0..4u32 {
+                let x: Vec<f64> = (0..d).map(|j| f64::from(i) * 0.25 + (j as f64) * 1e-3).collect();
+                batch.push(i, &x, &[f64::from(i)]);
+            }
+            let mut buf = vec![0u8; layout.page_bytes];
+            let mut bmin = vec![f64::INFINITY; d];
+            let mut bmax = vec![f64::NEG_INFINITY; d];
+            let indices = [0usize, 1, 2, 3];
+            super::pack_leaf_into_bbox(&layout, &batch, &indices, &mut buf, &mut bmin, &mut bmax);
+            let mut out = super::RowBatch::with_capacity(d, 1, 4);
+            super::unpack_leaf(&layout, &buf, &mut out);
+            assert_eq!(out.ids, batch.ids);
+            let q: Vec<f64> = (0..d).map(|j| 0.5 + (j as f64) * 1e-3).collect();
+            let inv = vec![1.0; d];
+            let heavy = crate::distance::HeavyDims::new(&inv);
+            let mut top = crate::lsm::topk::TopK::new(2);
+            super::score_leaf(&layout, &buf, &q, &inv, &heavy, &mut top);
+            let res = top
+                .resolve(|id| {
+                    let rx = batch.x_row(id as usize);
+                    Ok::<f64, ()>(q.iter().zip(rx).map(|(a, b)| (a - b) * (a - b)).sum())
+                })
+                .unwrap();
+            assert_eq!(res[0].0, 2);
         }
     }
 }
