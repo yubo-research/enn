@@ -1,21 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import subprocess
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Callable
 
-from ops.cgroup import EVAL_CPUS
 from ops.evaluate import REPO_ROOT, eval_command
+from ops.modal_runtime import MODAL_CPU, TIMEOUT_S, enn_image, format_result, run_all
 
-REMOTE_ROOT = "/root"
+__all__ = ["format_result", "run_all", "run_eval_captured", "run_on_modal"]
+
 MODAL_MEMORY_MIB = 95
-TIMEOUT_S = 24 * 3600
-_IGNORE = ["**/__pycache__", "**/*.pyc"]
-
-EvalResult = tuple[str, int, str]
-RemoteCall = Callable[[str], Awaitable[tuple[int, str]]]
 
 
 def run_eval_captured(eval_id: str) -> tuple[int, str]:
@@ -31,67 +25,13 @@ def run_eval_captured(eval_id: str) -> tuple[int, str]:
     return proc.returncode, proc.stdout
 
 
-async def _call_one(call: RemoteCall, eval_id: str) -> EvalResult:
-    try:
-        rc, output = await call(eval_id)
-    except Exception as exc:  # noqa: BLE001
-        return eval_id, 1, f"{type(exc).__name__}: {exc}\n"
-    return eval_id, rc, output
-
-
-async def iter_completed(
-    call: RemoteCall, names: list[str]
-) -> AsyncIterator[EvalResult]:
-    """Start one call per eval; yield each result as soon as its call finishes."""
-    for fut in asyncio.as_completed([_call_one(call, name) for name in names]):
-        yield await fut
-
-
-def format_result(eval_id: str, rc: int, output: str) -> str:
-    status = "ok" if rc == 0 else f"FAILED rc={rc}"
-    body = output if output.endswith("\n") or not output else output + "\n"
-    return f"===== {eval_id} ({status}) =====\n{body}===== end {eval_id} ====="
-
-
-async def run_all(
-    names: list[str],
-    echo: Callable[[str], None],
-    call: RemoteCall,
-    context: AbstractAsyncContextManager[object],
-) -> list[str]:
-    """Echo each eval's full output once it completes; return ids of failed evals."""
-    failed: list[str] = []
-    async with context:
-        async for eval_id, rc, output in iter_completed(call, names):
-            echo(format_result(eval_id, rc, output))
-            if rc != 0:
-                failed.append(eval_id)
-    return failed
-
-
 def _remote_runtime():
     """Construct Modal resources only when a remote run is requested."""
     import modal
 
-    image = (
-        modal.Image.debian_slim(python_version="3.12")
-        .apt_install("libgomp1", "libopenblas0", "libblas3", "liblapack3")
-        .pip_install(
-            "numpy==2.4.6",
-            "scipy==1.17.1",
-            "click==8.4.2",
-            "nds==0.4.3",
-        )
-        .env({"PYTHONPATH": f"{REMOTE_ROOT}{os.pathsep}{REMOTE_ROOT}/src"})
-        .add_local_dir(REPO_ROOT / "src", f"{REMOTE_ROOT}/src", ignore=_IGNORE)
-        .add_local_dir(REPO_ROOT / "evals", f"{REMOTE_ROOT}/evals", ignore=_IGNORE)
-        .add_local_dir(REPO_ROOT / "ops", f"{REMOTE_ROOT}/ops", ignore=_IGNORE)
-    )
-
-    app = modal.App("enn-evals", image=image, include_source=False)
-
+    app = modal.App("enn-evals", image=enn_image(), include_source=False)
     remote = app.function(
-        cpu=(EVAL_CPUS, EVAL_CPUS),
+        cpu=MODAL_CPU,
         memory=(MODAL_MEMORY_MIB, MODAL_MEMORY_MIB),
         timeout=TIMEOUT_S,
     )(run_eval_captured)

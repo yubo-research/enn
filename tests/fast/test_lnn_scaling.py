@@ -129,8 +129,8 @@ def test_cgroup_files_are_parsed(tmp_path) -> None:
 def test_inner_argv_disables_rescoping() -> None:
     options = {"num_obs": 30, "num_dim": 4, "num_test": 5, "out": None}
     argv = cli.inner_argv("optimizer", options)
-    assert argv[2:4] == ["optimizer", "--no-cgroup"]
-    assert argv[4:] == ["--num_obs", "30", "--num_dim", "4", "--num-test", "5"]
+    assert argv[2:5] == ["local", "optimizer", "--no-cgroup"]
+    assert argv[5:] == ["--num_obs", "30", "--num_dim", "4", "--num-test", "5"]
 
 
 def test_cli_scoped_launch_reports_failure(monkeypatch) -> None:
@@ -141,7 +141,7 @@ def test_cli_scoped_launch_reports_failure(monkeypatch) -> None:
         return subprocess.CompletedProcess(command, 3)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = CliRunner().invoke(cli.main, ["optimizer", "--num_obs", "3"])
+    result = CliRunner().invoke(cli.main, ["local", "optimizer", "--num_obs", "3"])
     assert result.exit_code != 0
     assert "status 3" in result.output
     assert seen[0][0] == "systemd-run" and "--no-cgroup" in seen[0]
@@ -174,7 +174,7 @@ def test_tiny_run_reports_every_checkpoint(tmp_path, pattern: str) -> None:
 
 @pytest.mark.parametrize("pattern", ["uniform", "optimizer"])
 def test_cli_command_runs_its_pattern_in_process(tmp_path, pattern: str) -> None:
-    args = [pattern, "--no-cgroup", "--num_obs", "1e1", "--num_dim", "3"]
+    args = ["local", pattern, "--no-cgroup", "--num_obs", "1e1", "--num_dim", "3"]
     args += ["--num-test", "10", "--num-draws", "1", "--work-parent", str(tmp_path)]
     result = CliRunner().invoke(cli.main, args)
     assert result.exit_code == 0, result.output
@@ -188,8 +188,8 @@ def test_cli_defaults_are_ten_dims_and_a_million_obs(monkeypatch) -> None:
         cli, "run_here", lambda pattern, options: seen.append((pattern, options))
     )
     for argv in (
-        ["uniform", "--no-cgroup"],
-        ["optimizer", "--no-cgroup", "--num-obs", "3e2"],
+        ["local", "uniform", "--no-cgroup"],
+        ["local", "optimizer", "--no-cgroup", "--num-obs", "3e2"],
     ):
         result = CliRunner().invoke(cli.main, argv)
         assert result.exit_code == 0, result.output
@@ -201,16 +201,37 @@ def test_cli_defaults_are_ten_dims_and_a_million_obs(monkeypatch) -> None:
 @pytest.mark.parametrize("value", ["0", "2.5", "lots"])
 def test_cli_rejects_bad_num_obs(value: str) -> None:
     result = CliRunner().invoke(
-        cli.main, ["uniform", "--no-cgroup", "--num_obs", value]
+        cli.main, ["local", "uniform", "--no-cgroup", "--num_obs", value]
     )
     assert result.exit_code == 2
     assert "--num_obs" in result.output or "num_obs" in result.output
 
 
-def test_cli_has_only_the_two_commands_and_no_pattern_option() -> None:
-    assert sorted(cli.main.commands) == ["optimizer", "uniform"]
-    result = CliRunner().invoke(cli.main, ["uniform", "--pattern", "optimizer"])
-    assert result.exit_code == 2
+def test_cli_commands_say_where_and_the_argument_says_which_pattern() -> None:
+    assert sorted(cli.main.commands) == ["fetch", "local", "status", "submit"]
+    for argv in (
+        ["local", "uniform", "--pattern", "optimizer"],
+        ["local", "sideways"],
+        ["local"],
+        ["submit"],
+        ["submit", "uniform", "--cgroup"],
+        ["submit", "uniform", "--out", "rows.jsonl"],
+        ["fetch"],
+        ["uniform"],
+    ):
+        assert CliRunner().invoke(cli.main, argv).exit_code == 2, argv
+
+
+def test_cli_help_shows_examples_for_every_command() -> None:
+    result = CliRunner().invoke(cli.main, ["-h"])
+    assert result.exit_code == 0
+    for example in (
+        "local optimizer",
+        "submit uniform optimizer",
+        "status 2",
+        "fetch 2",
+    ):
+        assert f"ops/lnn_scaling.py {example}" in result.output
 
 
 @pytest.mark.parametrize("weighting", [True, False])
@@ -278,10 +299,14 @@ def test_store_tuning_writes_the_pace_and_restores_the_default(
 def test_cli_accepts_zero_io_pace_to_disable_pacing(monkeypatch) -> None:
     seen: list[dict] = []
     monkeypatch.setattr(cli, "run_here", lambda pattern, options: seen.append(options))
-    result = CliRunner().invoke(cli.main, ["uniform", "--no-cgroup", "--io-pace", "0"])
+    result = CliRunner().invoke(
+        cli.main, ["local", "uniform", "--no-cgroup", "--io-pace", "0"]
+    )
     assert result.exit_code == 0, result.output
     assert seen[0]["io_pace"] == 0
-    result = CliRunner().invoke(cli.main, ["uniform", "--no-cgroup", "--io-pace", "-1"])
+    result = CliRunner().invoke(
+        cli.main, ["local", "uniform", "--no-cgroup", "--io-pace", "-1"]
+    )
     assert result.exit_code == 2
 
 
