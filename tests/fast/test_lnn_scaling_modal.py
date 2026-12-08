@@ -75,11 +75,37 @@ def cpu_check(cpus_in_use: float, violations: list[str]):
 PASSING_CHECK = cpu_check(1.01, [])
 
 
+# Stands in for the experiment process: echoes the options it was given and
+# writes two rows to --out. The real child spends ~0.5 s of CPU importing
+# numpy/scipy/enn, which under a loaded `kiss test` pushed these tests past their
+# 3 s budget; tests/slow/test_slow_lnn_scaling_modal.py runs the real one.
+STAND_IN_CHILD = """
+import json, sys, time
+args = sys.argv[1:]
+print("pattern =", args[1], flush=True)
+flags = dict(zip(args[3::2], args[4::2]))
+for flag, value in flags.items():
+    print(flag.lstrip("-"), "=", value, flush=True)
+with open(flags["--out"], "w") as out:
+    out.writelines(json.dumps({"n": n}) + "\\n" for n in (1.0, 3.0))
+time.sleep(0.3)
+"""
+
+
+REAL_INNER_ARGV = cli.inner_argv
+
+
+def stand_in_argv(pattern: str, options: dict[str, object]) -> list[str]:
+    real = REAL_INNER_ARGV(pattern, options)
+    return [sys.executable, "-c", STAND_IN_CHILD, *real[2:]]
+
+
 def tiny_experiment(
     tmp_path, monkeypatch, check=PASSING_CHECK
 ) -> tuple[runs.Status, list[str]]:
     monkeypatch.setenv("ENN_EVAL_WORK_PARENT", str(tmp_path / "work"))
     monkeypatch.setattr(runs, "check_cpu_limit", check)
+    monkeypatch.setattr(cli, "inner_argv", stand_in_argv)
     commits: list[str] = []
     options = {"num_obs": 3, "num_test": 5, "num_draws": 1}
     status = runs.run_experiment(

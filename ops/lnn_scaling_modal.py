@@ -61,11 +61,13 @@ MIB = 2**20
 #   the host's page cache and are not charged to the scope.
 # - Modal's root disk keeps no page cache to charge (4 KiB random reads cost
 #   ~1.3 ms right after a full read; read file data does not raise memory usage).
-# - Modal's own runtime uses ~58 MiB of the container before the experiment starts.
-# The container limit is a backstop: cap + libraries + runtime, rounded up.
+# - Modal's own runtime + Volume v2 + gVisor sentry uses ~70 MiB at small N and
+#   can spike under heavy multi-GB I/O (at D=1000 N=1e6..3e6, 446 MiB containers
+#   were OOM-killed with exit 137 while charged_rss stayed <= 150.3 MiB).
+# The container limit is a backstop: cap + libraries + runtime headroom.
 MEMORY_CAP_BYTES = EVAL_MEMORY_BYTES
 SHARED_LIBRARY_MIB = 192
-RUNTIME_OVERHEAD_MIB = 64
+RUNTIME_OVERHEAD_MIB = 512
 CONTAINER_MEMORY_MIB = (
     MEMORY_CAP_BYTES // MIB + SHARED_LIBRARY_MIB + RUNTIME_OVERHEAD_MIB
 )
@@ -345,6 +347,7 @@ def _remote_runtime():
         volumes={VOLUME_MOUNT: volume},
         retries=0,
         single_use_containers=True,
+        nonpreemptible=True,
     )(run_remote)
     return app, remote, volume
 
