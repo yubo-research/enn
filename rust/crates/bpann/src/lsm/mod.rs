@@ -16,6 +16,7 @@ mod query_tests;
 pub mod cell_plan;
 mod exact;
 mod gram;
+mod gram_cols;
 pub mod compact;
 pub mod dyadic;
 #[cfg(test)]

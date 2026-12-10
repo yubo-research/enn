@@ -19,9 +19,49 @@ fn f64_as_bytes_mut(vals: &mut [f64]) -> &mut [u8] {
     }
 }
 
-fn write_x_slot(file: &File, slot: usize, num_dim: usize, x: &[f64]) {
-    let off = (slot * num_dim * std::mem::size_of::<f64>()) as u64;
-    let _ = file.write_all_at(f64_as_bytes(x), off);
+const DISK_PAGE: usize = 4096;
+
+fn disk_stride(num_dim: usize) -> usize {
+    (num_dim * std::mem::size_of::<f64>()).div_ceil(DISK_PAGE) * DISK_PAGE
+}
+
+fn write_x_slot(file: &File, slot: usize, num_dim: usize, x: &[f64]) -> std::io::Result<()> {
+    let stride = disk_stride(num_dim);
+    let mut page_rows = vec![0u8; stride];
+    let row = f64_as_bytes(x);
+    page_rows[..row.len()].copy_from_slice(row);
+    file.write_all_at(&page_rows, (slot * stride) as u64)
+}
+
+fn write_x_rows(file: &File, num_dim: usize, xs: &[f64]) -> std::io::Result<()> {
+    for (slot, row) in xs.chunks_exact(num_dim.max(1)).enumerate() {
+        write_x_slot(file, slot, num_dim, row)?;
+    }
+    Ok(())
+}
+
+const READ_CHUNK_ROWS: usize = 64;
+
+fn for_each_x_row(
+    file: &File,
+    num_dim: usize,
+    len: usize,
+    mut f: impl FnMut(usize, &[f64]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let stride = disk_stride(num_dim);
+    let stride_vals = stride / std::mem::size_of::<f64>();
+    let mut chunk = vec![0.0f64; READ_CHUNK_ROWS * stride_vals];
+    let mut first = 0;
+    while first < len {
+        let rows = (len - first).min(READ_CHUNK_ROWS);
+        let vals = &mut chunk[..rows * stride_vals];
+        file.read_exact_at(f64_as_bytes_mut(vals), (first * stride) as u64)?;
+        for (i, slot) in vals.chunks_exact(stride_vals).enumerate() {
+            f(first + i, &slot[..num_dim])?;
+        }
+        first += rows;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,7 +123,7 @@ impl RowReservoir {
             .open(path)
             .map_err(|e| ENNError::InvalidParameter(format!("{}: {e}", path.display())))?;
         if self.len > 0 && !self.xs.is_empty() {
-            file.write_all_at(f64_as_bytes(&self.xs[..self.len * self.num_dim]), 0)
+            write_x_rows(&file, self.num_dim, &self.xs[..self.len * self.num_dim])
                 .map_err(|e| ENNError::InvalidParameter(format!("{}: {e}", path.display())))?;
             ennbo_bpann::lsm::advise::fadvise_dontneed(&file, 0, 0);
         }
@@ -94,11 +134,12 @@ impl RowReservoir {
 
     pub(crate) fn with_x_slice<R>(&self, f: impl FnOnce(&[f64]) -> R) -> R {
         if let Some(ref file) = self.disk_x {
-            let n = self.len * self.num_dim;
-            let mut buf = vec![0.0f64; n];
-            if n > 0 {
-                let _ = file.read_exact_at(f64_as_bytes_mut(&mut buf), 0);
-            }
+            let d = self.num_dim;
+            let mut buf = vec![0.0f64; self.len * d];
+            let _ = for_each_x_row(file, d, self.len, |slot, row| {
+                buf[slot * d..(slot + 1) * d].copy_from_slice(row);
+                Ok(())
+            });
             let out = f(&buf);
             drop(buf);
             ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
@@ -111,15 +152,7 @@ impl RowReservoir {
 
     pub(crate) fn write_x_to(&self, w: &mut impl Write) -> std::io::Result<()> {
         if let Some(ref file) = self.disk_x {
-            let total = self.len * self.num_dim * std::mem::size_of::<f64>();
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut off = 0usize;
-            while off < total {
-                let take = (total - off).min(buf.len());
-                file.read_exact_at(&mut buf[..take], off as u64)?;
-                w.write_all(&buf[..take])?;
-                off += take;
-            }
+            for_each_x_row(file, self.num_dim, self.len, |_, row| w.write_all(f64_as_bytes(row)))?;
             ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
             Ok(())
         } else {
@@ -251,7 +284,7 @@ impl RowReservoir {
         if self.len < self.capacity {
             self.ensure_row_capacity(self.len + 1);
             if let Some(ref file) = self.disk_x {
-                write_x_slot(file, self.len, self.num_dim, x);
+                let _ = write_x_slot(file, self.len, self.num_dim, x);
                 if (self.len + 1) == self.capacity || (self.len + 1).is_multiple_of(512) {
                     ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
                 }
@@ -265,7 +298,7 @@ impl RowReservoir {
             let slot = self.rng.integers_high(self.num_seen as u64 + 1) as usize;
             if slot < self.capacity {
                 if let Some(ref file) = self.disk_x {
-                    write_x_slot(file, slot, self.num_dim, x);
+                    let _ = write_x_slot(file, slot, self.num_dim, x);
                 } else {
                     self.xs[slot * self.num_dim..(slot + 1) * self.num_dim].copy_from_slice(x);
                 }
@@ -301,7 +334,7 @@ impl RowReservoir {
         self.ensure_row_capacity(n);
         if let Some(ref file) = self.disk_x {
             if n > 0 {
-                let _ = file.write_all_at(f64_as_bytes(&x[..n * self.num_dim]), 0);
+                let _ = write_x_rows(file, self.num_dim, &x[..n * self.num_dim]);
                 ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
             }
         } else {
@@ -343,5 +376,23 @@ mod tests {
         mem.write_x_to(&mut stream_mem).unwrap();
         disk.write_x_to(&mut stream_disk).unwrap();
         assert_eq!(stream_disk, stream_mem);
+    }
+
+    #[test]
+    fn disk_slots_start_on_page_boundaries() {
+        assert_eq!(disk_stride(1), DISK_PAGE);
+        assert_eq!(disk_stride(512), DISK_PAGE);
+        assert_eq!(disk_stride(513), 2 * DISK_PAGE);
+        assert_eq!(disk_stride(1000), 2 * DISK_PAGE);
+        let dir = TempDir::new().unwrap();
+        let d = 1000;
+        let mut disk = RowReservoir::new(3, d, 1, 1).unwrap();
+        disk.attach_disk_x(&dir.path().join("res.bin")).unwrap();
+        for i in 0..3 {
+            disk.push_row(&vec![i as f64; d], &[0.0]);
+        }
+        let len = std::fs::metadata(dir.path().join("res.bin")).unwrap().len() as usize;
+        assert_eq!(len, 3 * disk_stride(d));
+        disk.with_x_slice(|got| assert_eq!(got[2 * d], 2.0));
     }
 }

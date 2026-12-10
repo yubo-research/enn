@@ -219,6 +219,16 @@ def experiment_options(grid: bool) -> tuple:
             help="Cold posterior+draw pairs per checkpoint (alternating order); times are medians.",
         ),
         click.option(
+            "--cold-idle-s",
+            "cold_idle_s",
+            type=float,
+            default=DEFAULTS.cold_idle_s,
+            show_default=True,
+            help="Seconds the disk is left idle after each eviction, before the timed cold batch, so every "
+            "batch starts with the same device state. EBS refills its read burst within ~1 s of idle; "
+            "without the gap, back-to-back cold batches run at the throttled ~2,700 IOPS floor.",
+        ),
+        click.option(
             "--io-pace",
             type=CountType(minimum=0),
             default=DEFAULTS.io_pace,

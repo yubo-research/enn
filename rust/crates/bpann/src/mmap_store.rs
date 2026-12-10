@@ -212,6 +212,10 @@ impl MmapColumnStore {
         }
     }
 
+    pub(crate) fn prefetch_row_range(&self, rows: std::ops::Range<usize>) {
+        self.advise_willneed(rows.start * self.row_bytes(), rows.end * self.row_bytes());
+    }
+
     fn advise_willneed(&self, start: usize, end: usize) {
         let end = end.min(self.nrows * self.row_bytes());
         if start < end {

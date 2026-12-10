@@ -33,14 +33,22 @@ def _reg_obs(metric: str) -> int:
     return 0
 
 
+_PEAK_ALLOC_MIB = 32
+_PEAK_MARGIN_MIB = 16
+
+
 @pytest.mark.skipif(not _HAS_PROC, reason="VmRSS and clear_refs need Linux /proc")
 def test_memory_mib_and_reset_peak() -> None:
-    big = np.ones(20_000_000)
+    big = np.ones(_PEAK_ALLOC_MIB * 1024 * 1024 // 8)
     del big
+    before = mod.memory_mib()
+    assert before["peak_mib"] > before["rss_mib"] + _PEAK_MARGIN_MIB, before
     mod.reset_peak()
     mem = mod.memory_mib()
     assert set(mem) == {"rss_mib", "anon_mib", "file_mib", "peak_mib"}
-    assert mem["rss_mib"] > 0 and mem["peak_mib"] < mem["rss_mib"] + 100
+    assert mem["rss_mib"] > 0 and mem["peak_mib"] < mem["rss_mib"] + _PEAK_MARGIN_MIB, (
+        mem
+    )
     assert mem["anon_mib"] + mem["file_mib"] <= mem["rss_mib"] + 1
 
 

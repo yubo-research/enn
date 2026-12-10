@@ -48,6 +48,7 @@ PRIME_ROWS = 2
 WARM_SEED = 7919
 WARM_ROWS = 2000
 DEFAULT_COLD_REPS = 7
+DEFAULT_COLD_IDLE_S = 3.0
 DEFAULT_IO_PACE_BYTES_PER_S = 125_000_000
 STORE_CONFIG_FILE = "ennbo_store.toml"
 TIME_KEYS = ("s", "dev_read_ios", "dev_ms_per_read", "major_faults")
@@ -93,6 +94,7 @@ class LnNConfig:
     weighting: bool = True
     cold_queries: bool = False
     cold_reps: int = DEFAULT_COLD_REPS
+    cold_idle_s: float = DEFAULT_COLD_IDLE_S
     io_pace: int = DEFAULT_IO_PACE_BYTES_PER_S
 
     def __post_init__(self) -> None:
@@ -102,6 +104,8 @@ class LnNConfig:
             raise ValueError("max_n, num_test, num_draws, k and cold_reps must be >= 1")
         if self.io_pace < 0:
             raise ValueError("io_pace must be >= 0 (0 disables pacing)")
+        if self.cold_idle_s < 0:
+            raise ValueError("cold_idle_s must be >= 0")
 
     @property
     def n_grid(self) -> tuple[int, ...]:
@@ -148,7 +152,12 @@ class LnNRun:
         self.fitter = ENNStatefulFitter(k=config.k, seed=seed)
         self.params = None
         self.cold = (
-            ColdStore(work_dir, os.path.join(work_dir, WARM_DIR), self.warm_up)
+            ColdStore(
+                work_dir,
+                os.path.join(work_dir, WARM_DIR),
+                self.warm_up,
+                config.cold_idle_s,
+            )
             if config.cold_queries
             else None
         )
@@ -275,7 +284,10 @@ class LnNRun:
         cfg = self.config
         self.params = params
         x, y = queries(cfg.workload, self.num_rows(), cfg.num_test, "data", cfg.seed)
+        cached = self.cold.snapshot() if self.cold else {}
         post, pairs = self.call_pairs(x)
+        if self.cold:
+            self.cold.restore(cached)
         merged = dict(pairs[0])
         for kind in ("post", "draw"):
             merged[f"{kind}_first_s"] = pairs[0][f"{kind}_s"]

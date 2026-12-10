@@ -92,16 +92,26 @@ fn check_directory(run: &LsmRun) -> Vec<u32> {
     ids
 }
 
-/// Rows per input run. Each first-level merge sees `4 * PER_RUN` rows, the smallest
-/// round count above `SUB_BUILD_MAX`, so it takes the partitioned path that writes cells.
+/// Rows the compactor builds in memory at `D`; a merge of more rows takes a disk path.
+const IN_MEM_ROWS: usize = crate::lsm::profile::in_mem_build_rows(D, 1);
+
+/// Rows per input run of the skewed test. Each first-level merge sees `4 * PER_RUN` rows,
+/// the smallest round count above `IN_MEM_ROWS`, so it takes the partitioned path that writes cells.
 const PER_RUN: usize = 33_000;
-const _: () = assert!(4 * PER_RUN > crate::lsm::profile::SUB_BUILD_MAX);
+const _: () = assert!(4 * PER_RUN > IN_MEM_ROWS);
+
+/// Rows per input run of the cell-run fixture: the fewest for which the second-level merge
+/// (`8 * CELL_PER_RUN` rows) exceeds `IN_MEM_ROWS`. Each first-level merge (`4 * CELL_PER_RUN`)
+/// fits in memory and writes its cell directory on the small path, which halves the fixture's
+/// rows compared with first-level merges that must themselves exceed `IN_MEM_ROWS`.
+const CELL_PER_RUN: usize = IN_MEM_ROWS / 8 + 1;
+const _: () = assert!(4 * CELL_PER_RUN <= IN_MEM_ROWS && 8 * CELL_PER_RUN > IN_MEM_ROWS);
 
 /// Two first-level merges (generations 1-4 and 5-8) whose outputs carry cell directories.
 fn cell_runs(dir: &Path) -> (LsmRun, LsmRun) {
-    let (a, pa) = merge(dir, disk_runs(dir, 1, 4, PER_RUN), 50);
-    let (b, pb) = merge(dir, disk_runs(dir, 5, 4, PER_RUN), 51);
-    assert!(!pa.contains(&"cells") && !pb.contains(&"cells"), "{pa:?} {pb:?}");
+    let (a, pa) = merge(dir, disk_runs(dir, 1, 4, CELL_PER_RUN), 50);
+    let (b, pb) = merge(dir, disk_runs(dir, 5, 4, CELL_PER_RUN), 51);
+    assert_eq!((pa.as_slice(), pb.as_slice()), (&["small", "finished"][..], &["small", "finished"][..]));
     assert!(a.has_cells && b.has_cells);
     (a, b)
 }
@@ -113,8 +123,8 @@ fn aligned_runs_merge_cell_by_cell_without_temp_files_and_keep_every_row() {
     let (c, pc) = merge(dir.path(), vec![a, b], 52);
     assert_eq!(pc, vec!["cells", "finished"]);
     assert!(c.has_cells);
-    let first = PER_RUN as u32;
-    assert_eq!(check_directory(&c), (first..first + 8 * PER_RUN as u32).collect::<Vec<_>>());
+    let first = CELL_PER_RUN as u32;
+    assert_eq!(check_directory(&c), (first..first + 8 * CELL_PER_RUN as u32).collect::<Vec<_>>());
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -128,7 +138,7 @@ fn aligned_runs_merge_cell_by_cell_without_temp_files_and_keep_every_row() {
         assert!(e.rows as usize <= CELL_ROWS, "cell of {} rows exceeds {CELL_ROWS}", e.rows);
         n += 1;
     }
-    assert!(n >= 8 * PER_RUN / CELL_ROWS, "{n} cells");
+    assert!(n >= 8 * CELL_PER_RUN / CELL_ROWS, "{n} cells");
 }
 
 #[test]
@@ -138,8 +148,8 @@ fn a_metric_change_falls_back_to_temp_files_and_realigns_the_output() {
     let inv = vec![8.0, 0.25, 1.0, 2.0];
     let (c, pc) = merge_with(dir.path(), vec![a, b], 52, inv.clone());
     assert!(!pc.contains(&"cells") && c.has_cells, "{pc:?}");
-    let first = PER_RUN as u32;
-    assert_eq!(check_directory(&c), (first..first + 8 * PER_RUN as u32).collect::<Vec<_>>());
+    let first = CELL_PER_RUN as u32;
+    assert_eq!(check_directory(&c), (first..first + 8 * CELL_PER_RUN as u32).collect::<Vec<_>>());
     let r = DirReader::open(&cells_path(&c.path_nodes)).unwrap();
     assert_eq!(r.grid, crate::lsm::dyadic::Grid::from_inv_scale(&inv));
 }
@@ -171,7 +181,9 @@ fn skewed_runs(dir: &Path, first_gen: u64, per: usize) -> Vec<LsmRun> {
 fn skewed_runs_keep_a_complete_cell_directory_and_then_merge_cell_by_cell() {
     let dir = TempDir::new().unwrap();
     let (a, pa) = merge(dir.path(), skewed_runs(dir.path(), 1, PER_RUN), 50);
-    let (b, pb) = merge(dir.path(), skewed_runs(dir.path(), 5, PER_RUN), 51);
+    // The second input only needs a cell directory, which the small path also writes.
+    let (b, pb) = merge(dir.path(), skewed_runs(dir.path(), 5, CELL_PER_RUN), 51);
+    assert!(pa.contains(&"partition") || pa.contains(&"scan"), "{pa:?}");
     assert!(a.has_cells && b.has_cells, "{pa:?} {pb:?}");
     let first = PER_RUN as u32;
     assert_eq!(check_directory(&a), (first..first + 4 * PER_RUN as u32).collect::<Vec<_>>());

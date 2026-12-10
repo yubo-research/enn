@@ -3,6 +3,7 @@ use ndarray::ArrayView2;
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::gram::gram_nt;
+use crate::lsm::gram_cols::{gram_cols, transpose, COLS_MAX_DIM};
 use crate::lsm::leaf::RowBatch;
 use crate::lsm::route::copy_query_row;
 use crate::lsm::topk::{TopK, TopKItem};
@@ -10,8 +11,15 @@ use crate::mmap_store::MmapColumnStore;
 
 const GRAM_MIN_ROWS: usize = 16;
 const GRAM_MIN_QUERIES: usize = 16;
-const GRAM_MIN_DIM: usize = 32;
+const GRAM_MIN_DIM: usize = 8;
 const GRAM_Q_BLOCK: usize = 128;
+const GRAM_BLOCK_BYTES: usize = 256 << 10;
+
+const KTH_SAMPLE_ROWS: usize = 256;
+
+fn gram_q_block(nr: usize) -> usize {
+    (GRAM_BLOCK_BYTES / (8 * nr.max(1))).clamp(4, GRAM_Q_BLOCK)
+}
 
 pub(crate) fn score_l0(l0: &RowBatch, query: &[f64], metric: &ScaledMetric, top: &mut TopK) {
     for i in 0..l0.len() {
@@ -179,22 +187,33 @@ fn score_rows_plain(
     Ok(())
 }
 
+fn kth_smallest(vals: impl Iterator<Item = f64>, k: usize, buf: &mut Vec<f64>) -> f64 {
+    buf.clear();
+    buf.resize(k, f64::INFINITY);
+    for v in vals {
+        if v < buf[k - 1] {
+            let pos = buf.partition_point(|&b| b <= v);
+            buf.copy_within(pos..k - 1, pos + 1);
+            buf[pos] = v;
+        }
+    }
+    buf[k - 1]
+}
+
 fn score_gram_row(
     q_slice: &[f64],
     (gram_row, nx, nq_t, eps): (&[f64], &[f64], f64, f64),
     (ubs, top): (&mut Vec<f64>, &mut TopK),
     offer_row: &mut impl FnMut(usize, &[f64], &mut TopK) -> Result<(), BpannError>,
 ) -> Result<(), BpannError> {
-    ubs.clear();
-    for (off, &g) in gram_row.iter().enumerate() {
-        let sum_n = nq_t + nx[off];
-        ubs.push((sum_n - 2.0 * g) + eps * sum_n);
-    }
     let mut cutoff = top.limit();
-    if top.k > 0 && ubs.len() >= top.k {
-        let kth = top.k - 1;
-        let (_, &mut val, _) = ubs.select_nth_unstable_by(kth, f64::total_cmp);
-        cutoff = cutoff.min(val);
+    if top.k > 0 && gram_row.len() >= top.k {
+        let step = (gram_row.len() / KTH_SAMPLE_ROWS.max(16 * top.k)).max(1);
+        let ub = gram_row.iter().zip(nx).step_by(step).map(|(&g, &n)| {
+            let sum_n = nq_t + n;
+            (sum_n - 2.0 * g) + eps * sum_n
+        });
+        cutoff = cutoff.min(kth_smallest(ub, top.k, ubs));
     }
     for (off, &g) in gram_row.iter().enumerate() {
         let sum_n = nq_t + nx[off];
@@ -220,12 +239,14 @@ fn run_gram_batch(
     let d = queries.ncols();
     let eps = 16.0 * (d + 4) as f64 * f64::EPSILON;
     let mut q_row = vec![0.0f64; d];
-    let mut qs = vec![0.0f64; GRAM_Q_BLOCK * d];
-    let mut nq = vec![0.0f64; GRAM_Q_BLOCK];
-    let mut gram = vec![0.0f64; GRAM_Q_BLOCK * nr];
-    let mut ubs = Vec::with_capacity(nr);
-    for q0 in (0..queries.nrows()).step_by(GRAM_Q_BLOCK) {
-        let qn = (queries.nrows() - q0).min(GRAM_Q_BLOCK);
+    let q_block = gram_q_block(nr);
+    let mut qs = vec![0.0f64; q_block * d];
+    let mut nq = vec![0.0f64; q_block];
+    let mut gram = vec![0.0f64; q_block * nr];
+    let mut ubs = Vec::new();
+    let xt = (d <= COLS_MAX_DIM).then(|| transpose(&scaled.x, nr, d));
+    for q0 in (0..queries.nrows()).step_by(q_block) {
+        let qn = (queries.nrows() - q0).min(q_block);
         let mut finite = true;
         for (t, norm_slot) in nq.iter_mut().enumerate().take(qn) {
             let q_slice = copy_query_row(queries.row(q0 + t), &mut q_row);
@@ -239,7 +260,10 @@ fn run_gram_batch(
             }
             continue;
         }
-        gram_nt(&qs[..qn * d], &scaled.x, (qn, nr, d), &mut gram[..qn * nr]);
+        match &xt {
+            Some(xt) => gram_cols(&qs[..qn * d], xt, (qn, nr, d), &mut gram[..qn * nr]),
+            None => gram_nt(&qs[..qn * d], &scaled.x, (qn, nr, d), &mut gram[..qn * nr]),
+        }
         for (t, &nq_t) in nq.iter().enumerate().take(qn) {
             let q_slice = copy_query_row(queries.row(q0 + t), &mut q_row);
             let args = (&gram[t * nr..(t + 1) * nr], scaled.norms.as_slice(), nq_t, eps);
@@ -257,6 +281,8 @@ pub(crate) fn score_rows_batch(
     tops: &mut [TopK],
 ) -> Result<(), BpannError> {
     let (nr, d) = (rows.len(), queries.ncols());
+    stores.0.prefetch_row_range(rows.clone());
+    stores.1.prefetch_row_range(rows.clone());
     if nr < GRAM_MIN_ROWS || queries.nrows() < GRAM_MIN_QUERIES || d < GRAM_MIN_DIM {
         return score_rows_plain(stores, rows, queries, metric, tops);
     }
@@ -314,7 +340,13 @@ mod tests {
 
     #[test]
     fn score_rows_batch_matches_scalar_scan_on_random_and_monotone_data() {
-        let (n, nq, d, k) = (128, 32, 64, 10);
+        for d in [super::GRAM_MIN_DIM, 10, 64] {
+            batch_matches_scalar_scan_at_dim(d);
+        }
+    }
+
+    fn batch_matches_scalar_scan_at_dim(d: usize) {
+        let (n, nq, k) = (128, 32, 10);
         let mut st = 19u64;
         let mut next = || {
             st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

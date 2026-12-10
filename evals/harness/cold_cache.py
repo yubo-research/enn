@@ -4,6 +4,7 @@ import ctypes
 import mmap
 import os
 import resource
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,20 @@ def store_files(root: str, exclude: str | None = None) -> Iterator[str]:
             yield os.path.join(dirpath, name)
 
 
+def program_files(root: str, maps: str = "/proc/self/maps") -> list[str]:
+    try:
+        lines = Path(maps).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    inside = os.path.join(os.path.abspath(root), "")
+    found = {ln.split(maxsplit=5)[5] for ln in lines if len(ln.split(maxsplit=5)) == 6}
+    return sorted(
+        p
+        for p in found
+        if p.startswith("/") and not p.startswith(inside) and os.path.isfile(p)
+    )
+
+
 def drop_file_cache(path: str) -> None:
     try:
         fd = os.open(path, os.O_RDONLY)
@@ -45,27 +60,56 @@ def drop_file_cache(path: str) -> None:
         os.close(fd)
 
 
-def _mincore_pages(fd: int, size: int) -> int:
+def _mincore_vector(fd: int, size: int) -> bytes | None:
     addr = _LIBC.mmap(None, size, mmap.PROT_READ, mmap.MAP_SHARED, fd, 0)
     if addr in (None, MAP_FAILED):
-        return -1
+        return None
     vec = ctypes.create_string_buffer((size + PAGE - 1) // PAGE)
     rc = _LIBC.mincore(addr, size, vec)
     _LIBC.munmap(addr, size)
-    return sum(b & 1 for b in vec.raw) if rc == 0 else -1
+    return vec.raw if rc == 0 else None
 
 
-def file_resident_bytes(path: str) -> int:
+def file_resident_pages(path: str) -> list[int]:
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
-        return 0
+        return []
     try:
         size = os.fstat(fd).st_size
-        pages = _mincore_pages(fd, size) if size > 0 else 0
+        vec = _mincore_vector(fd, size) if size > 0 else None
     finally:
         os.close(fd)
-    return pages * PAGE if pages >= 0 else 0
+    return [] if vec is None else [i for i, b in enumerate(vec) if b & 1]
+
+
+def file_resident_bytes(path: str) -> int:
+    return len(file_resident_pages(path)) * PAGE
+
+
+def page_runs(pages: list[int]) -> Iterator[tuple[int, int]]:
+    start = prev = None
+    for p in pages:
+        if prev is not None and p == prev + 1:
+            prev = p
+            continue
+        if start is not None:
+            yield start, prev - start + 1
+        start = prev = p
+    if start is not None:
+        yield start, prev - start + 1
+
+
+def reload_pages(path: str, pages: list[int]) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        for first, count in page_runs(pages):
+            os.pread(fd, count * PAGE, first * PAGE)
+    finally:
+        os.close(fd)
 
 
 def resident_bytes(root: str, exclude: str | None = None) -> int:
@@ -104,19 +148,36 @@ def major_faults() -> int:
 
 
 class ColdStore:
-    def __init__(self, root: str, warm_dir: str, warm_up: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        root: str,
+        warm_dir: str,
+        warm_up: Callable[[], None],
+        idle_s: float = 0.0,
+    ) -> None:
         self.root = root
         self.warm_dir = warm_dir
         self.warm_up = warm_up
+        self.idle_s = idle_s
         self.disk = _device_of(root)
         self.reclaimed = False
+
+    def snapshot(self) -> dict[str, list[int]]:
+        files = [*store_files(self.root, self.warm_dir), *program_files(self.root)]
+        return {p: file_resident_pages(p) for p in files}
+
+    def restore(self, snapshot: dict[str, list[int]]) -> None:
+        for path, pages in snapshot.items():
+            reload_pages(path, pages)
 
     def evict(self) -> int:
         for path in store_files(self.root):
             drop_file_cache(path)
         self.reclaimed = reclaim_page_cache()
         self.warm_up()
-        return resident_bytes(self.root, exclude=self.warm_dir)
+        resident = resident_bytes(self.root, exclude=self.warm_dir)
+        time.sleep(self.idle_s)
+        return resident
 
 
 @dataclass
