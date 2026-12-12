@@ -60,6 +60,7 @@ pub mod link_search;
 pub mod likelihood;
 #[allow(missing_docs)]
 pub mod metric_auto;
+pub mod metric_candidates;
 #[allow(missing_docs)]
 pub mod metric_loo;
 #[allow(missing_docs)]

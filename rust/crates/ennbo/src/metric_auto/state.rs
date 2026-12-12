@@ -3,7 +3,7 @@ use std::path::Path;
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
 use serde::{Deserialize, Serialize};
 
-use super::{AutoMetric, MetricCounters};
+use super::{AutoMetric, MetricCounters, MetricMethod};
 use crate::error::ENNError;
 
 pub(crate) const METRIC_STATE_FILE: &str = "metric_state.json";
@@ -16,6 +16,8 @@ pub(crate) struct AutoMetricState {
     rebuild_drift: Option<f64>,
     next_refit: usize,
     heldout_gain: Option<f64>,
+    #[serde(default)]
+    method: Option<MetricMethod>,
     counters: MetricCounters,
     #[serde(default, with = "crate::exact")]
     weights: Option<Vec<f64>>,
@@ -42,6 +44,7 @@ impl AutoMetric {
             rebuild_drift: Some(self.rebuild_drift),
             next_refit: self.next_refit,
             heldout_gain: self.heldout_gain,
+            method: self.method,
             counters: self.counters,
             weights: Some(self.weights.clone()),
             built: Some(self.built.clone()),
@@ -82,6 +85,7 @@ impl AutoMetric {
     pub(crate) fn restore_progress(&mut self, state: AutoMetricState) {
         self.next_refit = state.next_refit;
         self.heldout_gain = state.heldout_gain;
+        self.method = state.method;
         self.counters = state.counters;
     }
 }

@@ -13,10 +13,17 @@ use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, TrainRowsAt, INDEX_BACKEND, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
 mod flush_thresholds;
+pub mod in_core;
 
 pub const PAPER_TEX_PATH: &str = "papers/bpann_2511.15557v1.tex";
 
 pub use crate::tuning::{DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD};
+
+pub(crate) struct SmallNCache {
+    pub(crate) n: usize,
+    pub(crate) scale: Option<Vec<f64>>,
+    pub(crate) rows: Arc<[f64]>,
+}
 
 pub struct BpannBackend {
     pub(crate) work_dir: PathBuf,
@@ -36,7 +43,7 @@ pub struct BpannBackend {
     indexed_rows_written: usize,
     index_dirty: Mutex<bool>,
     num_obs_counter: obs::NumObsCounter,
-    pub(crate) small_n_x_cache: Mutex<Option<(usize, Arc<[f64]>)>>,
+    pub(crate) small_n_x_cache: Mutex<Option<SmallNCache>>,
     _store_lock: fs::File,
 }
 
@@ -350,6 +357,15 @@ impl BpannBackend {
         let scale_x = self.scale_x;
         let x_scale_vec = self.x_scale.as_slice().unwrap().to_vec();
         let query_rows: Vec<Vec<f64>> = (0..n_query).map(|q| queries.row(q).to_vec()).collect();
+
+        if self.search_shared_prefix(
+            &query_rows,
+            (&mut dist2s, &mut indices),
+            k_eff,
+            exclude_nearest,
+        )? {
+            return Ok(trim_trailing_invalid_neighbor_cols(dist2s, indices));
+        }
 
         search_indexed_and_pending(
             self,

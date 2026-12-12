@@ -4,7 +4,7 @@ use rayon::prelude::*;
 
 use crate::error::BpannError;
 use crate::index::{IncrementalIndex, MmapSearchStore};
-use crate::merge::{find_query_train_id, merge_topk_precomputed_dist_with_self};
+use crate::merge::{find_query_train_id, merge_topk_precomputed_dist_with_self, SELF_DIST_EPS};
 use crate::mmap_store::MmapColumnStore;
 
 pub struct SearchPendingArgs<'a> {
@@ -30,7 +30,7 @@ fn merge_pending(
         let zero = leg_a
             .iter()
             .chain(leg_b.iter())
-            .find(|(_, d)| *d <= 1e-15)
+            .find(|(_, d)| *d <= SELF_DIST_EPS)
             .map(|(id, _)| *id);
         zero.or_else(|| find_query_train_id(train_x, query_buf))
     } else {
@@ -151,11 +151,19 @@ pub(crate) fn search_index_and_pending_rows(
             (dist_row, idx_row)
         })
         .collect();
-    for (q, (dist_row, idx_row)) in per_query.into_iter().enumerate() {
-        for j in 0..k_eff {
-            dist2s[[q, j]] = dist_row[j];
-            indices[[q, j]] = idx_row[j];
+    fill_neighbor_rows(dist2s, indices, per_query);
+    Ok(())
+}
+
+pub(crate) fn fill_neighbor_rows(
+    dist2s: &mut Array2<f64>,
+    indices: &mut Array2<i64>,
+    rows: Vec<(Vec<f64>, Vec<i64>)>,
+) {
+    for (q, (dist_row, idx_row)) in rows.into_iter().enumerate() {
+        for (j, (d, i)) in dist_row.into_iter().zip(idx_row).enumerate() {
+            dist2s[[q, j]] = d;
+            indices[[q, j]] = i;
         }
     }
-    Ok(())
 }

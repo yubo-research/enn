@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::error::BpannError;
 use crate::mmap_store::MmapColumnStore;
 
-const SELF_DIST_EPS: f64 = 1e-15;
+pub(crate) const SELF_DIST_EPS: f64 = 1e-15;
 
 pub fn bpann_apply_exclude_nearest(
     ranked: &mut Vec<(u32, f64)>,

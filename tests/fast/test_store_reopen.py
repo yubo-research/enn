@@ -1,10 +1,13 @@
+import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import enn
 from enn import ENNStatefulFitter, EpistemicNearestNeighbors
 from enn.enn.enn_params import ENNParams
 from enn.enn.mbpann import MBPANNMetric
@@ -21,6 +24,17 @@ def _sparse_rows(n, seed=0, num_dim=8):
 
 def _rmse(model, x, y):
     return float(np.sqrt(np.mean((model.posterior(x, params=PARAMS).mu - y) ** 2)))
+
+
+def _run_child(script, work_dir, **kwargs):
+    source_root = str(Path(enn.__file__).resolve().parents[1])
+    path = os.pathsep.join(p for p in (source_root, os.environ.get("PYTHONPATH")) if p)
+    return subprocess.run(
+        [sys.executable, "-c", script, str(work_dir)],
+        env={**os.environ, "PYTHONPATH": path},
+        check=False,
+        **kwargs,
+    )
 
 
 def _plain_store(work_dir, num_dim=3, **kwargs):
@@ -181,12 +195,7 @@ def test_store_open_in_another_process_is_rejected(tmp_path):
         EpistemicNearestNeighbors.open(sys.argv[1])
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path / "w")],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_child(script, tmp_path / "w", capture_output=True, text=True)
     assert result.returncode != 0
     assert "already open" in result.stderr
     del first
@@ -225,9 +234,7 @@ def test_killed_owner_releases_the_store(tmp_path):
         os.kill(os.getpid(), signal.SIGKILL)
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path / "w")], check=False
-    )
+    result = _run_child(script, tmp_path / "w")
     assert result.returncode == -9
     assert len(EpistemicNearestNeighbors.open(tmp_path / "w")) == 0
 

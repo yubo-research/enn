@@ -62,6 +62,19 @@ def test_sobol_index_sees_nonmonotone_dependence() -> None:
     assert ms.sobol_index(x, np.sin(6 * np.pi * x[:, 0]))[0] > 0.9
 
 
+def test_sobol_index_of_a_tied_flag_ignores_row_order() -> None:
+    n = 1000
+    rng = np.random.default_rng(7)
+    x = np.column_stack([rng.random(n) - 0.5, (rng.random(n) >= 0.9).astype(float)])
+    y = 0.3 * x[:, 0] + np.arange(n) / n + 0.1 * (rng.random(n) - 0.5)
+    perm = rng.permutation(n)
+    s, s_shuffled = ms.sobol_index(x, y), ms.sobol_index(x[perm], y[perm])
+    np.testing.assert_allclose(s, s_shuffled, atol=1e-9)
+    assert s[1] < 0.02
+    w = ms.dependence_weights(x, y)
+    assert w[1] * x[:, 1].var() < 1e-2 * w[0] * x[:, 0].var()
+
+
 def test_dependence_weights_scale_and_fallback() -> None:
     x, y = _two_of_six(2000)
     x = x * np.array([1.0, 10.0, 1, 1, 1, 1])
@@ -102,7 +115,12 @@ def test_bins_floor_and_k_change_the_rust_result() -> None:
 def test_auto_weights_gain_sign_tracks_signal() -> None:
     x, y = _two_of_six(400)
     w, gain = ms.auto_weights(x, y, 5)
-    np.testing.assert_allclose(w, ms.dependence_weights(x, y))
+    sobol = ms.dependence_weights(x, y)
+    unit = ms.loo_loglik(x, y, np.ones(6), 5)
+    assert gain >= ms.loo_loglik(x, y, sobol, 5) - unit
+    assert gain == pytest.approx(ms.loo_loglik(x, y, w, 5) - unit)
+    share = w * x.var(0)
+    assert share[2:].max() < 1e-3 * share[:2].min()
     assert gain > 0.3
     rng = np.random.default_rng(2)
     _w_sphere, gain_sphere = ms.auto_weights(
