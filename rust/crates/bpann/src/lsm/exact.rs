@@ -3,7 +3,8 @@ use ndarray::ArrayView2;
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::gram::gram_nt;
-use crate::lsm::gram_cols::{gram_cols, transpose, COLS_MAX_DIM};
+use crate::lsm::exact_cols::{kth_sampled_bound, offer_candidates, score_cols_block, ColsScratch, KTH_SAMPLE_ROWS};
+use crate::lsm::gram_cols::{half_norms, narrow_scan, transpose, BoundScan, COLS_MAX_DIM};
 use crate::lsm::leaf::RowBatch;
 use crate::lsm::route::copy_query_row;
 use crate::lsm::topk::{TopK, TopKItem};
@@ -15,7 +16,8 @@ const GRAM_MIN_DIM: usize = 8;
 const GRAM_Q_BLOCK: usize = 128;
 const GRAM_BLOCK_BYTES: usize = 256 << 10;
 
-const KTH_SAMPLE_ROWS: usize = 256;
+const COLS_Q_BLOCK: usize = 96;
+const CENTER_SAMPLE_ROWS: usize = 256;
 
 fn gram_q_block(nr: usize) -> usize {
     (GRAM_BLOCK_BYTES / (8 * nr.max(1))).clamp(4, GRAM_Q_BLOCK)
@@ -31,16 +33,17 @@ pub(crate) fn score_l0(l0: &RowBatch, query: &[f64], metric: &ScaledMetric, top:
 
 fn build_scaled_l0(l0: &RowBatch, metric: &ScaledMetric) -> Option<ScaledRows> {
     let (nr, d) = (l0.len(), l0.num_dim);
+    let center = center_row((0..nr).map(|i| l0.x_row(i)), d);
     let mut x = vec![0.0f64; nr * d];
     let mut norms = vec![0.0f64; nr];
     for off in 0..nr {
-        let norm = fill_scaled(&mut x[off * d..(off + 1) * d], l0.x_row(off), metric);
+        let norm = fill_scaled(&mut x[off * d..(off + 1) * d], l0.x_row(off), &center, metric);
         if !norm.is_finite() {
             return None;
         }
         norms[off] = norm;
     }
-    Some(ScaledRows { x, norms })
+    Some(ScaledRows { x, norms, center })
 }
 
 fn score_l0_plain(
@@ -130,26 +133,47 @@ pub(crate) fn score_rows(
     Ok(())
 }
 
-fn fill_scaled(dst: &mut [f64], src: &[f64], metric: &ScaledMetric) -> f64 {
+fn fill_scaled(dst: &mut [f64], src: &[f64], center: &[f64], metric: &ScaledMetric) -> f64 {
     let mut norm = 0.0;
     if metric.scale().is_some() {
-        for ((d, &s), &inv) in dst.iter_mut().zip(src).zip(metric.inv_scale()) {
-            let v = s * inv;
+        for (((d, &s), &c), &inv) in dst.iter_mut().zip(src).zip(center).zip(metric.inv_scale()) {
+            let v = (s - c) * inv;
             *d = v;
             norm += v * v;
         }
     } else {
-        for (d, &s) in dst.iter_mut().zip(src) {
-            *d = s;
-            norm += s * s;
+        for ((d, &s), &c) in dst.iter_mut().zip(src).zip(center) {
+            let v = s - c;
+            *d = v;
+            norm += v * v;
         }
     }
     norm
 }
 
+fn center_row<'a>(rows: impl Iterator<Item = &'a [f64]>, d: usize) -> Vec<f64> {
+    let all: Vec<&[f64]> = rows.collect();
+    let step = all.len().div_ceil(CENTER_SAMPLE_ROWS).max(1);
+    let rows: Vec<&[f64]> = all.into_iter().step_by(step).collect();
+    let mut col = Vec::with_capacity(rows.len());
+    let center: Vec<f64> = (0..d)
+        .map(|j| {
+            col.clear();
+            col.extend(rows.iter().map(|r| r[j]).filter(|v| v.is_finite()));
+            if col.is_empty() {
+                return 0.0;
+            }
+            let mid = col.len() / 2;
+            *col.select_nth_unstable_by(mid, f64::total_cmp).1
+        })
+        .collect();
+    center
+}
+
 struct ScaledRows {
     x: Vec<f64>,
     norms: Vec<f64>,
+    center: Vec<f64>,
 }
 
 fn build_scaled_rows(
@@ -159,17 +183,18 @@ fn build_scaled_rows(
 ) -> Result<Option<ScaledRows>, BpannError> {
     let nr = rows.len();
     let d = train_x.ncols;
+    let raw = rows.clone().map(|row| train_x.mmap_row_slice(row)).collect::<Result<Vec<_>, _>>()?;
+    let center = center_row(raw.iter().copied(), d);
     let mut x = vec![0.0f64; nr * d];
     let mut norms = vec![0.0f64; nr];
-    for (off, row) in rows.enumerate() {
-        let rx = train_x.mmap_row_slice(row)?;
-        let norm = fill_scaled(&mut x[off * d..(off + 1) * d], rx, metric);
+    for (off, rx) in raw.iter().enumerate() {
+        let norm = fill_scaled(&mut x[off * d..(off + 1) * d], rx, &center, metric);
         if !norm.is_finite() {
             return Ok(None);
         }
         norms[off] = norm;
     }
-    Ok(Some(ScaledRows { x, norms }))
+    Ok(Some(ScaledRows { x, norms, center }))
 }
 
 fn score_rows_plain(
@@ -187,44 +212,80 @@ fn score_rows_plain(
     Ok(())
 }
 
-fn kth_smallest(vals: impl Iterator<Item = f64>, k: usize, buf: &mut Vec<f64>) -> f64 {
-    buf.clear();
-    buf.resize(k, f64::INFINITY);
-    for v in vals {
-        if v < buf[k - 1] {
-            let pos = buf.partition_point(|&b| b <= v);
-            buf.copy_within(pos..k - 1, pos + 1);
-            buf[pos] = v;
+fn row_lower_bounds_from(base: usize, gram_row: &[f64], nx: &[f64], (nq_t, eps): (f64, f64), cutoff: f64, out: &mut Vec<(u32, f64)>) {
+    for (i, (&g, &n)) in gram_row.iter().zip(nx).enumerate() {
+        let sum_n = nq_t + n;
+        let lb = (sum_n - 2.0 * g) - eps * sum_n;
+        if lb <= cutoff {
+            out.push(((base + i) as u32, lb));
         }
     }
-    buf[k - 1]
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn row_lower_bounds_avx2(gram_row: &[f64], nx: &[f64], (nq_t, eps): (f64, f64), cutoff: f64, out: &mut Vec<(u32, f64)>) {
+    use std::arch::x86_64::*;
+    let n = gram_row.len().min(nx.len());
+    let (vq, veps, vcut, two) = (_mm256_set1_pd(nq_t), _mm256_set1_pd(eps), _mm256_set1_pd(cutoff), _mm256_set1_pd(2.0));
+    let mut lbs = [0.0f64; 4];
+    let mut i = 0;
+    while i + 4 <= n {
+        let g = _mm256_loadu_pd(gram_row.as_ptr().add(i));
+        let sum_n = _mm256_add_pd(vq, _mm256_loadu_pd(nx.as_ptr().add(i)));
+        let lb = _mm256_sub_pd(_mm256_sub_pd(sum_n, _mm256_mul_pd(two, g)), _mm256_mul_pd(veps, sum_n));
+        let mut mask = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(lb, vcut));
+        if mask != 0 {
+            _mm256_storeu_pd(lbs.as_mut_ptr(), lb);
+            while mask != 0 {
+                let j = mask.trailing_zeros() as usize;
+                out.push(((i + j) as u32, lbs[j]));
+                mask &= mask - 1;
+            }
+        }
+        i += 4;
+    }
+    row_lower_bounds_from(i, &gram_row[i..n], &nx[i..n], (nq_t, eps), cutoff, out);
+}
+
+fn rows_within(gram_row: &[f64], nx: &[f64], q: (f64, f64), cutoff: f64, out: &mut Vec<(u32, f64)>) {
+    out.clear();
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        unsafe { row_lower_bounds_avx2(gram_row, nx, q, cutoff, out) };
+        return;
+    }
+    row_lower_bounds_from(0, gram_row, nx, q, cutoff, out);
+}
+
+struct GramScratch {
+    sample: Vec<f64>,
+    candidates: Vec<(u32, f64)>,
+}
+
+fn sampled_cutoff(top: &TopK, nr: usize, sample: &mut Vec<f64>, mut ub_of_row: impl FnMut(usize) -> f64) -> f64 {
+    let cutoff = top.limit();
+    if top.k == 0 || nr < top.k {
+        return cutoff;
+    }
+    let step = (nr / KTH_SAMPLE_ROWS.max(16 * top.k)).max(1);
+    sample.clear();
+    sample.extend((0..nr).step_by(step).map(&mut ub_of_row).filter(|ub| !ub.is_nan()));
+    cutoff.min(kth_sampled_bound(sample, top.k))
 }
 
 fn score_gram_row(
     q_slice: &[f64],
     (gram_row, nx, nq_t, eps): (&[f64], &[f64], f64, f64),
-    (ubs, top): (&mut Vec<f64>, &mut TopK),
+    (scratch, top): (&mut GramScratch, &mut TopK),
     offer_row: &mut impl FnMut(usize, &[f64], &mut TopK) -> Result<(), BpannError>,
 ) -> Result<(), BpannError> {
-    let mut cutoff = top.limit();
-    if top.k > 0 && gram_row.len() >= top.k {
-        let step = (gram_row.len() / KTH_SAMPLE_ROWS.max(16 * top.k)).max(1);
-        let ub = gram_row.iter().zip(nx).step_by(step).map(|(&g, &n)| {
-            let sum_n = nq_t + n;
-            (sum_n - 2.0 * g) + eps * sum_n
-        });
-        cutoff = cutoff.min(kth_smallest(ub, top.k, ubs));
-    }
-    for (off, &g) in gram_row.iter().enumerate() {
-        let sum_n = nq_t + nx[off];
-        let lb = (sum_n - 2.0 * g) - eps * sum_n;
-        if lb > cutoff {
-            continue;
-        }
-        offer_row(off, q_slice, top)?;
-        cutoff = cutoff.min(top.limit());
-    }
-    Ok(())
+    let cutoff = sampled_cutoff(top, gram_row.len(), &mut scratch.sample, |r| {
+        let sum_n = nq_t + nx[r];
+        (sum_n - 2.0 * gram_row[r]) + eps * sum_n
+    });
+    rows_within(gram_row, nx, (nq_t, eps), cutoff, &mut scratch.candidates);
+    offer_candidates(q_slice, (&scratch.candidates, cutoff), top, offer_row)
 }
 
 fn run_gram_batch(
@@ -239,18 +300,22 @@ fn run_gram_batch(
     let d = queries.ncols();
     let eps = 16.0 * (d + 4) as f64 * f64::EPSILON;
     let mut q_row = vec![0.0f64; d];
-    let q_block = gram_q_block(nr);
+    let xt = (d <= COLS_MAX_DIM).then(|| transpose(&scaled.x, nr, d));
+    let hx = if xt.is_some() { half_norms(&scaled.norms, eps) } else { Vec::new() };
+    let narrow = xt.as_ref().and_then(|xt| narrow_scan(xt, &scaled.norms, d));
+    let q_block = if xt.is_some() { COLS_Q_BLOCK } else { gram_q_block(nr) };
     let mut qs = vec![0.0f64; q_block * d];
     let mut nq = vec![0.0f64; q_block];
-    let mut gram = vec![0.0f64; q_block * nr];
-    let mut ubs = Vec::new();
-    let xt = (d <= COLS_MAX_DIM).then(|| transpose(&scaled.x, nr, d));
+    let mut gram = vec![0.0f64; if xt.is_some() { 0 } else { q_block * nr }];
+    let mut scratch = GramScratch { sample: Vec::new(), candidates: Vec::new() };
+    let k = tops.first().map_or(0, |t| t.k);
+    let mut cols = xt.as_ref().map(|_| ColsScratch::new((&scaled.x, &scaled.norms), (nr, d), q_block, k));
     for q0 in (0..queries.nrows()).step_by(q_block) {
         let qn = (queries.nrows() - q0).min(q_block);
         let mut finite = true;
         for (t, norm_slot) in nq.iter_mut().enumerate().take(qn) {
             let q_slice = copy_query_row(queries.row(q0 + t), &mut q_row);
-            *norm_slot = fill_scaled(&mut qs[t * d..(t + 1) * d], q_slice, metric);
+            *norm_slot = fill_scaled(&mut qs[t * d..(t + 1) * d], q_slice, &scaled.center, metric);
             finite &= norm_slot.is_finite();
         }
         if !finite {
@@ -260,14 +325,16 @@ fn run_gram_batch(
             }
             continue;
         }
-        match &xt {
-            Some(xt) => gram_cols(&qs[..qn * d], xt, (qn, nr, d), &mut gram[..qn * nr]),
-            None => gram_nt(&qs[..qn * d], &scaled.x, (qn, nr, d), &mut gram[..qn * nr]),
+        if let (Some(xt), Some(cols)) = (&xt, cols.as_mut()) {
+            let scan = BoundScan { xt, nx: &scaled.norms, hx: &hx, nr, d, eps };
+            score_cols_block((queries, q0, qn), (&qs, &nq), (&scan, narrow.as_ref()), (cols, tops), &mut offer_row)?;
+            continue;
         }
+        gram_nt(&qs[..qn * d], &scaled.x, (qn, nr, d), &mut gram[..qn * nr]);
         for (t, &nq_t) in nq.iter().enumerate().take(qn) {
             let q_slice = copy_query_row(queries.row(q0 + t), &mut q_row);
             let args = (&gram[t * nr..(t + 1) * nr], scaled.norms.as_slice(), nq_t, eps);
-            score_gram_row(q_slice, args, (&mut ubs, &mut tops[q0 + t]), &mut offer_row)?;
+            score_gram_row(q_slice, args, (&mut scratch, &mut tops[q0 + t]), &mut offer_row)?;
         }
     }
     Ok(())
@@ -341,12 +408,13 @@ mod tests {
     #[test]
     fn score_rows_batch_matches_scalar_scan_on_random_and_monotone_data() {
         for d in [super::GRAM_MIN_DIM, 10, 64] {
-            batch_matches_scalar_scan_at_dim(d);
+            batch_matches_scalar_scan_at_dim(d, 128);
         }
+        batch_matches_scalar_scan_at_dim(10, 1_100);
     }
 
-    fn batch_matches_scalar_scan_at_dim(d: usize) {
-        let (n, nq, k) = (128, 32, 10);
+    fn batch_matches_scalar_scan_at_dim(d: usize, n: usize) {
+        let (nq, k) = (32, 10);
         let mut st = 19u64;
         let mut next = || {
             st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

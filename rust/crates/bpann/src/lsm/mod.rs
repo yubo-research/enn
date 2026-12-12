@@ -15,8 +15,11 @@ mod exact_scan_tests;
 mod query_tests;
 pub mod cell_plan;
 mod exact;
+mod exact_cols;
 mod gram;
 mod gram_cols;
+mod index_cache;
+mod pinned_index;
 pub mod compact;
 pub mod dyadic;
 #[cfg(test)]

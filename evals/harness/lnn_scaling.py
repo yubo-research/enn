@@ -267,6 +267,14 @@ class LnNRun:
         stats = io_delta(io0, io_counters(), self.config.num_test, f"{kind}_per_point")
         return out, {f"{kind}_s": elapsed, **stats, **probe.finish(kind)}
 
+    def warm_times(self, x: np.ndarray) -> dict[str, float]:
+        out = {}
+        for kind in ("post", "draw"):
+            t0 = time.perf_counter()
+            self.call(self.model, kind, x)
+            out[f"{kind}_warm_s"] = time.perf_counter() - t0
+        return out
+
     def call_pairs(self, x: np.ndarray) -> tuple[object, list[dict[str, float]]]:
         reps = self.config.cold_reps if self.cold else 1
         post, stats = None, []
@@ -286,6 +294,7 @@ class LnNRun:
         x, y = queries(cfg.workload, self.num_rows(), cfg.num_test, "data", cfg.seed)
         cached = self.cold.snapshot() if self.cold else {}
         post, pairs = self.call_pairs(x)
+        warm = self.warm_times(x) if self.cold else {}
         if self.cold:
             self.cold.restore(cached)
         merged = dict(pairs[0])
@@ -305,6 +314,7 @@ class LnNRun:
         return {
             **merged,
             **query_io,
+            **warm,
             "nrmse": rmse(y, post.mu) / float(np.std(y)),
             "loglik": gaussian_loglik(y, post.mu, post.se),
         }

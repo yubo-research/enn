@@ -506,3 +506,76 @@ fn budgeted_search_fills_k_but_only_exhaustive_search_is_exact() {
     }
     assert!(differing_rows > 0, "a budgeted leaf search cannot be exact on 20k rows in 8 dimensions");
 }
+
+#[test]
+fn pinned_indexes_answer_identically_and_stay_within_the_budget() {
+    let dir = TempDir::new().unwrap();
+    let (d, m) = (3, 1);
+    let metric = crate::distance::ScaledMetric::unscaled(d);
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let mut state = 91u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..70 {
+        let x = Array2::from_shape_fn((1000, d), |_| next());
+        let y = Array2::from_shape_fn((1000, m), |_| next());
+        train_x.mmap_append(&x.view()).unwrap();
+        train_y.mmap_append(&y.view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, train_x.nrows).unwrap();
+    }
+    let q = Array2::from_shape_fn((200, d), |_| next());
+    let disk_runs = || idx.all_runs().into_iter().filter(|r| !r.is_in_memory()).count();
+    assert!(disk_runs() > 0);
+    let first = idx.search(&train_x, &train_y, &q.view(), 5, false, &metric).unwrap();
+    assert!(idx.all_runs().iter().all(|r| !r.is_in_memory() || r.pinned_index_bytes() == 0));
+    let runs = idx.all_runs();
+    assert_eq!(crate::lsm::index_cache::pin_within(&runs, q.nrows(), 0), 0, "a zero budget pins nothing");
+    assert!(runs.iter().any(|r| r.index_io_pages(q.nrows()) > 0), "first batch recorded index reads");
+    let second = idx.search(&train_x, &train_y, &q.view(), 5, false, &metric).unwrap();
+    let runs = idx.all_runs();
+    let pinned: usize = runs.iter().map(|r| r.pinned_index_bytes()).sum();
+    assert!(pinned > 0 && pinned <= crate::lsm::index_cache::INDEX_CACHE_BYTES);
+    assert!(runs.iter().filter(|r| r.pinned_index_bytes() > 0).all(|r| r.index_resident() && r.index_io_pages(1) == 0));
+    let third = idx.search(&train_x, &train_y, &q.view(), 5, false, &metric).unwrap();
+    assert_eq!(first.indices, second.indices);
+    assert_eq!(first.indices, third.indices);
+    assert_eq!(first.dist2s, third.dist2s);
+}
+
+#[test]
+fn an_empty_index_prefix_falls_back_to_disk_and_answers_identically() {
+    let dir = TempDir::new().unwrap();
+    let (d, m) = (3, 1);
+    let metric = crate::distance::ScaledMetric::unscaled(d);
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let mut state = 5u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..70 {
+        let x = Array2::from_shape_fn((1000, d), |_| next());
+        let y = Array2::from_shape_fn((1000, m), |_| next());
+        train_x.mmap_append(&x.view()).unwrap();
+        train_y.mmap_append(&y.view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, train_x.nrows).unwrap();
+    }
+    let q = Array2::from_shape_fn((300, d), |_| next());
+    let before = idx.search(&train_x, &train_y, &q.view(), 5, false, &metric).unwrap();
+    let runs = idx.all_runs();
+    let big = runs.iter().filter(|r| !r.is_in_memory()).max_by_key(|r| r.nodes_bytes()).unwrap();
+    big.pin_index(0).unwrap();
+    assert_eq!(big.pinned_index_bytes(), 0);
+    assert!(!big.index_resident() && big.index_io_pages(q.nrows()) == 0, "pinned once, nothing resident");
+    big.pin_index(usize::MAX).unwrap();
+    assert_eq!(big.pinned_index_bytes(), 0, "a run is pinned once");
+    let after = idx.search(&train_x, &train_y, &q.view(), 5, false, &metric).unwrap();
+    assert_eq!(before.indices, after.indices);
+    assert_eq!(before.dist2s, after.dist2s);
+}

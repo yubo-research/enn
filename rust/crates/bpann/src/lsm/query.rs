@@ -95,6 +95,10 @@ fn route_until_full(
     leaves_per_query: usize,
     tops: &mut [TopK],
 ) -> Result<(), BpannError> {
+    crate::lsm::index_cache::pin_for_batch(ctx.runs, tops.len());
+    for run in ctx.runs {
+        run.prefetch_index_for_batch(tops.len());
+    }
     let order = crate::lsm::node_ref::size_order(ctx.runs);
     let budget = effective_leaf_budget(ctx.runs, search_ctx.layout, leaves_per_query);
     let mut routes = route::new_routes(ctx, &order, tops.len(), budget);

@@ -6,8 +6,9 @@ use memmap2::Mmap;
 
 use crate::error::BpannError;
 use crate::lsm::block::{BlockSpan, BlockView, BLOCK_IO_PAGE};
+use crate::lsm::pinned_index::{scale_to_batch, PinnedIndex};
 use crate::lsm::leaf::LeafLayout;
-pub use crate::lsm::page_range::{PageRange, RunFile};
+pub use crate::lsm::page_range::{PageRange, RunFile, MAX_COALESCED_BYTES, NODE_PAGE_BYTES};
 pub use crate::lsm::node_id::{
     block_id, block_index, blocks_path, cells_path, is_block_id, pending_block_id,
     remove_node_files, BLOCK_BAND, BLOCK_INDEX_LIMIT, LEAF_BIT,
@@ -40,7 +41,14 @@ impl KdNode {
         out
     }
 }
-pub const NODE_PAGE_BYTES: usize = 4096;
+pub(crate) const SEQ_PAGES_PER_RANDOM_READ: usize = 4;
+
+pub(crate) fn whole_index_read_pays(index_pages: usize, requested_last_batch: usize, num_queries: usize) -> bool {
+    if requested_last_batch == 0 {
+        return index_pages * SEQ_PAGES_PER_RANDOM_READ <= num_queries;
+    }
+    index_pages <= SEQ_PAGES_PER_RANDOM_READ * requested_last_batch.min(index_pages)
+}
 const PAGE_KEY_SHIFT: u32 = 40;
 
 
@@ -76,6 +84,9 @@ pub struct LsmRun {
     pub bbox_max: Vec<f64>,
     pub has_cells: bool,
     pages: RunPages,
+    pub(crate) node_pages_requested: std::sync::atomic::AtomicUsize,
+    pub(crate) last_batch_queries: std::sync::atomic::AtomicUsize,
+    pub(crate) pinned: std::sync::OnceLock<PinnedIndex>,
 }
 
 pub const COLD_RUN_BYTES: usize = 4 << 20;
@@ -182,11 +193,21 @@ impl LsmRun {
             bbox_max: shape.bbox_max,
             has_cells: false,
             pages,
+            node_pages_requested: std::sync::atomic::AtomicUsize::new(0),
+            last_batch_queries: std::sync::atomic::AtomicUsize::new(0),
+            pinned: std::sync::OnceLock::new(),
         }
     }
 
     pub fn is_in_memory(&self) -> bool {
         matches!(self.pages, RunPages::Memory { .. })
+    }
+
+    pub(crate) fn index_file_lens(&self) -> Option<(usize, usize)> {
+        let RunPages::Disk { nodes_mmap, blocks_mmap, .. } = &self.pages else {
+            return None;
+        };
+        Some((nodes_mmap.as_ref().map_or(0, |m| m.len()), blocks_mmap.as_ref().map_or(0, |m| m.len())))
     }
 
     pub fn memory_page_bytes(&self) -> usize {
@@ -251,9 +272,10 @@ impl LsmRun {
     #[inline]
     pub fn node(&self, idx: u32) -> KdNode {
         let off = idx as usize * NODE_BYTES;
-        let nodes: &[u8] = match &self.pages {
-            RunPages::Disk { nodes_mmap, .. } => nodes_mmap.as_deref().unwrap_or(&[]),
-            RunPages::Memory { nodes, .. } => nodes,
+        let nodes: &[u8] = match (&self.pages, self.pinned.get()) {
+            (_, Some(p)) if p.covers(RunFile::Nodes, off + NODE_BYTES) => p.nodes(),
+            (RunPages::Disk { nodes_mmap, .. }, _) => nodes_mmap.as_deref().unwrap_or(&[]),
+            (RunPages::Memory { nodes, .. }, _) => nodes,
         };
         debug_assert!(off + NODE_BYTES <= nodes.len());
         unsafe { std::ptr::read_unaligned(nodes.as_ptr().add(off) as *const KdNode) }
@@ -273,11 +295,12 @@ impl LsmRun {
     }
 
     pub fn block(&self, addr: u32) -> BlockView<'_> {
-        let bytes: &[u8] = match &self.pages {
-            RunPages::Disk { blocks_mmap, .. } => blocks_mmap.as_deref().unwrap_or(&[]),
-            RunPages::Memory { blocks, .. } => blocks,
-        };
         let span = BlockSpan::from_addr(addr);
+        let bytes: &[u8] = match (&self.pages, self.pinned.get()) {
+            (_, Some(p)) if p.covers(RunFile::Blocks, span.end()) => p.blocks(),
+            (RunPages::Disk { blocks_mmap, .. }, _) => blocks_mmap.as_deref().unwrap_or(&[]),
+            (RunPages::Memory { blocks, .. }, _) => blocks,
+        };
         BlockView::new(&bytes[span.offset..span.end().min(bytes.len())])
     }
 
@@ -412,6 +435,31 @@ impl LsmRun {
     pub fn nodes_bytes(&self) -> usize {
         self.num_nodes * NODE_BYTES + self.block_bytes
     }
+
+    pub fn note_node_pages_requested(&self, pages: usize) {
+        self.node_pages_requested.fetch_add(pages, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn prefetch_index_for_batch(&self, num_queries: usize) {
+        let requested = scale_to_batch(
+            self.node_pages_requested.swap(0, std::sync::atomic::Ordering::Relaxed),
+            self.last_batch_queries.swap(num_queries, std::sync::atomic::Ordering::Relaxed),
+            num_queries,
+        );
+        let unpinned = self.nodes_bytes().saturating_sub(self.pinned_index_bytes());
+        if self.index_resident() || !whole_index_read_pays(unpinned.div_ceil(NODE_PAGE_BYTES), requested, num_queries) {
+            return;
+        }
+        let (nodes_from, blocks_from) = self.pinned.get().map_or((0, 0), |p| (p.nodes().len(), p.blocks().len()));
+        self.prefetch_whole(RunFile::Nodes, nodes_from, self.num_nodes * NODE_BYTES);
+        self.prefetch_whole(RunFile::Blocks, blocks_from, self.block_bytes);
+    }
+
+    fn prefetch_whole(&self, file: RunFile, from: usize, len: usize) {
+        for off in (from..len).step_by(MAX_COALESCED_BYTES) {
+            self.prefetch_range(PageRange { file, off, len: MAX_COALESCED_BYTES.min(len - off) });
+        }
+    }
 }
 
 pub(crate) fn runs_box(runs: &[LsmRun], d: usize) -> (Vec<f64>, Vec<f64>) {
@@ -510,5 +558,21 @@ mod tests {
         let back: KdNode = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<KdNode>()) };
         assert_eq!(back.split_val.to_bits(), node.split_val.to_bits());
         assert_eq!((back.left, back.right, back.dim), (node.left, node.right, node.dim));
+    }
+}
+
+#[cfg(test)]
+mod prefetch_rule_tests {
+    use super::whole_index_read_pays;
+
+    #[test]
+    fn whole_index_read_pays_only_when_requests_cover_a_quarter_of_its_pages() {
+        assert!(whole_index_read_pays(250, 0, 1_000));
+        assert!(!whole_index_read_pays(251, 0, 1_000));
+        assert!(whole_index_read_pays(870, 1_600, 1_000));
+        assert!(whole_index_read_pays(870, 218, 1_000));
+        assert!(!whole_index_read_pays(870, 200, 1_000));
+        assert!(!whole_index_read_pays(845, 100, 1_000));
+        assert!(whole_index_read_pays(1, 1, 1_000));
     }
 }

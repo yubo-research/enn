@@ -156,10 +156,11 @@ impl Route {
 
     fn next_node_page(&self, runs: &[&LsmRun]) -> Option<(u16, usize)> {
         let Reverse((_, _, r_idx, node)) = *self.heap.peek()?;
-        if runs[r_idx as usize].is_in_memory() {
+        let run = runs[r_idx as usize];
+        if run.index_resident() {
             return None;
         }
-        node.page().map(|page| (r_idx, page))
+        node.page().filter(|&page| !run.page_resident(page)).map(|page| (r_idx, page))
     }
 
     fn step(
@@ -176,7 +177,7 @@ impl Route {
             return false;
         }
         let run = ctx.runs[r_idx as usize];
-        let in_mem = run.is_in_memory();
+        let in_mem = run.index_resident();
         let cur_page = node.page();
         loop {
             if let Some(leaf) = node.leaf() {
@@ -231,6 +232,7 @@ pub(crate) fn advance_routes(
         for &i in &active {
             if let Some((r_idx, page)) = routes[i].next_node_page(ctx.runs) {
                 if issued.insert((r_idx, page)) {
+                    ctx.runs[r_idx as usize].note_node_pages_requested(1);
                     fresh.push((r_idx, LsmRun::node_page_range(page)));
                 }
             }

@@ -1,7 +1,6 @@
-use crate::lsm::page_range::PageRange;
+pub use crate::lsm::page_range::{PageRange, MAX_COALESCED_BYTES};
 use crate::lsm::run::LsmRun;
 
-pub const MAX_COALESCED_BYTES: usize = 128 * 1024;
 
 pub(crate) fn merge_adjacent(ranges: impl IntoIterator<Item = (u16, PageRange)>) -> Vec<(usize, u16, PageRange)> {
     let mut out: Vec<(usize, u16, PageRange)> = Vec::new();
