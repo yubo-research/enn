@@ -52,6 +52,8 @@ impl BpannBackend {
             .map(|j| self.current_scale(j) / x_scale[j])
             .collect();
         self.index.rescale_coords(&ratio);
+        self.index
+            .start_morph(crate::index::tree_morph::RESCALE_MORPH_LAPS);
         *self.small_n_x_cache.lock().expect("small_n_x_cache") = None;
         self.scale_x = true;
         self.x_scale = x_scale.to_owned();
@@ -60,7 +62,7 @@ impl BpannBackend {
 
     pub fn rebuild_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
         self.rescale_metric(x_scale)?;
-        self.index.start_morph();
+        self.index.start_morph(crate::index::tree_morph::MORPH_LAPS);
         Ok(())
     }
 
@@ -105,16 +107,16 @@ mod tests {
     use super::*;
     use crate::index::page::Page;
     use ndarray::Array2;
-    use rand::{RngExt, SeedableRng};
     use rand::rngs::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
     use tempfile::TempDir;
 
-    fn random_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
+    pub(super) fn random_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
     }
 
-    fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {
+    pub(super) fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {
         let y = Array2::zeros((x.nrows(), 1));
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), x.ncols(), 1).unwrap();
         for lo in (0..x.nrows()).step_by(1500) {
@@ -151,9 +153,11 @@ mod tests {
         for id in 0..tree.num_pages() as u32 {
             out.extend(page_coords(&tree.page(id)));
             if tree.store.is_leaf(id) {
+                let mut buf = Vec::new();
                 out.extend(
                     tree.store
-                        .block(id)
+                        .frames
+                        .view(id, tree.store.block(id), &mut buf)
                         .chunks_exact(tree.store.num_dim())
                         .map(<[f32]>::to_vec),
                 );
@@ -213,7 +217,7 @@ mod tests {
         }
     }
 
-    fn assert_exact_top5(
+    pub(super) fn assert_exact_top5(
         b: &mut BpannBackend,
         x: &Array2<f64>,
         n: usize,
@@ -262,13 +266,15 @@ mod tests {
     }
 
     #[test]
-    fn rescale_replaces_loose_radii_with_exact_bounds() {
+    fn rescale_touches_no_page_and_keeps_radii_valid_bounds() {
         let x = random_rows(4500, 3, 9);
         let scale = Array1::from(vec![0.05, 1.0, 8.0]);
         let dir = TempDir::new().unwrap();
         let mut backend = backend_with_rows(&dir, &x);
         let before = page_radii(&backend);
         backend.rescale_metric(&scale).unwrap();
+        let tree = backend.index.tree.as_ref().expect("tree");
+        assert_eq!(tree.store.frames.num_stale_blocks(), tree.num_pages());
         let after = page_radii(&backend);
         let grow = scale.iter().map(|s| 1.0 / s).fold(0.0, f64::max) as f32;
         assert_eq!(before.len(), after.len());
@@ -280,26 +286,16 @@ mod tests {
                 old * grow
             );
         }
-        let tighter = before
-            .iter()
-            .zip(&after)
-            .filter(|(&old, &new)| new < old * grow * 0.8)
-            .count();
-        assert!(
-            tighter > before.len() / 2,
-            "{tighter} of {} radii are below 0.8 of the max-factor bound",
-            before.len()
-        );
     }
 
-    fn page_radii(backend: &BpannBackend) -> Vec<f32> {
+    pub(super) fn page_radii(backend: &BpannBackend) -> Vec<f32> {
         let tree = backend.index.tree.as_ref().expect("tree");
         (0..tree.num_pages() as u32)
             .map(|id| tree.store.radius(id))
             .collect()
     }
 
-    fn leaves_fit(backend: &BpannBackend) -> bool {
+    pub(super) fn leaves_fit(backend: &BpannBackend) -> bool {
         let tree = backend.index.tree.as_ref().expect("tree");
         let dim = tree.store.num_dim();
         for page in 0..tree.num_pages() as u32 {
@@ -317,11 +313,18 @@ mod tests {
             else {
                 continue;
             };
-            let centroid = &tree.store.block(parent)[slot * dim..(slot + 1) * dim];
+            let mut pbuf = Vec::new();
+            let mut lbuf = Vec::new();
+            let pblock = tree
+                .store
+                .frames
+                .view(parent, tree.store.block(parent), &mut pbuf);
+            let centroid = &pblock[slot * dim..(slot + 1) * dim];
             let radius = tree.store.radius(page);
             let outside = tree
                 .store
-                .block(page)
+                .frames
+                .view(page, tree.store.block(page), &mut lbuf)
                 .chunks_exact(dim)
                 .any(|row| crate::distance::dist(row, centroid) > radius * 1.0001 + 1e-4);
             if outside {
@@ -396,3 +399,7 @@ mod tests {
         assert!(reopened.restore_metric_on_reopen().is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "metric_lazy_tests.rs"]
+mod lazy_tests;

@@ -266,9 +266,18 @@ impl BpannBackend {
         self.pending_unindexed.store(0, Ordering::Relaxed);
         self.rows_since_release += x_rows_inserted;
         if self.rows_since_release >= self.pending_hard_flush_threshold {
-            self.release_observation_pages()?;
+            self.release_recent_observation_pages();
         }
         Ok(())
+    }
+
+    fn release_recent_observation_pages(&mut self) {
+        let rows = std::mem::take(&mut self.rows_since_release);
+        self.train_x.release_recent_rows(rows);
+        self.train_y.release_recent_rows(rows);
+        if let Some(store) = self.train_yvar.as_ref() {
+            store.release_recent_rows(rows);
+        }
     }
 
     pub fn ensure_index_sync(&mut self) -> Result<(), BpannError> {

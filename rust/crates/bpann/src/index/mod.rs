@@ -1,4 +1,5 @@
 pub mod build;
+pub mod file_reserve;
 pub mod header;
 pub mod kmeans;
 pub mod page;
@@ -9,11 +10,13 @@ pub mod sync;
 pub mod tree;
 pub mod tree_bulk;
 pub mod tree_counts;
+pub mod tree_frames;
 pub mod tree_morph;
 pub mod tree_persist;
 pub mod tree_residency;
 pub mod tree_search;
 pub mod tree_store;
+pub mod tree_store_frames;
 
 pub use build::{BpannIndex, DEFAULT_LEAF_CAPACITY};
 pub use header::IndexHeader;

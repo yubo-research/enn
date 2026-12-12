@@ -98,3 +98,34 @@ fn a_page_past_the_end_panics() {
     let dir = TempDir::new().unwrap();
     store(&dir, 1).count(0);
 }
+
+#[test]
+fn file_backed_pages_are_allocated_before_they_are_written() {
+    use std::os::unix::fs::MetadataExt;
+    let allocated = |t: &TreeStore| {
+        let (meta, slots) = t.files.as_ref().unwrap();
+        let used = [META_WORDS * 4, t.slot_words * 4].map(|b| (700 * b) as u64);
+        let alloc = [meta, slots].map(|f| f.metadata().unwrap().blocks() * 512);
+        assert!(
+            alloc[0] >= used[0] && alloc[1] >= used[1],
+            "{alloc:?} < {used:?}"
+        );
+    };
+    let dir = TempDir::new().unwrap();
+    let mut s = store(&dir, 8);
+    for i in 0..300u32 {
+        let id = s.alloc(Kind::Leaf).unwrap();
+        s.push_entry(id, i, &[i as f32; 8]);
+    }
+    s.set_resident_budget(64 << 10).unwrap();
+    for _ in 300..700u32 {
+        s.alloc(Kind::Leaf).unwrap();
+    }
+    allocated(&s);
+    let copy = s.try_clone().unwrap();
+    allocated(&copy);
+    for t in [&s, &copy] {
+        assert!((0..300u32).all(|i| t.ids(i) == [i] && t.block(i) == [i as f32; 8]));
+        assert!((300..700u32).all(|i| t.ids(i).is_empty()));
+    }
+}

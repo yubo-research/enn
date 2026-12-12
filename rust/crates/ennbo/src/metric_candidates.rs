@@ -3,6 +3,7 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rayon::prelude::*;
 
+use crate::metric_probe::probe_rows;
 use crate::metric_sobol::DEPENDENCE_Z;
 use crate::metric_weights::{column, variance_or_unit, weight_units, weights_from_units};
 
@@ -134,36 +135,38 @@ pub fn ridge_weights(
     weights_from_units(s, &unit, x, n, d, tied, RIDGE_FLOOR)
 }
 
-fn pair_distances(x: &[f64], n: usize, d: usize, base: &[f64]) -> Vec<f64> {
-    let mut dd = vec![0.0; n * n];
-    for i in 0..n {
-        for r in 0..n {
-            dd[i * n + r] = (0..d)
-                .map(|j| base[j] * (x[i * d + j] - x[r * d + j]).powi(2))
-                .sum();
-        }
+fn row_distances(x: &[f64], n: usize, d: usize, base: &[f64], i: usize, out: &mut [f64]) {
+    for (r, o) in out.iter_mut().enumerate().take(n) {
+        *o = (0..d)
+            .map(|j| base[j] * (x[i * d + j] - x[r * d + j]).powi(2))
+            .sum();
     }
-    dd
 }
 
-fn knn_row_errors(dd: &[f64], targets: &[Vec<f64>], n: usize, k: usize) -> Vec<f64> {
-    let mut dist: Vec<(f64, usize)> = Vec::with_capacity(n);
+fn knn_row_error(
+    row: &[f64],
+    i: usize,
+    targets: &[Vec<f64>],
+    k: usize,
+    dist: &mut Vec<(f64, usize)>,
+) -> f64 {
     let order = |p: &(f64, usize), q: &(f64, usize)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
-    (0..n)
-        .map(|i| {
-            dist.clear();
-            dist.extend((0..n).filter(|&r| r != i).map(|r| (dd[i * n + r], r)));
-            dist.select_nth_unstable_by(k - 1, order);
-            targets
-                .iter()
-                .map(|t| {
-                    let pred = dist[..k].iter().map(|&(_, r)| t[r]).sum::<f64>() / k as f64;
-                    (t[i] - pred).powi(2)
-                })
-                .sum::<f64>()
-                / targets.len() as f64
+    dist.clear();
+    dist.extend(
+        row.iter()
+            .enumerate()
+            .filter(|&(r, _)| r != i)
+            .map(|(r, &v)| (v, r)),
+    );
+    dist.select_nth_unstable_by(k - 1, order);
+    targets
+        .iter()
+        .map(|t| {
+            let pred = dist[..k].iter().map(|&(_, r)| t[r]).sum::<f64>() / k as f64;
+            (t[i] - pred).powi(2)
         })
-        .collect()
+        .sum::<f64>()
+        / targets.len() as f64
 }
 
 fn significant_increase(permuted: &[f64], reference: &[f64]) -> f64 {
@@ -178,21 +181,28 @@ fn significant_increase(permuted: &[f64], reference: &[f64]) -> f64 {
     }
 }
 
-fn permute_distances(
-    dp: &mut [f64],
-    x: &[f64],
-    n: usize,
+struct Permuted<'a> {
+    x: &'a [f64],
     d: usize,
-    base: &[f64],
-    group: &[usize],
-    p: &[usize],
-) {
-    for &j in group {
-        for i in 0..n {
-            for r in 0..n {
+    base: &'a [f64],
+    group: &'a [usize],
+    p: &'a [usize],
+}
+
+impl Permuted<'_> {
+    fn shift_row(&self, row: &mut [f64], i: usize) {
+        let Self {
+            x,
+            d,
+            base,
+            group,
+            p,
+        } = *self;
+        for &j in group {
+            for (r, v) in row.iter_mut().enumerate() {
                 let old = (x[i * d + j] - x[r * d + j]).powi(2);
                 let new = (x[p[i] * d + j] - x[p[r] * d + j]).powi(2);
-                dp[i * n + r] += base[j] * (new - old);
+                *v += base[j] * (new - old);
             }
         }
     }
@@ -223,8 +233,6 @@ pub fn permutation_weights(input: &PermutationInput<'_>) -> Vec<f64> {
     let k = k.clamp(1, n - 1);
     let (members, unit) = weight_units(d, tied);
     let targets: Vec<Vec<f64>> = (0..m).map(|j| standardized(&column(y, n, m, j))).collect();
-    let dd = pair_distances(x, n, d, base);
-    let reference = knn_row_errors(&dd, &targets, n, k);
     let mut rng = StdRng::seed_from_u64(PERMUTATION_SEED);
     let mut p: Vec<usize> = (0..n).collect();
     let orders: Vec<Vec<usize>> = members
@@ -234,17 +242,42 @@ pub fn permutation_weights(input: &PermutationInput<'_>) -> Vec<f64> {
             p.clone()
         })
         .collect();
-    let s: Vec<f64> = members
+    let shuffles: Vec<Permuted<'_>> = members
+        .iter()
+        .zip(&orders)
+        .map(|(group, p)| Permuted {
+            x,
+            d,
+            base,
+            group,
+            p,
+        })
+        .collect();
+    let per_probe: Vec<(f64, Vec<f64>)> = probe_rows(n)
         .par_iter()
-        .zip(orders.par_iter())
         .map_init(
-            || dd.clone(),
-            |dp, (g, p)| {
-                dp.copy_from_slice(&dd);
-                permute_distances(dp, x, n, d, base, g, p);
-                significant_increase(&knn_row_errors(dp, &targets, n, k), &reference)
+            || (vec![0.0; n], vec![0.0; n], Vec::with_capacity(n)),
+            |(row, shifted, dist), &i| {
+                row_distances(x, n, d, base, i, row);
+                let reference = knn_row_error(row, i, &targets, k, dist);
+                let errors = shuffles
+                    .iter()
+                    .map(|shuffle| {
+                        shifted.copy_from_slice(row);
+                        shuffle.shift_row(shifted, i);
+                        knn_row_error(shifted, i, &targets, k, dist)
+                    })
+                    .collect();
+                (reference, errors)
             },
         )
+        .collect();
+    let reference: Vec<f64> = per_probe.iter().map(|(r, _)| *r).collect();
+    let s: Vec<f64> = (0..shuffles.len())
+        .map(|g| {
+            let permuted: Vec<f64> = per_probe.iter().map(|(_, e)| e[g]).collect();
+            significant_increase(&permuted, &reference)
+        })
         .collect();
     weights_from_units(s, &unit, x, n, d, tied, PERMUTATION_FLOOR)
 }
@@ -267,13 +300,14 @@ mod tests {
     }
 
     #[test]
-    fn knn_row_errors_exclude_the_row_itself() {
-        let n = 4;
-        let dd = vec![0.0; n * n];
+    fn knn_row_error_excludes_the_row_itself() {
+        let row = vec![0.0; 4];
         let targets = vec![vec![1.0, 1.0, 1.0, 5.0]];
-        let got = knn_row_errors(&dd, &targets, n, 3);
+        let mut dist = Vec::new();
+        let got: Vec<f64> = (0..4)
+            .map(|i| knn_row_error(&row, i, &targets, 3, &mut dist))
+            .collect();
         let near = (1.0_f64 - 7.0 / 3.0).powi(2);
-        assert_eq!(got.len(), n);
         for (g, w) in got.iter().zip([near, near, near, 16.0]) {
             assert!((g - w).abs() < 1e-12, "{got:?}");
         }

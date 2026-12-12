@@ -37,7 +37,9 @@ impl Tree {
 
     pub fn page_centroid(&self, page: u32) -> Vec<f32> {
         let s = &self.store;
-        let points: Vec<&[f32]> = s.block(page).chunks_exact(s.num_dim()).collect();
+        let mut buf = Vec::new();
+        let block = s.frames.view(page, s.block(page), &mut buf);
+        let points: Vec<&[f32]> = block.chunks_exact(s.num_dim()).collect();
         let weights: Vec<f64> = if s.is_leaf(page) {
             vec![1.0; points.len()]
         } else {
@@ -47,6 +49,7 @@ impl Tree {
     }
 
     fn subtree_radius(&mut self, page: u32, centroid: &[f32], depth: usize) -> f32 {
+        self.store.make_current(page);
         if self.store.is_leaf(page) {
             let d = self.store.num_dim();
             return self
@@ -71,33 +74,12 @@ impl Tree {
     }
 
     pub fn scale_rows(&mut self, ratio: &[f64]) {
-        let dim = ratio.len().max(1);
         let maximum = ratio.iter().copied().fold(0.0f64, f64::max);
-        let grow = maximum as f32;
         self.coordinate_relative_error =
             (1.0 + self.coordinate_relative_error) * (1.0 + 4.0 * f32::EPSILON as f64) - 1.0;
         self.coordinate_absolute_error =
             self.coordinate_absolute_error * maximum + f32::MIN_POSITIVE as f64;
-        for page in 0..self.num_pages() as u32 {
-            for row in self.store.block_mut(page).chunks_mut(dim) {
-                for (v, &r) in row.iter_mut().zip(ratio) {
-                    *v = (f64::from(*v) * r) as f32;
-                }
-            }
-            let r = self.store.radius(page);
-            self.store.set_radius(page, r * grow);
-        }
-        self.refresh_radii();
-    }
-
-    fn refresh_radii(&mut self) {
-        if !self.rows_cached || self.num_pages() == 0 {
-            return;
-        }
-        let root = self.header.root_page_id;
-        let centroid = self.page_centroid(root);
-        let radius = self.subtree_radius(root, &centroid, 0);
-        self.store.set_radius(root, radius);
+        self.store.frames.push(ratio);
     }
 
     pub(crate) fn recount(&mut self) -> bool {

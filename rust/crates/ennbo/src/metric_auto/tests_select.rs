@@ -225,3 +225,20 @@ fn state_saved_before_method_selection_still_loads() {
     assert_eq!(restored.snapshot().method, None);
     assert_eq!(restored.heldout_gain, Some(0.2));
 }
+
+#[test]
+fn fit_above_the_probe_cap_still_finds_a_pure_interaction() {
+    use crate::metric_probe::MAX_PROBE_ROWS;
+    let s = data(2 * MAX_PROBE_ROWS, 4, 1, 3, |r, rng| {
+        vec![8.0 * (r[0] - 0.5) * (r[1] - 0.5) + 0.05 * noise(rng)]
+    });
+    let got = fit(&s, &[]);
+    assert_eq!(got.method, Some(MetricMethod::Permutation));
+    assert!(got.gain > 0.1, "gain {}", got.gain);
+    let nuisance = got.weights[2..].iter().copied().fold(0.0, f64::max);
+    assert!(
+        got.weights[0].min(got.weights[1]) > 30.0 * nuisance,
+        "{:?}",
+        got.weights
+    );
+}

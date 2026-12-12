@@ -1,5 +1,6 @@
-use ndarray::ArrayView2;
+use ndarray::{ArrayView2, Axis};
 
+use crate::metric_probe::probe_rows;
 use crate::metric_weights::variance_or_unit;
 
 const EPS: f64 = 1e-9;
@@ -20,12 +21,15 @@ const SCALE_GRID: [f64; 13] = [
 ];
 const NOISE_GRID: [f64; 7] = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0];
 
+const GRAM_BLOCK_ENTRIES: usize = 1 << 20;
+
 fn loo_neighbors(
     z: &[f64],
     a_scaled: &[f64],
     n: usize,
     d: usize,
     k: usize,
+    probes: &[usize],
 ) -> (Vec<usize>, Vec<f64>) {
     let mut row_a = vec![0.0; n];
     let mut az = vec![0.0; n * d];
@@ -39,36 +43,47 @@ fn loo_neighbors(
         }
         row_a[r] = s;
     }
-    let mut nbr = vec![0usize; n * k];
-    let mut d2n = vec![0.0; n * k];
+    let mut nbr = vec![0usize; probes.len() * k];
+    let mut d2n = vec![0.0; probes.len() * k];
+    if k == 0 {
+        return (nbr, d2n);
+    }
+    let az = ArrayView2::from_shape((n, d), az.as_slice()).expect("az is n by d");
+    let zv = ArrayView2::from_shape((n, d), z).expect("z is n by d");
+    let zt = zv.t();
+    let order = |p: &(f64, usize), q: &(f64, usize)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
     let mut dist = Vec::with_capacity(n - 1);
-    let gram = ArrayView2::from_shape((n, d), az.as_slice())
-        .expect("az is n by d")
-        .dot(&ArrayView2::from_shape((n, d), z).expect("z is n by d").t());
-    for i in 0..n {
-        dist.clear();
-        let row_i = row_a[i];
-        for r in 0..n {
-            if r == i {
-                continue;
+    let block = (GRAM_BLOCK_ENTRIES / n).max(1);
+    for (b, rows) in probes.chunks(block).enumerate() {
+        let gram = az.select(Axis(0), rows).dot(&zt);
+        for (q, &i) in rows.iter().enumerate() {
+            dist.clear();
+            let row_i = row_a[i];
+            for r in 0..n {
+                if r == i {
+                    continue;
+                }
+                dist.push((row_i + row_a[r] - 2.0 * gram[[q, r]], r));
             }
-            dist.push((row_i + row_a[r] - 2.0 * gram[[i, r]], r));
-        }
-        if k > 0 {
-            let order =
-                |p: &(f64, usize), q: &(f64, usize)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
             dist.select_nth_unstable_by(k - 1, order);
             dist[..k].sort_by(order);
+            let at = (b * block + q) * k;
             for t in 0..k {
-                nbr[i * k + t] = dist[t].1;
-                d2n[i * k + t] = dist[t].0;
+                nbr[at + t] = dist[t].1;
+                d2n[at + t] = dist[t].0;
             }
         }
     }
     (nbr, d2n)
 }
 
-fn joint_loglik(columns: &[Vec<f64>], nbr: &[usize], d2n: &[f64], n: usize, k: usize) -> f64 {
+fn joint_loglik(
+    columns: &[Vec<f64>],
+    nbr: &[usize],
+    d2n: &[f64],
+    probes: &[usize],
+    k: usize,
+) -> f64 {
     let m = columns.len();
     let mut best = vec![f64::NEG_INFINITY; m];
     let mut sums = vec![0.0; m];
@@ -76,14 +91,14 @@ fn joint_loglik(columns: &[Vec<f64>], nbr: &[usize], d2n: &[f64], n: usize, k: u
     for &scale in &SCALE_GRID {
         for &noise in &NOISE_GRID {
             sums.fill(0.0);
-            for i in 0..n {
+            for (q, &i) in probes.iter().enumerate() {
                 let mut wsum = 0.0;
                 wysums.fill(0.0);
                 for t in 0..k {
-                    let w = 1.0 / (EPS + (d2n[i * k + t] * scale).max(0.0) + noise);
+                    let w = 1.0 / (EPS + (d2n[q * k + t] * scale).max(0.0) + noise);
                     wsum += w;
                     for (sum, column) in wysums.iter_mut().zip(columns) {
-                        *sum += w * column[nbr[i * k + t]];
+                        *sum += w * column[nbr[q * k + t]];
                     }
                 }
                 let var = 1.0 / wsum + noise;
@@ -94,7 +109,7 @@ fn joint_loglik(columns: &[Vec<f64>], nbr: &[usize], d2n: &[f64], n: usize, k: u
                 }
             }
             for (best, sum) in best.iter_mut().zip(&sums) {
-                *best = best.max(sum / n as f64);
+                *best = best.max(sum / probes.len() as f64);
             }
         }
     }
@@ -117,7 +132,8 @@ pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64],
         }
     }
     let a_scaled: Vec<f64> = (0..d).map(|j| a[j] * spr[j]).collect();
-    let (nbr, d2n) = loo_neighbors(&z, &a_scaled, n, d, kk);
+    let probes = probe_rows(n);
+    let (nbr, d2n) = loo_neighbors(&z, &a_scaled, n, d, kk, &probes);
     let mut columns = Vec::with_capacity(m);
     for col in 0..m {
         let raw: Vec<f64> = (0..n).map(|i| y[i * m + col]).collect();
@@ -126,7 +142,7 @@ pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64],
         let yz: Vec<f64> = raw.iter().map(|v| (v - ymean) / yvar.sqrt()).collect();
         columns.push(yz);
     }
-    joint_loglik(&columns, &nbr, &d2n, n, kk)
+    joint_loglik(&columns, &nbr, &d2n, &probes, kk)
 }
 
 #[cfg(test)]

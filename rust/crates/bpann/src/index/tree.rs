@@ -117,6 +117,7 @@ impl Tree {
                 }
                 return Ok(());
             }
+            s.make_current(cur);
             let slot = nearest(s.block(cur), v);
             let child = s.ids(cur)[slot];
             let n_child = s.count(child) + 1;

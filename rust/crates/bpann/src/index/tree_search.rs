@@ -303,30 +303,23 @@ pub fn search_tree_f64(
     } else {
         leaf_budget(tree.header.indexed_rows)
     };
-    search_tree_scored(
-        tree,
-        &scaled,
-        k,
-        budget,
-        &F64_WALKS,
-        |row, _, limit| {
-            let point = store.train_x.mmap_row_slice(row as usize)?;
-            let mut distance = 0.0;
-            for (j, (&q, &x)) in query_scaled.iter().zip(point).enumerate() {
-                let x = if store.scale_x {
-                    x / store.x_scale[j]
-                } else {
-                    x
-                };
-                let delta = q - x;
-                distance += delta * delta;
-                if distance > limit {
-                    return Ok(None);
-                }
+    search_tree_scored(tree, &scaled, k, budget, &F64_WALKS, |row, _, limit| {
+        let point = store.train_x.mmap_row_slice(row as usize)?;
+        let mut distance = 0.0;
+        for (j, (&q, &x)) in query_scaled.iter().zip(point).enumerate() {
+            let x = if store.scale_x {
+                x / store.x_scale[j]
+            } else {
+                x
+            };
+            let delta = q - x;
+            distance += delta * delta;
+            if distance > limit {
+                return Ok(None);
             }
-            Ok(Some(distance.max(0.0)))
-        },
-    )
+        }
+        Ok(Some(distance.max(0.0)))
+    })
 }
 
 fn search_tree_scored(
@@ -354,6 +347,7 @@ fn search_tree_scored(
     )));
     let mut leaves = 0usize;
     let mut stopped_on_budget = false;
+    let mut buf = Vec::new();
     while let Some(Reverse((_, bound, page_id))) = frontier.pop() {
         if leaves >= leaf_budget && top.heap.len() >= k {
             stopped_on_budget = true;
@@ -363,7 +357,8 @@ fn search_tree_scored(
             continue;
         }
         if !s.is_leaf(page_id) {
-            for (&child, c) in s.ids(page_id).iter().zip(s.block(page_id).chunks_exact(d)) {
+            let block = s.frames.view(page_id, s.block(page_id), &mut buf);
+            for (&child, c) in s.ids(page_id).iter().zip(block.chunks_exact(d)) {
                 let d2 = l2_sq_f32(query, c);
                 let radius = s.radius(child);
                 let bound = lower_bound(d2, radius);
@@ -378,7 +373,8 @@ fn search_tree_scored(
             continue;
         }
         if tree.rows_cached() {
-            for (&row, x) in s.ids(page_id).iter().zip(s.block(page_id).chunks_exact(d)) {
+            let block = s.frames.view(page_id, s.block(page_id), &mut buf);
+            for (&row, x) in s.ids(page_id).iter().zip(block.chunks_exact(d)) {
                 if let Some(distance) = score(row, Some(x), top.limit())? {
                     top.offer(row, distance);
                 }

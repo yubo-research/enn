@@ -37,8 +37,7 @@ impl MmapColumnStore {
                 .flush()
                 .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
         }
-        self.file
-            .set_len(new_len as u64)
+        ennbo_bpann::index::file_reserve::grow_file(&self.file, new_len as u64)
             .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
         self.mmap = unsafe {
             MmapMut::map_mut(&self.file).map_err(|e| ENNError::InvalidParameter(e.to_string()))?

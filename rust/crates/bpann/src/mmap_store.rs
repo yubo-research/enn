@@ -4,6 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
 use crate::error::BpannError;
+use crate::index::file_reserve::remap_file;
 use crate::index::tree_residency::{Residency, DEFAULT_RESIDENT_BUDGET_BYTES};
 
 pub(crate) const MMAP_GROW_ROWS: usize = 64;
@@ -34,12 +35,10 @@ impl MmapColumnStore {
         let grow_rows = (need_rows - self.nrows).max(MMAP_GROW_ROWS);
         let new_len = self.bytes_for_rows(self.nrows + grow_rows);
 
-        self.file
-            .set_len(new_len as u64)
+        crate::index::file_reserve::grow_file(&self.file, new_len as u64)
             .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
-        self.mmap = unsafe {
-            MmapMut::map_mut(&self.file).map_err(|e| BpannError::InvalidParameter(e.to_string()))?
-        };
+        remap_file(&self.file, &mut self.mmap, new_len)
+            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
         self.residency.update_tracking(new_len, 0);
         Ok(())
     }
@@ -149,6 +148,20 @@ impl MmapColumnStore {
         Ok(())
     }
 
+    pub fn release_recent_rows(&self, rows: usize) {
+        let start = self.bytes_for_rows(self.nrows.saturating_sub(rows));
+        let end = self.bytes_for_rows(self.nrows).min(self.mmap.len());
+        if end > start {
+            let _ = unsafe {
+                self.mmap.unchecked_advise_range(
+                    memmap2::UncheckedAdvice::DontNeed,
+                    start,
+                    end - start,
+                )
+            };
+        }
+    }
+
     pub fn release_resident_pages(&mut self) -> Result<(), BpannError> {
         self.mmap = unsafe {
             MmapMut::map_mut(&self.file).map_err(|e| BpannError::InvalidParameter(e.to_string()))?
@@ -253,5 +266,38 @@ mod tests {
         }
         store.release_resident_pages().unwrap();
         assert_eq!(store.residency.estimate(), 0);
+    }
+
+    #[test]
+    fn growth_allocates_the_new_rows_before_they_are_written() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TempDir::new().unwrap();
+        let mut store =
+            MmapColumnStore::mmap_open_or_create(dir.path().join("c.bin"), 4, None).unwrap();
+        store.ensure_capacity(5000).unwrap();
+        let meta = std::fs::metadata(dir.path().join("c.bin")).unwrap();
+        assert!(meta.blocks() * 512 >= store.bytes_for_rows(5000) as u64);
+    }
+
+    #[test]
+    fn rows_survive_many_growth_steps_and_recent_releases() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("c.bin");
+        let mut store = MmapColumnStore::mmap_open_or_create(path.clone(), 3, None).unwrap();
+        let row = |i: usize| array![[i as f64, -(i as f64), 0.5 * i as f64]];
+        for i in 0..1000 {
+            store.mmap_append(&row(i).view()).unwrap();
+            if i % 7 == 6 {
+                store.release_recent_rows(7);
+            }
+        }
+        store.release_recent_rows(10_000);
+        let check = |s: &MmapColumnStore| {
+            (0..1000).all(|i| s.mmap_row_slice(i).unwrap() == row(i).as_slice().unwrap())
+        };
+        assert!(check(&store));
+        drop(store);
+        let reopened = MmapColumnStore::mmap_open_or_create(path, 3, Some(1000)).unwrap();
+        assert!(check(&reopened));
     }
 }
