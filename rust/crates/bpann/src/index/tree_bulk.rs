@@ -274,7 +274,9 @@ mod tests {
                 continue;
             }
             assert!((2..=TREE_FANOUT).contains(&s.len(page)));
-            for (c, &child) in s.block(page).chunks_exact(dim).zip(s.ids(page)) {
+            let mut buf = Vec::new();
+            let block = s.view_block(page, &mut buf);
+            for (c, &child) in block.chunks_exact(dim).zip(s.ids(page)) {
                 for &row in s.ids(child).iter().filter(|_| s.is_leaf(child)) {
                     let x = &vs[row as usize * dim..(row as usize + 1) * dim];
                     assert!(dist(x, c) <= s.radius(child) * 1.0001 + 1e-6);

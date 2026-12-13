@@ -8,14 +8,6 @@ use crate::file_config::install_bpann_tuning_from_config;
 
 pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
 
-fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
-    match e {
-        ennbo_bpann::BpannError::InvalidShape { expected, got } => {
-            ENNError::InvalidShape { expected, got }
-        }
-        ennbo_bpann::BpannError::InvalidParameter(s) => ENNError::InvalidParameter(s),
-    }
-}
 
 fn apply_config_flush_threshold(inner: BpannBackend) -> BpannBackend {
     let t = ennbo_bpann::current_tuning();
@@ -43,12 +35,12 @@ impl DiskBpannEnnBackend {
             && train_y.nrows() == 0
             && work_dir.join("metadata.json").exists()
         {
-            let mut reopened = BpannBackend::reopen(work_dir.clone()).map_err(bpann_err)?;
-            reopened.restore_metric_on_reopen().map_err(bpann_err)?;
+            let mut reopened = BpannBackend::reopen(work_dir.clone()).map_err(ENNError::from)?;
+            reopened.restore_metric_on_reopen().map_err(ENNError::from)?;
             reopened
         } else {
             BpannBackend::new(work_dir, train_x, train_y, train_yvar, scale_x, x_scale)
-                .map_err(bpann_err)?
+                .map_err(ENNError::from)?
         };
         let inner = apply_config_flush_threshold(inner);
         let num_metrics = inner.num_metrics();
@@ -62,7 +54,7 @@ impl DiskBpannEnnBackend {
     ) -> Result<Self, ENNError> {
         install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
         let inner = apply_config_flush_threshold(
-            BpannBackend::new_empty(work_dir, num_dim, num_metrics).map_err(bpann_err)?,
+            BpannBackend::new_empty(work_dir, num_dim, num_metrics).map_err(ENNError::from)?,
         );
         Ok(Self { inner, num_metrics })
     }
@@ -85,7 +77,7 @@ impl DiskBpannEnnBackend {
     }
 
     pub fn persist_index_to_disk(&mut self) -> Result<(), ENNError> {
-        self.inner.persist_index_to_disk().map_err(bpann_err)
+        self.inner.persist_index_to_disk().map_err(ENNError::from)
     }
 
     pub fn append_rows(
@@ -94,7 +86,7 @@ impl DiskBpannEnnBackend {
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        self.inner.append_rows(x, y, yvar).map_err(bpann_err)
+        self.inner.append_rows(x, y, yvar).map_err(ENNError::from)
     }
 
     pub fn ensure_index_sync(
@@ -104,7 +96,7 @@ impl DiskBpannEnnBackend {
     ) -> Result<(), ENNError> {
         self.inner
             .ensure_index_sync_with_scale(scale_x, x_scale)
-            .map_err(bpann_err)
+            .map_err(ENNError::from)
     }
 
     pub fn metric_scale(&self) -> Option<Array1<f64>> {
@@ -121,30 +113,30 @@ impl DiskBpannEnnBackend {
         } else {
             self.inner.rescale_metric(x_scale)
         };
-        result.map_err(bpann_err)
+        result.map_err(ENNError::from)
     }
 
     pub fn release_observation_pages(&mut self) -> Result<(), ENNError> {
-        self.inner.release_observation_pages().map_err(bpann_err)
+        self.inner.release_observation_pages().map_err(ENNError::from)
     }
 
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
-        self.inner.train_rows_at(indices).map_err(bpann_err)
+        self.inner.train_rows_at(indices).map_err(ENNError::from)
     }
 
     pub fn row_x(&self, i: usize) -> Result<Array1<f64>, ENNError> {
         Ok(Array1::from(
-            self.inner.mmap_row_slice(i).map_err(bpann_err)?.to_vec(),
+            self.inner.mmap_row_slice(i).map_err(ENNError::from)?.to_vec(),
         ))
     }
 
     pub fn row_y(&self, i: usize) -> Result<Array1<f64>, ENNError> {
-        let (y, _) = self.inner.mmap_row_y_and_yvar(i).map_err(bpann_err)?;
+        let (y, _) = self.inner.mmap_row_y_and_yvar(i).map_err(ENNError::from)?;
         Ok(Array1::from(y.to_vec()))
     }
 
     pub fn row_yvar(&self, i: usize) -> Result<Option<Array1<f64>>, ENNError> {
-        let (_, yvar) = self.inner.mmap_row_y_and_yvar(i).map_err(bpann_err)?;
+        let (_, yvar) = self.inner.mmap_row_y_and_yvar(i).map_err(ENNError::from)?;
         Ok(yvar.map(|row| Array1::from(row.to_vec())))
     }
 
@@ -156,7 +148,7 @@ impl DiskBpannEnnBackend {
     ) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
         self.inner
             .search(x, search_k as usize, exclude_nearest)
-            .map_err(bpann_err)
+            .map_err(ENNError::from)
     }
 
     pub fn index_memory_bytes(&self) -> Result<usize, ENNError> {
@@ -205,7 +197,7 @@ impl DiskBpannEnnBackend {
             ));
         }
         let inner = BpannBackend::new_empty(work_dir, num_dim, num_metrics)
-            .map_err(bpann_err)?
+            .map_err(ENNError::from)?
             .with_pending_flush_threshold(pending_flush_threshold)
             .with_pending_hard_flush_threshold(pending_hard_flush_threshold)
             .with_defer_append_indexing(true);
@@ -239,7 +231,7 @@ impl DiskBpannEnnBackend {
     pub(crate) fn soft_sync_build_detached(
         &self,
     ) -> Result<Option<ennbo_bpann::IncrementalIndex>, ENNError> {
-        ennbo_bpann::soft_sync_build(&self.inner).map_err(bpann_err)
+        ennbo_bpann::soft_sync_build(&self.inner).map_err(ENNError::from)
     }
 
     pub(crate) fn soft_sync_publish_detached(
@@ -370,7 +362,7 @@ mod tests {
         }
         assert_eq!(backend.pending_unindexed_count(), 0);
         assert!(!dir.path().join("index/pages.bin").exists());
-        let _mapped = bpann_err(ennbo_bpann::BpannError::InvalidParameter("x".into()));
+        let _mapped = ENNError::from(ennbo_bpann::BpannError::InvalidParameter("x".into()));
         assert!(matches!(_mapped, ENNError::InvalidParameter(_)));
         let _tuned = apply_config_flush_threshold(
             ennbo_bpann::BpannBackend::new_empty(dir.path().join("t"), 2, 1).expect("tuned"),

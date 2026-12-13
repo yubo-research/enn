@@ -44,10 +44,14 @@ impl Tree {
     pub fn page(&self, id: u32) -> Page {
         let s = &self.store;
         let d = s.num_dim();
+        let mut buf = Vec::new();
         if !s.is_leaf(id) {
             return Page::Internal {
                 page_id: id,
-                centroids: s.block(id).chunks_exact(d).map(<[f32]>::to_vec).collect(),
+                centroids: s.view_block(id, &mut buf)
+                    .chunks_exact(d)
+                    .map(<[f32]>::to_vec)
+                    .collect(),
                 child_page_ids: s.ids(id).to_vec(),
             };
         }
@@ -58,7 +62,7 @@ impl Tree {
                     .iter()
                     .position(|&k| k == id)
                     .expect("child listed in its parent");
-                s.block(p)[slot * d..(slot + 1) * d].to_vec()
+                s.view_block(p, &mut buf)[slot * d..(slot + 1) * d].to_vec()
             }
             None => self.page_centroid(id),
         };

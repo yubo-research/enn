@@ -10,6 +10,7 @@ thread_local! {
 }
 
 pub const MORPH_LAPS: usize = 16;
+pub const RESCALE_MORPH_LAPS: usize = 2;
 
 pub const MORPH_WORK_PER_ADD: usize = 6 * TREE_LEAF_CAPACITY;
 pub const MORPH_POOL_LEAVES: usize = 2 * TREE_FANOUT;
@@ -23,9 +24,12 @@ pub struct Morph {
 }
 
 impl Morph {
-    pub fn schedule(&mut self, tree: &Tree) {
-        self.laps_left = MORPH_LAPS;
-        self.slots_left = tree.num_pages();
+    pub fn schedule(&mut self, tree: &Tree, laps: usize) {
+        if !self.active() {
+            self.slots_left = tree.num_pages();
+            self.laps_left = 0;
+        }
+        self.laps_left = self.laps_left.max(laps);
     }
 
     pub fn active(&self) -> bool {
@@ -106,9 +110,11 @@ fn refresh(tree: &mut Tree, page: u32, (parent, slot): (u32, usize)) {
     for (s, k) in children_of_kind(tree, page, false) {
         refresh(tree, k, (page, s));
     }
+    tree.store.make_current(page);
     let st = &tree.store;
     let kids = st.ids(page);
-    let cents: Vec<&[f32]> = st.block(page).chunks_exact(st.num_dim()).collect();
+    let mut buf = Vec::new();
+    let cents: Vec<&[f32]> = st.view_block(page, &mut buf).chunks_exact(st.num_dim()).collect();
     let weights: Vec<f64> = kids.iter().map(|&k| st.count(k) as f64).collect();
     let c = weighted_mean(&cents, &weights, &(0..kids.len()).collect::<Vec<_>>());
     let r = cents
@@ -121,6 +127,31 @@ fn refresh(tree: &mut Tree, page: u32, (parent, slot): (u32, usize)) {
     st.set_count(page, n);
     st.set_radius(page, r);
     st.entry_mut(parent, slot).copy_from_slice(&c);
+}
+
+fn tighten(tree: &mut Tree, pages: &[u32]) {
+    let d = tree.store.num_dim();
+    for &page in pages {
+        let Some((parent, slot)) = slot_in_parent(tree, page) else {
+            continue;
+        };
+        tree.store.make_current(parent);
+        tree.store.make_current(page);
+        let s = &tree.store;
+        let (mut pbuf, mut buf) = (Vec::new(), Vec::new());
+        let c = &s.view_block(parent, &mut pbuf)[slot * d..(slot + 1) * d];
+        let rows = s.view_block(page, &mut buf).chunks_exact(d);
+        let r = if s.is_leaf(page) {
+            rows.map(|x| dist(x, c)).fold(0.0, f32::max)
+        } else {
+            rows.zip(s.ids(page))
+                .map(|(x, &k)| dist(x, c) + s.radius(k))
+                .fold(0.0, f32::max)
+        };
+        if r < s.radius(page) {
+            tree.store.set_radius(page, r);
+        }
+    }
 }
 
 fn slot_in_parent(tree: &Tree, page: u32) -> Option<(u32, usize)> {
@@ -236,8 +267,8 @@ fn repartition_leaves(tree: &mut Tree, page: u32) -> usize {
     let mut rows = Vec::new();
     let mut vs = Vec::new();
     for &leaf in &leaves {
+        vs.extend_from_slice(tree.store.block_current(leaf));
         rows.extend_from_slice(tree.store.ids(leaf));
-        vs.extend_from_slice(tree.store.block(leaf));
     }
     if rows.len() < leaves.len() {
         return 0;
@@ -249,6 +280,7 @@ fn repartition_leaves(tree: &mut Tree, page: u32) -> usize {
     let (proposed, centers) = scatter(&points, &ones, &groups);
     let current = scatter_value(&points, &ones, &now);
     if proposed >= current {
+        tighten(tree, &leaves);
         return rows.len();
     }
     for ((&id, group), c) in leaves.iter().zip(groups).zip(centers) {
@@ -280,13 +312,16 @@ fn repartition_internal(tree: &mut Tree, parent: u32) -> usize {
     if members.len() < 2 {
         return 0;
     }
+    for m in &members {
+        tree.store.make_current(m.1);
+    }
     let kids: Vec<u32> = members
         .iter()
         .flat_map(|m| tree.store.ids(m.1).to_vec())
         .collect();
     let flat: Vec<f32> = members
         .iter()
-        .flat_map(|m| tree.store.block(m.1).to_vec())
+        .flat_map(|m| tree.store.view_block(m.1, &mut Vec::new()).to_vec())
         .collect();
     let cents: Vec<&[f32]> = flat.chunks_exact(d).collect();
     let weights: Vec<f64> = kids.iter().map(|&k| tree.store.count(k) as f64).collect();
@@ -294,6 +329,7 @@ fn repartition_internal(tree: &mut Tree, parent: u32) -> usize {
     let now = runs(members.iter().map(|m| tree.store.len(m.1)));
     let (proposed, centers) = scatter(&cents, &weights, &groups);
     if proposed >= scatter(&cents, &weights, &now).0 {
+        tighten(tree, &members.iter().map(|m| m.1).collect::<Vec<_>>());
         return kids.len();
     }
     for ((&(slot, id), group), c) in members.iter().zip(groups).zip(centers) {

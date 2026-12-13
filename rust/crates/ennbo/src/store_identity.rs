@@ -29,13 +29,10 @@ fn committed_by_default() -> bool {
     true
 }
 
-fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
-}
 
 pub(crate) fn holds_committed_store(work_dir: &Path) -> Result<bool, ENNError> {
     let identity = bpann_read_json::<StoreIdentity>(&work_dir.join(STORE_IDENTITY_FILE));
-    Ok(identity.map_err(file_error)?.is_some_and(|i| i.committed))
+    Ok(identity.map_err(ENNError::from)?.is_some_and(|i| i.committed))
 }
 
 pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
@@ -92,7 +89,7 @@ impl StoreIdentity {
 
     pub(crate) fn load(work_dir: &Path) -> Result<Self, ENNError> {
         let identity = bpann_read_json::<Self>(&work_dir.join(STORE_IDENTITY_FILE))
-            .map_err(file_error)?
+            .map_err(ENNError::from)?
             .ok_or_else(|| {
                 ENNError::InvalidParameter(format!(
                     "work_dir {} has no {STORE_IDENTITY_FILE}, so it holds no store to open",
@@ -122,7 +119,7 @@ impl StoreIdentity {
 
     pub(crate) fn record(&self, work_dir: &Path) -> Result<(), ENNError> {
         std::fs::create_dir_all(work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
-        bpann_write_json(&work_dir.join(STORE_IDENTITY_FILE), self).map_err(file_error)
+        bpann_write_json(&work_dir.join(STORE_IDENTITY_FILE), self).map_err(ENNError::from)
     }
 
     pub(crate) fn commit(mut self, work_dir: &Path) -> Result<(), ENNError> {

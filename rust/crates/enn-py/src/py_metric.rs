@@ -18,6 +18,8 @@ pub struct MetricSnapshot {
     #[pyo3(get)]
     pub heldout_gain: Option<f64>,
     #[pyo3(get)]
+    pub method: Option<&'static str>,
+    #[pyo3(get)]
     pub uses_learned_metric: bool,
     #[pyo3(get)]
     pub weights: Vec<f64>,
@@ -35,6 +37,7 @@ pub fn metric_snapshot(model: PyRef<'_, PyEpistemicNearestNeighbors>) -> Option<
         num_rescales: snap.counters.num_rescales,
         num_rebuilds: snap.counters.num_rebuilds,
         heldout_gain: snap.heldout_gain,
+        method: snap.method.map(|m| m.name()),
         uses_learned_metric: snap.uses_learned,
         lengthscales: ennbo::metric_weights::lengthscales_from_weights(&snap.weights),
         weights: snap.weights,

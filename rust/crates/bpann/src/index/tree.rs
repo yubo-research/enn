@@ -117,7 +117,7 @@ impl Tree {
                 }
                 return Ok(());
             }
-            let slot = nearest(s.block(cur), v);
+            let slot = nearest(s.block_current(cur), v);
             let child = s.ids(cur)[slot];
             let n_child = s.count(child) + 1;
             let c = s.entry_mut(cur, slot);
@@ -132,7 +132,7 @@ impl Tree {
 
     fn split_leaf(&mut self, leaf: u32, path: &mut Vec<(u32, usize)>) -> Result<(), BpannError> {
         let row_ids = self.store.ids(leaf).to_vec();
-        let block = self.store.block(leaf).to_vec();
+        let block = self.store.block_current(leaf).to_vec();
         let vectors: Vec<&[f32]> = block.chunks(self.store.num_dim()).collect();
         let weights = vec![1.0; vectors.len()];
         let (left, right) = median_split(&vectors);
@@ -188,9 +188,9 @@ impl Tree {
         path: &mut Vec<(u32, usize)>,
         page_id: u32,
     ) -> Result<(), BpannError> {
+        let flat = self.store.block_current(page_id).to_vec();
         let s = &self.store;
         let all_children = s.ids(page_id).to_vec();
-        let flat = s.block(page_id).to_vec();
         let all_centroids: Vec<&[f32]> = flat.chunks_exact(s.num_dim()).collect();
         let weights: Vec<f64> = all_children.iter().map(|&c| s.count(c) as f64).collect();
         let (left, right) = two_means_split(&all_centroids, &weights);

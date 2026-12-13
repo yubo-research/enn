@@ -8,11 +8,12 @@ pub mod merge;
 pub mod metric;
 pub mod mmap_store;
 pub mod observation;
-pub mod small_n_cache;
+pub mod prefix_scan;
 pub mod small_n_search;
 pub mod store_file;
 pub mod tuning;
 
+pub use bpann_backend::in_core::load_or_build_small_n_cache;
 pub use bpann_backend::{
     search_indexed_and_pending, soft_sync_build, soft_sync_publish, BpannBackend,
     DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
@@ -25,10 +26,8 @@ pub use merge::{
     merge_topk_precomputed_dist_with_self,
 };
 pub use observation::{bpann_remove_store, MAX_NUM_DIM, MAX_RECORD_STRIDE};
-pub use small_n_cache::load_or_build_small_n_cache;
-pub use small_n_search::{
-    score_queries_flat, topk_flat_sq_l2, OrderedF32, ScoreQueriesFlat, SMALL_N_INCORE_SEARCH_LIMIT,
-};
+pub use prefix_scan::{score_queries_flat, ScoreQueriesFlat};
+pub use small_n_search::{topk_flat_sq_l2, OrderedF32, SMALL_N_INCORE_SEARCH_LIMIT};
 pub use store_file::{
     bpann_lock_store, bpann_read_json, bpann_replace_json_text, bpann_write_json,
 };

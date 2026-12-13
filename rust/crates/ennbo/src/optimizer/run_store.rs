@@ -22,9 +22,6 @@ const STATE_FILE: &str = "optimizer_state.json";
 const OBSERVATIONS_FILE: &str = "optimizer_observations.bin";
 const FORMAT_VERSION: u32 = 1;
 
-fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunKind {
@@ -155,7 +152,7 @@ impl RunStore {
     }
 
     fn write_state(&self, state: &OptimizerState) -> Result<(), ENNError> {
-        bpann_write_json(&self.work_dir.join(STATE_FILE), state).map_err(file_error)?;
+        bpann_write_json(&self.work_dir.join(STATE_FILE), state).map_err(ENNError::from)?;
         self.sync.request()?;
         let rows_will_be_deleted_next = state.restart_pending;
         if rows_will_be_deleted_next {
@@ -187,7 +184,7 @@ pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Opt
     }
     let mut optimizer = recipe.build(&work_dir, seed)?;
     std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
-    bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(file_error)?;
+    bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(ENNError::from)?;
     optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
     optimizer.write_snapshot(false)?;
     if let Some(store) = optimizer.run_store.as_ref() {
@@ -207,10 +204,10 @@ impl Optimizer {
     pub fn open(work_dir: impl Into<PathBuf>) -> Result<Self, ENNError> {
         let work_dir = work_dir.into();
         let recipe = bpann_read_json::<RunRecipe>(&work_dir.join(RUN_FILE))
-            .map_err(file_error)?
+            .map_err(ENNError::from)?
             .ok_or_else(|| missing_run(&work_dir))?;
         let state = bpann_read_json::<OptimizerState>(&work_dir.join(STATE_FILE))
-            .map_err(file_error)?
+            .map_err(ENNError::from)?
             .ok_or_else(|| missing_run(&work_dir))?;
         if recipe.version != FORMAT_VERSION || state.version != FORMAT_VERSION {
             return Err(ENNError::InvalidParameter(format!(

@@ -56,7 +56,7 @@ pub fn smallest_tied_dim_count(tied: &[Vec<i64>]) -> usize {
     usize::try_from(largest).map_or(1, |j| j.saturating_add(1))
 }
 
-fn column(y: &[f64], n: usize, m: usize, j: usize) -> Vec<f64> {
+pub(crate) fn column(y: &[f64], n: usize, m: usize, j: usize) -> Vec<f64> {
     (0..n).map(|i| y[i * m + j]).collect()
 }
 
@@ -96,22 +96,13 @@ fn unit_indices(
     if tied.is_empty() {
         return (s, (0..d).collect());
     }
-    let mut in_group = vec![false; d];
-    for g in tied {
-        for &j in g {
-            in_group[j] = true;
-        }
-    }
-    let free: Vec<usize> = (0..d).filter(|&j| !in_group[j]).collect();
-    let mut unit = vec![0usize; d];
-    for (k, &j) in free.iter().enumerate() {
-        unit[j] = k;
-    }
+    let (members, unit) = weight_units(d, tied);
+    let free: Vec<usize> = members[..members.len() - tied.len()]
+        .iter()
+        .map(|g| g[0])
+        .collect();
     let mut joint = Vec::new();
-    for (i, g) in tied.iter().enumerate() {
-        for &j in g {
-            unit[j] = free.len() + i;
-        }
+    for g in tied {
         let mut s_g = 0.0;
         for col_j in 0..m {
             let col = column(y, n, m, col_j);
@@ -127,6 +118,12 @@ fn unit_indices(
     }
     out.extend(joint);
     (out, unit)
+}
+
+pub(crate) fn standardized(values: &[f64]) -> Vec<f64> {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let sd = variance_or_unit(values.iter().copied()).sqrt();
+    values.iter().map(|v| (v - mean) / sd).collect()
 }
 
 pub(crate) fn variance_or_unit(values: impl IntoIterator<Item = f64>) -> f64 {
@@ -163,7 +160,35 @@ pub fn dependence_weights(
     floor: f64,
 ) -> Result<Vec<f64>, ENNError> {
     validate_tied_dims(tied, d)?;
-    let (mut s, unit) = unit_indices(x, n, d, y, m, tied);
+    let (s, unit) = unit_indices(x, n, d, y, m, tied);
+    Ok(weights_from_units(s, &unit, x, n, d, tied, floor))
+}
+
+pub fn weight_units(d: usize, tied: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let mut in_group = vec![false; d];
+    for &j in tied.iter().flatten() {
+        in_group[j] = true;
+    }
+    let mut members: Vec<Vec<usize>> = (0..d).filter(|&j| !in_group[j]).map(|j| vec![j]).collect();
+    members.extend(tied.iter().cloned());
+    let mut unit = vec![0usize; d];
+    for (u, g) in members.iter().enumerate() {
+        for &j in g {
+            unit[j] = u;
+        }
+    }
+    (members, unit)
+}
+
+pub fn weights_from_units(
+    mut s: Vec<f64>,
+    unit: &[usize],
+    x: &[f64],
+    n: usize,
+    d: usize,
+    tied: &[Vec<usize>],
+    floor: f64,
+) -> Vec<f64> {
     let s_max = s.iter().copied().fold(0.0_f64, f64::max);
     if s_max > 0.0 {
         for v in &mut s {
@@ -180,7 +205,12 @@ pub fn dependence_weights(
     }
     let s_sum = s.iter().sum::<f64>();
     let u = s.len() as f64;
-    Ok((0..d).map(|j| (u * s[unit[j]] / s_sum) / spr[j]).collect())
+    (0..d).map(|j| (u * s[unit[j]] / s_sum) / spr[j]).collect()
+}
+
+pub fn unweighted(x: &[f64], n: usize, d: usize, tied: &[Vec<usize>]) -> Vec<f64> {
+    let (members, unit) = weight_units(d, tied);
+    weights_from_units(vec![0.0; members.len()], &unit, x, n, d, tied, 0.0)
 }
 
 pub fn lengthscales_from_weights(weights: &[f64]) -> Vec<f64> {

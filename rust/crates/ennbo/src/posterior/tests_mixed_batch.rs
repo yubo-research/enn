@@ -132,3 +132,84 @@ fn yvar_whatif_is_required_exactly_when_the_model_has_yvar() {
     assert!(run(&plain, Some(&vw.view())).unwrap_err().contains("must not be given"));
     assert!(run(&plain, None).is_ok());
 }
+
+fn lattice(n: usize, d: usize, seed: u64) -> Array2<f64> {
+    let mut s = seed;
+    Array2::from_shape_fn((n, d), |_| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) as f64 / (1u64 << 53) as f64
+    })
+}
+
+/// Issue #50: `runs` blocks of adjacent rows, each sharing its first `p` features.
+fn shared_prefix_queries(
+    train: &Array2<f64>,
+    runs: usize,
+    per_run: usize,
+    p: usize,
+) -> Array2<f64> {
+    let d = train.ncols();
+    let tails = lattice(runs * per_run, d, 99);
+    let mut q = Array2::from_shape_fn((runs * per_run, d), |(i, j)| {
+        if j < p {
+            train[[i / per_run, j]]
+        } else {
+            tails[[i, j]]
+        }
+    });
+    q.row_mut(0).assign(&train.row(0));
+    q
+}
+
+fn assert_batch_equals_rows_alone(
+    model: &EpistemicNearestNeighbors,
+    query: &Array2<f64>,
+    flags: &PosteriorFlags,
+) {
+    let params = ENNParams::new(7, 1.0, 0.1).unwrap();
+    let batch = compute_posterior_internals(model, &query.view(), &params, flags).unwrap();
+    for r in 0..query.nrows() {
+        let one =
+            compute_posterior_internals(model, &query.slice(s![r..r + 1, ..]), &params, flags)
+                .unwrap();
+        assert_eq!(batch.idx[r], one.idx[0], "row {r} idx");
+        assert_eq!(
+            batch.l2.slice(s![r, ..]),
+            one.l2.slice(s![0, ..]),
+            "row {r} l2"
+        );
+        assert_eq!(
+            batch.w_normalized.slice(s![r, .., ..]),
+            one.w_normalized.slice(s![0, .., ..]),
+            "row {r} w"
+        );
+        for (b, o) in [
+            (&batch.mu, &one.mu),
+            (&batch.se, &one.se),
+            (&batch.se_epi, &one.se_epi),
+            (&batch.se_ale, &one.se_ale),
+        ] {
+            assert_eq!(b.slice(s![r, ..]), o.slice(s![0, ..]), "row {r}");
+        }
+    }
+}
+
+#[test]
+fn shared_prefix_batches_match_rows_queried_alone() {
+    let (n, d) = (300, 10);
+    let x = lattice(n, d, 7);
+    let y = x.sum_axis(ndarray::Axis(1)).insert_axis(ndarray::Axis(1));
+    let query = shared_prefix_queries(&x, 3, 30, 8);
+    for yvar in [None, Some(Array2::from_elem((n, 1), 0.05))] {
+        let model = crate::test_helpers::test_model(x.clone(), y.clone(), yvar, false);
+        for flags in [PosteriorFlags::new(), excl()] {
+            assert_batch_equals_rows_alone(&model, &query, &flags);
+        }
+    }
+    let mut scaled = crate::test_helpers::test_model(x.clone(), y, None, true);
+    let scale = ndarray::Array1::from_shape_fn(d, |j| 0.3 + 0.1 * j as f64);
+    scaled.set_metric_scale(scale, false).unwrap();
+    assert_batch_equals_rows_alone(&scaled, &query, &excl());
+}

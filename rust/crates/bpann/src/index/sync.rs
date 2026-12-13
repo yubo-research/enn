@@ -59,9 +59,9 @@ impl IncrementalIndex {
         self.morph = Morph::default();
     }
 
-    pub fn start_morph(&mut self) {
+    pub fn start_morph(&mut self, laps: usize) {
         if let Some(tree) = &self.tree {
-            self.morph.schedule(tree);
+            self.morph.schedule(tree, laps);
         }
     }
 
@@ -216,8 +216,8 @@ mod tests {
     use super::*;
     use crate::index::tree::{TREE_FANOUT, TREE_LEAF_CAPACITY};
     use crate::index::BpannIndex;
-    use rand::{RngExt, SeedableRng};
     use rand::rngs::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
     use tempfile::TempDir;
 
     fn store_with_rows(dir: &TempDir, n: usize, d: usize, seed: u64) -> MmapColumnStore {
@@ -315,8 +315,10 @@ mod tests {
     fn assert_radii_bound_rows(idx: &IncrementalIndex, store: &MmapColumnStore, scale: &[f64]) {
         let t = tree(idx);
         let d = scale.len();
+        let mut buf = Vec::new();
         for page in (0..t.num_pages() as u32).filter(|&p| !t.store.is_leaf(p)) {
-            for (c, &child) in t.store.block(page).chunks_exact(d).zip(t.store.ids(page)) {
+            let block = t.store.view_block(page, &mut buf);
+            for (c, &child) in block.chunks_exact(d).zip(t.store.ids(page)) {
                 let mut rows = Vec::new();
                 rows_below(t, child, &mut rows);
                 for row in rows {
@@ -394,8 +396,11 @@ mod tests {
             })
             .unwrap();
         let t = tree(&idx);
+        let mut buf = Vec::new();
         for page in (0..t.num_pages() as u32).filter(|&p| t.store.is_leaf(p)) {
-            let (a, b) = (t.store.block(page), rebuilt.store.block(page));
+            let a = t.store.view_block(page, &mut buf);
+            let mut rebuilt_buf = Vec::new();
+            let b = rebuilt.store.view_block(page, &mut rebuilt_buf);
             assert_eq!(a.len(), b.len());
             assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
         }
