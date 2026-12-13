@@ -38,7 +38,7 @@ impl Tree {
     pub fn page_centroid(&self, page: u32) -> Vec<f32> {
         let s = &self.store;
         let mut buf = Vec::new();
-        let block = s.frames.view(page, s.block(page), &mut buf);
+        let block = s.view_block(page, &mut buf);
         let points: Vec<&[f32]> = block.chunks_exact(s.num_dim()).collect();
         let weights: Vec<f64> = if s.is_leaf(page) {
             vec![1.0; points.len()]
@@ -49,12 +49,11 @@ impl Tree {
     }
 
     fn subtree_radius(&mut self, page: u32, centroid: &[f32], depth: usize) -> f32 {
-        self.store.make_current(page);
         if self.store.is_leaf(page) {
             let d = self.store.num_dim();
             return self
                 .store
-                .block(page)
+                .block_current(page)
                 .chunks_exact(d)
                 .map(|row| dist(row, centroid))
                 .fold(0.0, f32::max);
@@ -63,7 +62,7 @@ impl Tree {
             return f32::INFINITY;
         }
         let kids = self.store.ids(page).to_vec();
-        let cents = self.store.block(page).to_vec();
+        let cents = self.store.block_current(page).to_vec();
         let mut r = 0.0f32;
         for (c, &child) in cents.chunks_exact(self.store.num_dim()).zip(&kids) {
             let rc = self.subtree_radius(child, c, depth + 1);
@@ -79,7 +78,7 @@ impl Tree {
             (1.0 + self.coordinate_relative_error) * (1.0 + 4.0 * f32::EPSILON as f64) - 1.0;
         self.coordinate_absolute_error =
             self.coordinate_absolute_error * maximum + f32::MIN_POSITIVE as f64;
-        self.store.frames.push(ratio);
+        self.store.push_frame(ratio);
     }
 
     pub(crate) fn recount(&mut self) -> bool {

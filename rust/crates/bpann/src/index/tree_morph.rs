@@ -113,7 +113,8 @@ fn refresh(tree: &mut Tree, page: u32, (parent, slot): (u32, usize)) {
     tree.store.make_current(page);
     let st = &tree.store;
     let kids = st.ids(page);
-    let cents: Vec<&[f32]> = st.block(page).chunks_exact(st.num_dim()).collect();
+    let mut buf = Vec::new();
+    let cents: Vec<&[f32]> = st.view_block(page, &mut buf).chunks_exact(st.num_dim()).collect();
     let weights: Vec<f64> = kids.iter().map(|&k| st.count(k) as f64).collect();
     let c = weighted_mean(&cents, &weights, &(0..kids.len()).collect::<Vec<_>>());
     let r = cents
@@ -137,8 +138,9 @@ fn tighten(tree: &mut Tree, pages: &[u32]) {
         tree.store.make_current(parent);
         tree.store.make_current(page);
         let s = &tree.store;
-        let c = &s.block(parent)[slot * d..(slot + 1) * d];
-        let rows = s.block(page).chunks_exact(d);
+        let (mut pbuf, mut buf) = (Vec::new(), Vec::new());
+        let c = &s.view_block(parent, &mut pbuf)[slot * d..(slot + 1) * d];
+        let rows = s.view_block(page, &mut buf).chunks_exact(d);
         let r = if s.is_leaf(page) {
             rows.map(|x| dist(x, c)).fold(0.0, f32::max)
         } else {
@@ -265,9 +267,8 @@ fn repartition_leaves(tree: &mut Tree, page: u32) -> usize {
     let mut rows = Vec::new();
     let mut vs = Vec::new();
     for &leaf in &leaves {
-        tree.store.make_current(leaf);
+        vs.extend_from_slice(tree.store.block_current(leaf));
         rows.extend_from_slice(tree.store.ids(leaf));
-        vs.extend_from_slice(tree.store.block(leaf));
     }
     if rows.len() < leaves.len() {
         return 0;
@@ -320,7 +321,7 @@ fn repartition_internal(tree: &mut Tree, parent: u32) -> usize {
         .collect();
     let flat: Vec<f32> = members
         .iter()
-        .flat_map(|m| tree.store.block(m.1).to_vec())
+        .flat_map(|m| tree.store.view_block(m.1, &mut Vec::new()).to_vec())
         .collect();
     let cents: Vec<&[f32]> = flat.chunks_exact(d).collect();
     let weights: Vec<f64> = kids.iter().map(|&k| tree.store.count(k) as f64).collect();

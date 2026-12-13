@@ -86,7 +86,7 @@ pub struct TreeStore {
     meta: MmapMut,
     slots: MmapMut,
     residency: Residency,
-    pub frames: Frames,
+    pub(super) frames: Frames,
 }
 
 impl TreeStore {
@@ -300,13 +300,13 @@ impl TreeStore {
         &self.slot_words(id)[..n]
     }
 
-    pub fn block(&self, id: u32) -> &[f32] {
+    pub(super) fn raw_block(&self, id: u32) -> &[f32] {
         let n = self.len(id) * self.num_dim;
         let words = &self.slot_words(id)[SLOT_ENTRIES..SLOT_ENTRIES + n];
         unsafe { std::slice::from_raw_parts(words.as_ptr() as *const f32, n) }
     }
 
-    pub(crate) fn block_mut(&mut self, id: u32) -> &mut [f32] {
+    pub(super) fn block_mut(&mut self, id: u32) -> &mut [f32] {
         let n = self.len(id) * self.num_dim;
         let words = &mut self.slot_words_mut(id)[SLOT_ENTRIES..SLOT_ENTRIES + n];
         unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr() as *mut f32, n) }

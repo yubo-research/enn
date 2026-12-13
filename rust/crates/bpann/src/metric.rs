@@ -155,9 +155,7 @@ mod tests {
             if tree.store.is_leaf(id) {
                 let mut buf = Vec::new();
                 out.extend(
-                    tree.store
-                        .frames
-                        .view(id, tree.store.block(id), &mut buf)
+                    tree.store.view_block(id, &mut buf)
                         .chunks_exact(tree.store.num_dim())
                         .map(<[f32]>::to_vec),
                 );
@@ -274,7 +272,7 @@ mod tests {
         let before = page_radii(&backend);
         backend.rescale_metric(&scale).unwrap();
         let tree = backend.index.tree.as_ref().expect("tree");
-        assert_eq!(tree.store.frames.num_stale_blocks(), tree.num_pages());
+        assert_eq!(tree.store.num_stale_blocks(), tree.num_pages());
         let after = page_radii(&backend);
         let grow = scale.iter().map(|s| 1.0 / s).fold(0.0, f64::max) as f32;
         assert_eq!(before.len(), after.len());
@@ -315,16 +313,12 @@ mod tests {
             };
             let mut pbuf = Vec::new();
             let mut lbuf = Vec::new();
-            let pblock = tree
-                .store
-                .frames
-                .view(parent, tree.store.block(parent), &mut pbuf);
+            let pblock = tree.store.view_block(parent, &mut pbuf);
             let centroid = &pblock[slot * dim..(slot + 1) * dim];
             let radius = tree.store.radius(page);
             let outside = tree
                 .store
-                .frames
-                .view(page, tree.store.block(page), &mut lbuf)
+                .view_block(page, &mut lbuf)
                 .chunks_exact(dim)
                 .any(|row| crate::distance::dist(row, centroid) > radius * 1.0001 + 1e-4);
             if outside {

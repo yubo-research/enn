@@ -352,11 +352,7 @@ impl BpannBackend {
         let k_req = search_k.min(total);
 
         let k_eff = k_req;
-        let pool_k = if exclude_nearest {
-            (k_eff + 1).min(total)
-        } else {
-            k_eff
-        };
+        let pool_k = crate::merge::pool_k_for(k_eff, total, exclude_nearest);
         if k_eff == 0 {
             return Ok((Array2::zeros((n_query, 0)), Array2::zeros((n_query, 0))));
         }

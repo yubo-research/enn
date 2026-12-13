@@ -25,13 +25,10 @@ pub(crate) struct AutoMetricState {
     built: Option<Vec<f64>>,
 }
 
-fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
-}
 
 impl AutoMetricState {
     pub(crate) fn load(work_dir: &Path) -> Result<Option<Self>, ENNError> {
-        bpann_read_json(&work_dir.join(METRIC_STATE_FILE)).map_err(file_error)
+        bpann_read_json(&work_dir.join(METRIC_STATE_FILE)).map_err(ENNError::from)
     }
 }
 
@@ -49,7 +46,7 @@ impl AutoMetric {
             weights: Some(self.weights.clone()),
             built: Some(self.built.clone()),
         };
-        bpann_write_json(&work_dir.join(METRIC_STATE_FILE), &state).map_err(file_error)
+        bpann_write_json(&work_dir.join(METRIC_STATE_FILE), &state).map_err(ENNError::from)
     }
 
     pub(crate) fn apply_policy(&mut self, state: &AutoMetricState) -> Result<(), ENNError> {

@@ -4,7 +4,7 @@ use rayon::prelude::*;
 
 use crate::distance::sq_diff_fold;
 use crate::merge::{
-    find_query_train_id_flat, merge_topk_precomputed_dist_with_self, SELF_DIST_EPS,
+    find_query_train_id_flat, merge_topk_precomputed_dist_with_self, resolve_self_id,
 };
 use crate::small_n_search::{scaled_row, topk_flat_sq_l2, FlatTopK};
 
@@ -180,14 +180,9 @@ pub fn score_queries_flat(
         .par_iter()
         .zip(legs.par_iter())
         .map(|(query_f64, leg)| {
-            let self_id = if exclude_nearest {
-                leg.iter()
-                    .find(|(_, d)| *d <= SELF_DIST_EPS)
-                    .map(|(id, _)| *id)
-                    .or_else(|| find_query_train_id_flat(flat, total, num_dim, query_f64))
-            } else {
-                None
-            };
+            let self_id = resolve_self_id(exclude_nearest, leg, || {
+                find_query_train_id_flat(flat, total, num_dim, query_f64)
+            });
             let merged = merge_topk_precomputed_dist_with_self(
                 leg,
                 &[],

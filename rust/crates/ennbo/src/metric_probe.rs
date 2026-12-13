@@ -14,9 +14,38 @@ pub fn probe_rows(n: usize) -> Vec<usize> {
     rows
 }
 
+pub(crate) fn by_distance_then_row(p: &(f64, usize), q: &(f64, usize)) -> std::cmp::Ordering {
+    p.0.total_cmp(&q.0).then(p.1.cmp(&q.1))
+}
+
+pub(crate) fn nearest_others(
+    n: usize,
+    dist_to: impl Fn(usize) -> f64,
+    i: usize,
+    k: usize,
+    buf: &mut Vec<(f64, usize)>,
+) -> &mut [(f64, usize)] {
+    buf.clear();
+    for r in 0..n {
+        if r != i {
+            buf.push((dist_to(r), r));
+        }
+    }
+    buf.select_nth_unstable_by(k - 1, by_distance_then_row);
+    &mut buf[..k]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_others_skips_the_row_itself_and_breaks_ties_by_row() {
+        let mut buf = Vec::new();
+        let near = nearest_others(5, |r| [0.0, 2.0, 1.0, 1.0, 5.0][r], 0, 2, &mut buf);
+        near.sort_by(by_distance_then_row);
+        assert_eq!(near, &[(1.0, 2), (1.0, 3)]);
+    }
 
     #[test]
     fn every_row_is_a_probe_up_to_the_cap() {

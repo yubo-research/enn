@@ -317,7 +317,7 @@ mod tests {
         let d = scale.len();
         let mut buf = Vec::new();
         for page in (0..t.num_pages() as u32).filter(|&p| !t.store.is_leaf(p)) {
-            let block = t.store.frames.view(page, t.store.block(page), &mut buf);
+            let block = t.store.view_block(page, &mut buf);
             for (c, &child) in block.chunks_exact(d).zip(t.store.ids(page)) {
                 let mut rows = Vec::new();
                 rows_below(t, child, &mut rows);
@@ -398,8 +398,9 @@ mod tests {
         let t = tree(&idx);
         let mut buf = Vec::new();
         for page in (0..t.num_pages() as u32).filter(|&p| t.store.is_leaf(p)) {
-            let a = t.store.frames.view(page, t.store.block(page), &mut buf);
-            let b = rebuilt.store.block(page);
+            let a = t.store.view_block(page, &mut buf);
+            let mut rebuilt_buf = Vec::new();
+            let b = rebuilt.store.view_block(page, &mut rebuilt_buf);
             assert_eq!(a.len(), b.len());
             assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
         }

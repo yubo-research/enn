@@ -3,21 +3,15 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use rayon::prelude::*;
 
-use crate::metric_probe::probe_rows;
+use crate::metric_probe::{nearest_others, probe_rows};
 use crate::metric_sobol::DEPENDENCE_Z;
-use crate::metric_weights::{column, variance_or_unit, weight_units, weights_from_units};
+use crate::metric_weights::{column, standardized, weight_units, weights_from_units};
 
 pub const RIDGE_ALPHA: f64 = 0.05;
 pub const RIDGE_FLOOR: f64 = 0.05;
 pub const PERMUTATION_FLOOR: f64 = 1e-6;
 pub const PERMUTATION_SEED: u64 = 0;
 const MIN_PIVOT: f64 = 1e-12;
-
-fn standardized(values: &[f64]) -> Vec<f64> {
-    let mean = values.iter().sum::<f64>() / values.len() as f64;
-    let sd = variance_or_unit(values.iter().copied()).sqrt();
-    values.iter().map(|v| (v - mean) / sd).collect()
-}
 
 fn cholesky(a: &[f64], d: usize) -> Vec<f64> {
     let mut l = vec![0.0; d * d];
@@ -150,19 +144,11 @@ fn knn_row_error(
     k: usize,
     dist: &mut Vec<(f64, usize)>,
 ) -> f64 {
-    let order = |p: &(f64, usize), q: &(f64, usize)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
-    dist.clear();
-    dist.extend(
-        row.iter()
-            .enumerate()
-            .filter(|&(r, _)| r != i)
-            .map(|(r, &v)| (v, r)),
-    );
-    dist.select_nth_unstable_by(k - 1, order);
+    let near = nearest_others(row.len(), |r| row[r], i, k, dist);
     targets
         .iter()
         .map(|t| {
-            let pred = dist[..k].iter().map(|&(_, r)| t[r]).sum::<f64>() / k as f64;
+            let pred = near.iter().map(|&(_, r)| t[r]).sum::<f64>() / k as f64;
             (t[i] - pred).powi(2)
         })
         .sum::<f64>()

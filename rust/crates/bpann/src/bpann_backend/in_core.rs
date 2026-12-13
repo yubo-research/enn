@@ -65,11 +65,7 @@ impl BpannBackend {
             scale_x: self.scale_x,
             x_scale: self.x_scale.as_slice().unwrap(),
             k_eff,
-            pool_k: if exclude_nearest {
-                (k_eff + 1).min(total)
-            } else {
-                k_eff
-            },
+            pool_k: crate::merge::pool_k_for(k_eff, total, exclude_nearest),
             exclude_nearest,
         };
         fill_neighbor_rows(out.0, out.1, score_queries_flat(query_rows, &args));

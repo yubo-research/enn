@@ -4,7 +4,7 @@ use rayon::prelude::*;
 
 use crate::error::BpannError;
 use crate::index::{IncrementalIndex, MmapSearchStore};
-use crate::merge::{find_query_train_id, merge_topk_precomputed_dist_with_self, SELF_DIST_EPS};
+use crate::merge::{find_query_train_id, merge_topk_precomputed_dist_with_self, resolve_self_id};
 use crate::mmap_store::MmapColumnStore;
 
 pub struct SearchPendingArgs<'a> {
@@ -26,16 +26,9 @@ fn merge_pending(
     pool_k: usize,
     exclude_nearest: bool,
 ) -> Vec<(u32, f64)> {
-    let self_id = if exclude_nearest {
-        let zero = leg_a
-            .iter()
-            .chain(leg_b.iter())
-            .find(|(_, d)| *d <= SELF_DIST_EPS)
-            .map(|(id, _)| *id);
-        zero.or_else(|| find_query_train_id(train_x, query_buf))
-    } else {
-        None
-    };
+    let self_id = resolve_self_id(exclude_nearest, leg_a.iter().chain(leg_b), || {
+        find_query_train_id(train_x, query_buf)
+    });
     merge_topk_precomputed_dist_with_self(leg_a, leg_b, k_eff, pool_k, exclude_nearest, self_id)
 }
 

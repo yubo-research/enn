@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::metric_candidates::{permutation_weights, ridge_weights, PermutationInput};
 use crate::metric_loo::loo_loglik;
-use crate::metric_weights::{dependence_weights, DEPENDENCE_FLOOR};
+use crate::metric_weights::{dependence_weights, unweighted, DEPENDENCE_FLOOR};
 
 struct Data {
     x: Vec<f64>,
@@ -55,6 +55,7 @@ fn gain_of(s: &Data, w: &[f64]) -> f64 {
 
 fn candidates(s: &Data, tied: &[Vec<usize>]) -> [(MetricMethod, Vec<f64>); 3] {
     let sobol = dependence_weights(&s.x, s.n, s.d, &s.y, s.m, tied, DEPENDENCE_FLOOR).unwrap();
+    let uniform = unweighted(&s.x, s.n, s.d, tied);
     let input = PermutationInput {
         x: &s.x,
         n: s.n,
@@ -62,7 +63,7 @@ fn candidates(s: &Data, tied: &[Vec<usize>]) -> [(MetricMethod, Vec<f64>); 3] {
         y: &s.y,
         m: s.m,
         tied,
-        base: &sobol,
+        base: &uniform,
         k: AUTO_K,
     };
     let permutation = permutation_weights(&input);
@@ -112,6 +113,24 @@ fn permutation_is_chosen_for_a_pure_interaction_that_sobol_misses() {
         got.weights
     );
     assert!(got.gain > gain_of(&s, &sobol) + 0.1);
+}
+
+#[test]
+fn permutation_keeps_an_interaction_that_sobol_floors_beside_a_main_effect() {
+    let s = data(300, 4, 1, 3, |r, rng| {
+        vec![8.0 * (r[0] - 0.5) * (r[1] - 0.5) + r[2] + 0.05 * noise(rng)]
+    });
+    let sobol = dependence_weights(&s.x, s.n, s.d, &s.y, 1, &[], DEPENDENCE_FLOOR).unwrap();
+    assert!(sobol[0].max(sobol[1]) < 1e-3 * sobol[2], "sobol {sobol:?}");
+    let got = fit(&s, &[]);
+    assert_eq!(got.method, Some(MetricMethod::Permutation));
+    let nuisance = got.weights[3..].iter().copied().fold(0.0, f64::max);
+    assert!(
+        got.weights[0].min(got.weights[1]) > 30.0 * nuisance,
+        "{:?}",
+        got.weights
+    );
+    assert!(got.gain > 0.3, "gain {}", got.gain);
 }
 
 #[test]
@@ -229,7 +248,7 @@ fn state_saved_before_method_selection_still_loads() {
 #[test]
 fn fit_above_the_probe_cap_still_finds_a_pure_interaction() {
     use crate::metric_probe::MAX_PROBE_ROWS;
-    let s = data(2 * MAX_PROBE_ROWS, 4, 1, 3, |r, rng| {
+    let s = data(MAX_PROBE_ROWS + MAX_PROBE_ROWS / 5, 4, 1, 3, |r, rng| {
         vec![8.0 * (r[0] - 0.5) * (r[1] - 0.5) + 0.05 * noise(rng)]
     });
     let got = fit(&s, &[]);

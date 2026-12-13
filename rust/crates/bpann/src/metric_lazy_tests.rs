@@ -11,7 +11,6 @@ fn stale_blocks(b: &BpannBackend) -> usize {
         .as_ref()
         .expect("tree")
         .store
-        .frames
         .num_stale_blocks()
 }
 
@@ -94,8 +93,8 @@ fn persisting_a_partly_converted_tree_writes_current_coordinates() {
     for page in 0..converted.num_pages() as u32 {
         converted.store.make_current(page);
     }
-    assert_eq!(converted.store.frames.num_stale_blocks(), 0);
-    assert!(tree.store.frames.num_stale_blocks() > 0);
+    assert_eq!(converted.store.num_stale_blocks(), 0);
+    assert!(tree.store.num_stale_blocks() > 0);
     assert_eq!(tree.page_bytes(), converted.page_bytes());
 }
 

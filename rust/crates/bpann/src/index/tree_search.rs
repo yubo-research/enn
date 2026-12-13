@@ -357,7 +357,7 @@ fn search_tree_scored(
             continue;
         }
         if !s.is_leaf(page_id) {
-            let block = s.frames.view(page_id, s.block(page_id), &mut buf);
+            let block = s.view_block(page_id, &mut buf);
             for (&child, c) in s.ids(page_id).iter().zip(block.chunks_exact(d)) {
                 let d2 = l2_sq_f32(query, c);
                 let radius = s.radius(child);
@@ -373,7 +373,7 @@ fn search_tree_scored(
             continue;
         }
         if tree.rows_cached() {
-            let block = s.frames.view(page_id, s.block(page_id), &mut buf);
+            let block = s.view_block(page_id, &mut buf);
             for (&row, x) in s.ids(page_id).iter().zip(block.chunks_exact(d)) {
                 if let Some(distance) = score(row, Some(x), top.limit())? {
                     top.offer(row, distance);

@@ -4,7 +4,7 @@ use crate::error::ENNError;
 use crate::metric_candidates::{permutation_weights, ridge_weights, PermutationInput};
 use crate::metric_loo::loo_loglik;
 use crate::metric_weights::{
-    dependence_weights, too_few_rows, validate_tied_dims, DEPENDENCE_FLOOR,
+    dependence_weights, too_few_rows, unweighted, validate_tied_dims, DEPENDENCE_FLOOR,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,17 +52,17 @@ pub fn auto_fit(
     }
     let sobol = dependence_weights(x, n, d, y, m, tied, DEPENDENCE_FLOOR)?;
     let ridge = ridge_weights(x, n, d, y, m, tied);
-    let input = PermutationInput {
+    let uniform = unweighted(x, n, d, tied);
+    let permutation = permutation_weights(&PermutationInput {
         x,
         n,
         d,
         y,
         m,
         tied,
-        base: &sobol,
+        base: &uniform,
         k,
-    };
-    let permutation = permutation_weights(&input);
+    });
     let reference = loo_loglik(x, n, d, y, m, &ones, k);
     let mut best = AutoFit {
         weights: ones,

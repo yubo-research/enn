@@ -1,7 +1,7 @@
 use ndarray::{ArrayView2, Axis};
 
-use crate::metric_probe::probe_rows;
-use crate::metric_weights::variance_or_unit;
+use crate::metric_probe::{by_distance_then_row, nearest_others, probe_rows};
+use crate::metric_weights::{column, standardized, variance_or_unit};
 
 const EPS: f64 = 1e-9;
 const SCALE_GRID: [f64; 13] = [
@@ -51,26 +51,18 @@ fn loo_neighbors(
     let az = ArrayView2::from_shape((n, d), az.as_slice()).expect("az is n by d");
     let zv = ArrayView2::from_shape((n, d), z).expect("z is n by d");
     let zt = zv.t();
-    let order = |p: &(f64, usize), q: &(f64, usize)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
     let mut dist = Vec::with_capacity(n - 1);
     let block = (GRAM_BLOCK_ENTRIES / n).max(1);
     for (b, rows) in probes.chunks(block).enumerate() {
         let gram = az.select(Axis(0), rows).dot(&zt);
         for (q, &i) in rows.iter().enumerate() {
-            dist.clear();
             let row_i = row_a[i];
-            for r in 0..n {
-                if r == i {
-                    continue;
-                }
-                dist.push((row_i + row_a[r] - 2.0 * gram[[q, r]], r));
-            }
-            dist.select_nth_unstable_by(k - 1, order);
-            dist[..k].sort_by(order);
+            let near = nearest_others(n, |r| row_i + row_a[r] - 2.0 * gram[[q, r]], i, k, &mut dist);
+            near.sort_by(by_distance_then_row);
             let at = (b * block + q) * k;
-            for t in 0..k {
-                nbr[at + t] = dist[t].1;
-                d2n[at + t] = dist[t].0;
+            for (t, &(d2, r)) in near.iter().enumerate() {
+                nbr[at + t] = r;
+                d2n[at + t] = d2;
             }
         }
     }
@@ -118,30 +110,17 @@ fn joint_loglik(
 
 pub fn loo_loglik(x: &[f64], n: usize, d: usize, y: &[f64], m: usize, a: &[f64], k: usize) -> f64 {
     let kk = k.min(n - 1);
-    let mut mean = vec![0.0; d];
-    let mut spr = vec![1.0; d];
-    for j in 0..d {
-        let col: Vec<f64> = (0..n).map(|i| x[i * d + j]).collect();
-        mean[j] = col.iter().sum::<f64>() / n as f64;
-        spr[j] = variance_or_unit(col.iter().copied());
-    }
-    let mut z = vec![0.0; n * d];
-    for i in 0..n {
-        for j in 0..d {
-            z[i * d + j] = (x[i * d + j] - mean[j]) / spr[j].sqrt();
-        }
-    }
-    let a_scaled: Vec<f64> = (0..d).map(|j| a[j] * spr[j]).collect();
+    let x_cols: Vec<Vec<f64>> = (0..d).map(|j| column(x, n, d, j)).collect();
+    let a_scaled: Vec<f64> = x_cols
+        .iter()
+        .zip(a)
+        .map(|(c, aj)| aj * variance_or_unit(c.iter().copied()))
+        .collect();
+    let z_cols: Vec<Vec<f64>> = x_cols.iter().map(|c| standardized(c)).collect();
+    let z: Vec<f64> = (0..n * d).map(|t| z_cols[t % d][t / d]).collect();
     let probes = probe_rows(n);
     let (nbr, d2n) = loo_neighbors(&z, &a_scaled, n, d, kk, &probes);
-    let mut columns = Vec::with_capacity(m);
-    for col in 0..m {
-        let raw: Vec<f64> = (0..n).map(|i| y[i * m + col]).collect();
-        let yvar = variance_or_unit(raw.iter().copied());
-        let ymean = raw.iter().sum::<f64>() / n as f64;
-        let yz: Vec<f64> = raw.iter().map(|v| (v - ymean) / yvar.sqrt()).collect();
-        columns.push(yz);
-    }
+    let columns: Vec<Vec<f64>> = (0..m).map(|c| standardized(&column(y, n, m, c))).collect();
     joint_loglik(&columns, &nbr, &d2n, &probes, kk)
 }
 
@@ -166,15 +145,20 @@ mod tests {
 
     #[test]
     fn partial_select_matches_full_sort_top_k() {
-        let mut dist: Vec<(f64, usize)> = (0..50).map(|i| ((i * 17 % 50) as f64, i)).collect();
-        dist.push((3.0, 3));
-        let k = 10;
-        let order = |p: &(f64, usize), q: &(f64, usize)| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1));
-        let mut full = dist.clone();
-        full.sort_by(order);
-        let mut part = dist;
-        part.select_nth_unstable_by(k - 1, order);
-        part[..k].sort_by(order);
-        assert_eq!(&full[..k], &part[..k]);
+        use crate::metric_probe::{by_distance_then_row, nearest_others};
+        let mut dists: Vec<f64> = (0..50).map(|i| (i * 17 % 50) as f64).collect();
+        dists[7] = 3.0;
+        let (i, k) = (5, 10);
+        let mut full: Vec<(f64, usize)> = dists
+            .iter()
+            .enumerate()
+            .filter(|&(r, _)| r != i)
+            .map(|(r, &v)| (v, r))
+            .collect();
+        full.sort_by(by_distance_then_row);
+        let mut buf = Vec::new();
+        let part = nearest_others(dists.len(), |r| dists[r], i, k, &mut buf);
+        part.sort_by(by_distance_then_row);
+        assert_eq!(&full[..k], part);
     }
 }

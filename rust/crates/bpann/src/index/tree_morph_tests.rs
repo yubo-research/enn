@@ -47,7 +47,9 @@ fn assert_valid(idx: &IncrementalIndex, store: &MmapColumnStore, scale: &[f64]) 
             "{} children",
             s.len(id)
         );
-        for (c, &child) in s.block(id).chunks_exact(scale.len()).zip(s.ids(id)) {
+        let mut buf = Vec::new();
+        let block = s.view_block(id, &mut buf);
+        for (c, &child) in block.chunks_exact(scale.len()).zip(s.ids(id)) {
             let mut rows = Vec::new();
             rows_below(t, child, &mut rows);
             for row in rows {
@@ -77,7 +79,8 @@ fn leaf_spread(idx: &IncrementalIndex, d: usize) -> f64 {
     let (mut total, mut n) = (0.0f64, 0usize);
     let t = tree(idx);
     for page_id in (0..t.num_pages() as u32).filter(|&p| t.store.is_leaf(p)) {
-        let rows: Vec<&[f32]> = t.store.block(page_id).chunks_exact(d).collect();
+        let mut buf = Vec::new();
+        let rows: Vec<&[f32]> = t.store.view_block(page_id, &mut buf).chunks_exact(d).collect();
         let mean: Vec<f64> = (0..d)
             .map(|j| rows.iter().map(|r| f64::from(r[j])).sum::<f64>() / rows.len() as f64)
             .collect();

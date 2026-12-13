@@ -120,6 +120,12 @@ fn unit_indices(
     (out, unit)
 }
 
+pub(crate) fn standardized(values: &[f64]) -> Vec<f64> {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let sd = variance_or_unit(values.iter().copied()).sqrt();
+    values.iter().map(|v| (v - mean) / sd).collect()
+}
+
 pub(crate) fn variance_or_unit(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut count = 0.0;
     let mut mean = 0.0;
@@ -200,6 +206,11 @@ pub fn weights_from_units(
     let s_sum = s.iter().sum::<f64>();
     let u = s.len() as f64;
     (0..d).map(|j| (u * s[unit[j]] / s_sum) / spr[j]).collect()
+}
+
+pub fn unweighted(x: &[f64], n: usize, d: usize, tied: &[Vec<usize>]) -> Vec<f64> {
+    let (members, unit) = weight_units(d, tied);
+    weights_from_units(vec![0.0; members.len()], &unit, x, n, d, tied, 0.0)
 }
 
 pub fn lengthscales_from_weights(weights: &[f64]) -> Vec<f64> {
