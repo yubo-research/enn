@@ -19,6 +19,53 @@ pub(crate) fn map_random(file: &std::fs::File) -> Result<MmapMut, BpannError> {
     Ok(map)
 }
 
+fn reserve_tail(file: &File, new_len: u64) -> std::io::Result<()> {
+    let old_len = file.metadata()?.len();
+    if new_len <= old_len {
+        return Ok(());
+    }
+    let reserved = match allocate_range(file, old_len, new_len - old_len) {
+        Err(e) if e.raw_os_error() == Some(EOPNOTSUPP) => write_zeros(file, old_len, new_len),
+        other => other,
+    };
+    if reserved.is_err() {
+        let _ = file.set_len(old_len);
+    }
+    reserved
+}
+
+const EOPNOTSUPP: i32 = 95;
+
+#[cfg(target_os = "linux")]
+fn allocate_range(file: &File, offset: u64, len: u64) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;
+    }
+    if unsafe { fallocate(file.as_raw_fd(), 0, offset as i64, len as i64) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn allocate_range(_file: &File, _offset: u64, _len: u64) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(EOPNOTSUPP))
+}
+
+fn write_zeros(file: &File, start: u64, end: u64) -> std::io::Result<()> {
+    const CHUNK: u64 = 1 << 16;
+    let zeros = vec![0u8; CHUNK.min(end - start) as usize];
+    let mut at = start;
+    while at < end {
+        let n = (end - at).min(CHUNK) as usize;
+        file.write_all_at(&zeros[..n], at)?;
+        at += n as u64;
+    }
+    Ok(())
+}
+
 pub struct MmapColumnStore {
     pub path: PathBuf,
     pub ncols: usize,
@@ -46,9 +93,7 @@ impl MmapColumnStore {
             .max(MMAP_GROW_ROWS)
             .max((self.nrows / 8).min(cap_rows));
         let new_len = self.bytes_for_rows(self.nrows + grow_rows);
-
-        self.file
-            .set_len(new_len as u64)
+        reserve_tail(&self.file, new_len as u64)
             .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
         self.mmap = map_random(&self.file)?;
         Ok(())
@@ -239,6 +284,44 @@ mod tests {
     use super::*;
     use ndarray::array;
     use tempfile::TempDir;
+
+    // Rows are written through the mapping, so a grown range must already own disk blocks:
+    // a sparse tail turns a full disk into SIGBUS (process killed) instead of ENOSPC.
+    #[test]
+    fn every_growth_allocates_the_grown_range_before_rows_are_written() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("c.bin");
+        let mut store = MmapColumnStore::mmap_open_or_create(path.clone(), 100, None).unwrap();
+        let row = Array2::from_elem((1, 100), 1.5);
+        for appended in 1..=6_000 {
+            store.mmap_append(&row.view()).unwrap();
+            let meta = std::fs::metadata(&path).unwrap();
+            assert!(
+                meta.blocks() * 512 >= meta.len(),
+                "after {appended} rows the file is sparse: {} of {} bytes allocated",
+                meta.blocks() * 512,
+                meta.len()
+            );
+        }
+        assert_eq!(store.mmap_row_slice(5_999).unwrap()[99], 1.5);
+    }
+
+    #[test]
+    fn the_zero_fill_fallback_allocates_and_keeps_existing_bytes() {
+        use std::os::unix::fs::MetadataExt;
+        let f = tempfile::tempfile().unwrap();
+        f.write_all_at(&[7u8; 10], 0).unwrap();
+        write_zeros(&f, 10, 200_000).unwrap();
+        let meta = f.metadata().unwrap();
+        assert_eq!(meta.len(), 200_000);
+        assert!(meta.blocks() * 512 >= meta.len(), "{} of {} bytes allocated", meta.blocks() * 512, meta.len());
+        let mut head = [1u8; 12];
+        f.read_exact_at(&mut head, 0).unwrap();
+        assert_eq!(head, [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0]);
+        reserve_tail(&f, 100).unwrap();
+        assert_eq!(f.metadata().unwrap().len(), 200_000, "reserve never shrinks a file");
+    }
 
     #[test]
     fn row_bytes() {

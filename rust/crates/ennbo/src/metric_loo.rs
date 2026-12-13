@@ -5,12 +5,17 @@ const MIN_VAR: f64 = 1e-24;
 
 
 pub const LOO_QUERIES: usize = 200;
+pub const LOO_GATE_QUERIES: usize = 1000;
 
 pub fn loo_query_rows(n: usize) -> Vec<usize> {
-    if n <= LOO_QUERIES {
+    spread_rows(n, LOO_QUERIES)
+}
+
+fn spread_rows(n: usize, q: usize) -> Vec<usize> {
+    if n <= q {
         return (0..n).collect();
     }
-    (0..LOO_QUERIES).map(|t| t * n / LOO_QUERIES).collect()
+    (0..q).map(|t| t * n / q).collect()
 }
 
 const GRAM_BLOCK_ROWS: usize = 2048;
@@ -204,9 +209,20 @@ pub(crate) fn loo_loglik_many(
     metrics: &[&[f64]],
     k: usize,
 ) -> Vec<(f64, Vec<f64>)> {
+    loo_loglik_many_on(x, (n, d, LOO_QUERIES), y, m, metrics, k)
+}
+
+pub(crate) fn loo_loglik_many_on(
+    x: &[f64],
+    (n, d, q): (usize, usize, usize),
+    y: &[f64],
+    m: usize,
+    metrics: &[&[f64]],
+    k: usize,
+) -> Vec<(f64, Vec<f64>)> {
     let kk = k.min(n - 1);
     let (mean, spr) = column_moments(x, n, d);
-    let queries = loo_query_rows(n);
+    let queries = spread_rows(n, q);
     let columns = standardize_y(y, n, m);
     metrics
         .iter()

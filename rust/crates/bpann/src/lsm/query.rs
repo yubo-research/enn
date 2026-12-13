@@ -82,11 +82,13 @@ fn score_pending_l0(
 
 fn effective_leaf_budget(runs: &[&LsmRun], layout: &LeafLayout, leaves_per_query: usize) -> usize {
     let mem_cap = profile::memory_run_rows(layout.num_dim, layout.num_metrics);
-    if leaves_per_query == profile::LEAF_BUDGET && runs.iter().all(|r| r.num_rows <= mem_cap) {
+    let per_run = if leaves_per_query == profile::LEAF_BUDGET && runs.iter().all(|r| r.num_rows <= mem_cap) {
         profile::MEM_LEAF_BUDGET
     } else {
         leaves_per_query
-    }
+    };
+    let live_runs = runs.iter().filter(|r| r.num_rows > 0).count().max(1);
+    per_run.saturating_mul(live_runs)
 }
 
 fn route_until_full(

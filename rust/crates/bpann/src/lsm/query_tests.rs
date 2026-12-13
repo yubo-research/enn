@@ -48,7 +48,7 @@ fn disjoint_region_runs_route_by_bbox_and_survive_reopen() {
     assert!(res.indices[[0, 0]] < 1200);
     assert!(res.indices[[1, 0]] >= 1200);
 
-    idx.persist(&crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
+    idx.persist().unwrap();
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
     let res2 = reopened
@@ -89,7 +89,7 @@ fn lnn_memory_runs_survive_persist_and_reopen() {
     let before = idx
         .search(&train_x, &train_y, &q.view(), 5, false, &crate::distance::ScaledMetric::unscaled(scale.len()))
         .unwrap();
-    idx.persist(&crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
+    idx.persist().unwrap();
     let mut reopened =
         LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
@@ -207,7 +207,7 @@ fn lnn_profile_persists_and_compacts_with_lnn_fan_in() {
     let fan_in = crate::lsm::profile::FAN_IN;
     assert!(idx.levels.first().map_or(0, Vec::len) < fan_in);
     assert!(idx.levels.len() >= 2 || !idx.compactions.is_empty());
-    idx.persist(&crate::distance::ScaledMetric::unscaled(scale.len())).unwrap();
+    idx.persist().unwrap();
 
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
     assert!(reopened.adopt_persisted().unwrap());
@@ -360,7 +360,7 @@ fn scale_change_keeps_runs_exact_through_add_persist_and_reopen() {
         }
     };
     check(&idx, "after scale change and add");
-    idx.persist(&crate::distance::ScaledMetric::scaled(&new_scale)).unwrap();
+    idx.persist().unwrap();
     let mut reopened = LsmKdIndex::new(dir.path().join("idx"), d, m);
     reopened.set_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
     assert!(reopened.adopt_persisted().unwrap());
@@ -381,7 +381,7 @@ fn manifest_adoption_follows_name_version_and_staging_rules() {
     let idx_dir = dir.path().join("idx");
     let mut idx = LsmKdIndex::new(idx_dir.clone(), d, m);
     idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(2), 700).unwrap();
-    idx.persist(&crate::distance::ScaledMetric::unscaled(2)).unwrap();
+    idx.persist().unwrap();
     let manifest = idx_dir.join(crate::lsm::MANIFEST_FILE);
     let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
     assert!(!idx_dir.join("header.json").exists(), "the manifest is the only metadata file");
@@ -416,7 +416,7 @@ fn version_one_manifest_with_multi_page_leaves_is_rebuilt_not_misread() {
     let metric = crate::distance::ScaledMetric::unscaled(d);
     let mut idx = LsmKdIndex::new(idx_dir.clone(), d, m);
     idx.sync_from_stores(&train_x, &train_y, &metric, 700).unwrap();
-    idx.persist(&metric).unwrap();
+    idx.persist().unwrap();
     let manifest = idx_dir.join(crate::lsm::MANIFEST_FILE);
     let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
     assert!(adopts());

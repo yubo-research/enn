@@ -13,6 +13,10 @@ mod cell_merge_tests;
 mod exact_scan_tests;
 #[cfg(test)]
 mod query_tests;
+#[cfg(test)]
+mod run_reach_tests;
+#[cfg(test)]
+mod persist_tests;
 pub mod cell_plan;
 mod exact;
 mod exact_cols;
@@ -31,6 +35,7 @@ pub(crate) mod leaf_score;
 mod leaf_simd;
 pub mod node_id;
 pub mod node_ref;
+mod orphans;
 pub mod output;
 pub mod page_range;
 pub mod page_sink;
@@ -195,6 +200,10 @@ impl LsmKdIndex {
         self.indexed_rows = 0;
         let _ = fs::remove_file(self.index_dir.join(MANIFEST_FILE));
         let _ = fs::remove_file(self.index_dir.join(LEGACY_MANIFEST_FILE));
+    }
+
+    pub fn remove_unreferenced_files(&self) {
+        orphans::remove_unreferenced_run_files(&self.index_dir, &self.all_runs());
     }
 
     pub fn adopt_persisted(&mut self) -> Result<bool, BpannError> {
@@ -387,32 +396,25 @@ impl LsmKdIndex {
         Ok(())
     }
 
-    pub fn persist(&mut self, metric: &ScaledMetric) -> Result<(), BpannError> {
-        let inv_scale = metric.inv_scale();
-        if !self.l0.is_empty() && self.indexed_rows >= profile::L0_CAP {
-            self.flush_l0_only(inv_scale)?;
-        }
-        for job in self.compactions.drain(..) {
-            let lvl = job.level;
-            for run in job.abort_into_runs() {
-                if lvl >= self.levels.len() {
-                    self.levels.resize_with(lvl + 1, Vec::new);
-                }
-                self.levels[lvl].push(run);
+    pub fn persist(&mut self) -> Result<(), BpannError> {
+        for job in &mut self.compactions {
+            for run in &mut job.in_runs {
+                run.persist_to_disk()?;
             }
         }
         for run in self.levels.iter_mut().flatten() {
             run.persist_to_disk()?;
         }
-        let persisted_rows: usize = self
-            .levels
-            .iter()
-            .flat_map(|l| l.iter())
-            .map(|r| r.num_rows)
-            .sum();
+        let mut manifest_levels: Vec<Vec<&LsmRun>> = self.levels.iter().map(|lvl| lvl.iter().collect()).collect();
+        for job in &self.compactions {
+            if job.level >= manifest_levels.len() {
+                manifest_levels.resize_with(job.level + 1, Vec::new);
+            }
+            manifest_levels[job.level].extend(job.in_runs.iter());
+        }
+        let persisted_rows: usize = manifest_levels.iter().flatten().map(|r| r.num_rows).sum();
         fs::create_dir_all(&self.index_dir).map_err(io_err)?;
-        let levels: Vec<Vec<RunMeta>> = self
-            .levels
+        let levels: Vec<Vec<RunMeta>> = manifest_levels
             .iter()
             .map(|lvl| {
                 lvl.iter()

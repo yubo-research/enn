@@ -125,7 +125,7 @@ impl<'a> BlockView<'a> {
 fn split_slack(delta: f32, split: f64) -> f64 {
     f64::from(delta.abs()) * f64::from(f32::EPSILON)
         + split.abs() * 2.0 * f64::EPSILON
-        + f64::from(f32::MIN_POSITIVE)
+        + f64::from(f32::from_bits(1))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +197,26 @@ mod tests {
             decoded.push(n.split);
         }
         assert!(decoded[1] > decoded[0] && decoded[2] < decoded[0] && decoded[4] < decoded[0]);
+    }
+
+    #[test]
+    fn splits_of_coordinates_near_1e40_keep_a_slack_far_below_their_spacing() {
+        let origin = 5e-40;
+        let splits: Vec<f64> = (-4..=4).map(|i| origin + f64::from(i) * 1e-40).collect();
+        let nodes: Vec<(f32, u8, u16)> = splits.iter().map(|&s| ((s - origin) as f32, 0, 0)).collect();
+        let bytes = encode_block(0, &[origin], &nodes);
+        let view = BlockView::new(&bytes);
+        for (i, &s) in splits.iter().enumerate() {
+            let pos = BlockPos {
+                block: 0,
+                node: i as u16,
+                nodes: (splits.len() - i) as u16,
+                leaf: 0,
+            };
+            let n = view.node(pos);
+            assert!((n.split - s).abs() <= n.slack, "{s:e}: decoded {:e} slack {:e}", n.split, n.slack);
+            assert!(n.slack <= 1e-41, "{s:e}: slack {:e} hides splits 1e-40 apart", n.slack);
+        }
     }
 
     #[test]

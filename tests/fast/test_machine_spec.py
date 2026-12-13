@@ -92,3 +92,44 @@ def test_machine_spec_and_its_summary(monkeypatch) -> None:
     assert "test-region" in text and "cgroup quota 1.0 CPU" in text
     assert "2 busy worker(s) -> 1.50 CPUs in use" in text
     assert text.endswith("CPU LIMIT VIOLATION: too many")
+
+
+def fake_cgroup_tree(tmp_path: Path, cpu_max: str, memory_max: str) -> Path:
+    own = tmp_path / "user.slice" / "run-1.scope"
+    own.mkdir(parents=True)
+    (own / "cpu.max").write_text(cpu_max + "\n")
+    (own / "memory.max").write_text(memory_max + "\n")
+    return own
+
+
+def test_v2_limits_are_read_from_this_process_cgroup_not_the_root(
+    tmp_path, monkeypatch
+) -> None:
+    own = fake_cgroup_tree(tmp_path, "120000 100000", "199999488")
+    monkeypatch.setattr(ms, "own_cgroup_dir", lambda: own)
+    cpu, memory = ms.cgroup_cpu_files(), ms.cgroup_memory_files()
+    assert cpu["v2_max"] == str(own / "cpu.max"), (
+        f"cpu.max must come from this process's cgroup {own}, got {cpu['v2_max']}"
+    )
+    assert memory["v2_max"] == str(own / "memory.max")
+    assert ms.quota_cpus(ms.read_files(cpu)) == 1.2
+    assert ms.read_files(memory)["v2_max"] == "199999488"
+    assert ms.machine_spec(disk_paths=[])["cgroup_memory"]["v2_max"] == "199999488"
+
+
+def test_cpu_check_flags_a_quota_just_inside_the_measurement_tolerance(
+    tmp_path, monkeypatch
+) -> None:
+    own = fake_cgroup_tree(tmp_path, "120000 100000", "max")
+    monkeypatch.setattr(ms, "own_cgroup_dir", lambda: own)
+    monkeypatch.setattr(ms, "measure_concurrency", lambda k, s, c: measured(1.2, k))
+    check = ms.check_cpu_limit(tmp_path, expected=1)
+    assert check["quota_cpus"] == 1.2
+    assert check["violations"] == ["cgroup quota allows 1.2 CPUs, expected 1"]
+
+
+def test_without_a_cgroup_v2_entry_the_root_files_are_used(monkeypatch) -> None:
+    monkeypatch.setattr(ms, "own_cgroup_dir", lambda: None)
+    assert ms.cgroup_cpu_files()["v2_max"] == "/sys/fs/cgroup/cpu.max"
+    assert ms.cgroup_memory_files()["v2_max"] == "/sys/fs/cgroup/memory.max"
+    assert ms.cgroup_cpu_files()["v1_quota_us"] == "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"

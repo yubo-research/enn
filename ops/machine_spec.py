@@ -25,7 +25,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from ops.cgroup import EVAL_CPUS
+from ops.cgroup import CGROUP_ROOT, EVAL_CPUS, own_cgroup_dir
 
 DESCHEDULED_NS = 100_000
 CHECK_WORKERS = (1, 2)
@@ -35,16 +35,14 @@ CHECK_SECONDS = 1.0
 # gaps shorter than DESCHEDULED_NS count as running, which reads slightly high.
 # The tolerance separates one CPU from two; the cgroup quota is checked exactly.
 CPU_TOLERANCE = 0.25
-CGROUP_CPU_FILES = {
+CGROUP_V1_CPU_FILES = {
     "v1_quota_us": "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
     "v1_period_us": "/sys/fs/cgroup/cpu/cpu.cfs_period_us",
     "v1_shares": "/sys/fs/cgroup/cpu/cpu.shares",
     "v1_cpuset": "/sys/fs/cgroup/cpuset/cpuset.cpus",
-    "v2_max": "/sys/fs/cgroup/cpu.max",
 }
-CGROUP_MEMORY_FILES = {
+CGROUP_V1_MEMORY_FILES = {
     "v1_limit_bytes": "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    "v2_max": "/sys/fs/cgroup/memory.max",
 }
 CPUINFO_KEYS = (
     "vendor_id",
@@ -140,9 +138,28 @@ def cpu_limit_violations(
     return problems
 
 
+def cgroup_v2_file(name: str) -> str:
+    """``name`` in this process's own cgroup v2 directory.
+
+    A process started in a systemd scope (``ops.cgroup.scope_command``) has its
+    limits in ``/sys/fs/cgroup/<its path>/``; the root directory holds no
+    ``cpu.max`` or ``memory.max``. Inside a container's cgroup namespace the own
+    directory is the root, so both cases resolve correctly.
+    """
+    return str((own_cgroup_dir() or CGROUP_ROOT) / name)
+
+
+def cgroup_cpu_files() -> dict[str, str]:
+    return {**CGROUP_V1_CPU_FILES, "v2_max": cgroup_v2_file("cpu.max")}
+
+
+def cgroup_memory_files() -> dict[str, str]:
+    return {**CGROUP_V1_MEMORY_FILES, "v2_max": cgroup_v2_file("memory.max")}
+
+
 def check_cpu_limit(cwd: Path, expected: float = EVAL_CPUS) -> Spec:
     """Measure the CPU limit; ``violations`` lists every way it fails to hold."""
-    cgroup = read_files(CGROUP_CPU_FILES)
+    cgroup = read_files(cgroup_cpu_files())
     measured = [measure_concurrency(k, CHECK_SECONDS, cwd) for k in CHECK_WORKERS]
     allowed = quota_cpus(cgroup)
     return {
@@ -228,8 +245,8 @@ def machine_spec(disk_paths: Iterable[str] = DISK_PATHS) -> Spec:
         "cpu_count": os.cpu_count(),
         "affinity": sorted(os.sched_getaffinity(0)),
         "cpuinfo": parse_cpuinfo(read_text("/proc/cpuinfo") or ""),
-        "cgroup_cpu": read_files(CGROUP_CPU_FILES),
-        "cgroup_memory": read_files(CGROUP_MEMORY_FILES),
+        "cgroup_cpu": read_files(cgroup_cpu_files()),
+        "cgroup_memory": read_files(cgroup_memory_files()),
         "meminfo": parse_meminfo(read_text("/proc/meminfo") or ""),
         "disks": disks(disk_paths),
         "python": sys.version,

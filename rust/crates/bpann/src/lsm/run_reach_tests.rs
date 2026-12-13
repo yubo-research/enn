@@ -1,0 +1,226 @@
+use crate::distance::ScaledMetric;
+use crate::lsm::LsmKdIndex;
+use crate::mmap_store::MmapColumnStore;
+use ndarray::Array2;
+use tempfile::TempDir;
+
+#[test]
+fn every_run_is_reachable_so_a_row_grown_by_small_adds_is_its_own_nearest_neighbour() {
+    let dir = TempDir::new().unwrap();
+    let (d, m, n, batch) = (4, 1, 30_000, 37);
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let metric = ScaledMetric::unscaled(d);
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let mut state = 11u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let x = Array2::from_shape_fn((n, d), |_| next());
+    let y = Array2::zeros((n, m));
+    for start in (0..n).step_by(batch) {
+        let end = (start + batch).min(n);
+        train_x.mmap_append(&x.slice(ndarray::s![start..end, ..])).unwrap();
+        train_y.mmap_append(&y.slice(ndarray::s![start..end, ..])).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, train_x.nrows).unwrap();
+    }
+    let live_runs = idx.all_runs().iter().filter(|r| r.num_rows > 0).count();
+    assert!(live_runs >= 4, "premise: small adds leave several runs, got {live_runs}");
+    let probes: Vec<usize> = (0..n).step_by(97).collect();
+    let q = Array2::from_shape_fn((probes.len(), d), |(i, j)| x[[probes[i], j]]);
+    let res = idx.search(&train_x, &train_y, &q.view(), 1, false, &metric).unwrap();
+    let missed: Vec<usize> =
+        probes.iter().enumerate().filter(|&(i, &row)| res.indices[[i, 0]] != row as i64).map(|(_, &r)| r).collect();
+    assert!(
+        missed.is_empty(),
+        "{} of {} training rows were not their own 1-NN across {live_runs} runs (first missed rows: {:?})",
+        missed.len(),
+        probes.len(),
+        &missed[..missed.len().min(8)]
+    );
+}
+
+fn lcg(seed: u64) -> impl FnMut(u64) -> u64 {
+    let mut state = seed;
+    move |m| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 33) % m
+    }
+}
+
+/// Integer grid: each coordinate uniform on 0..levels.
+fn grid_rows(n: usize, d: usize, levels: u64, seed: u64) -> Array2<f64> {
+    let mut next = lcg(seed);
+    Array2::from_shape_fn((n, d), |_| next(levels) as f64)
+}
+
+/// A one-hot category (6 levels) followed by two inputs on {0, 1/3, 2/3, 1}, which f32 split encoding cannot hold.
+fn one_hot_and_thirds_rows(n: usize, seed: u64) -> Array2<f64> {
+    let mut next = lcg(seed);
+    let mut x = Array2::zeros((n, 8));
+    for i in 0..n {
+        x[[i, next(6) as usize]] = 1.0;
+        x[[i, 6]] = next(4) as f64 / 3.0;
+        x[[i, 7]] = next(4) as f64 / 3.0;
+    }
+    x
+}
+
+/// Indexes `x` (in one call, or in adds of `batch` rows) and returns the distinct stored points whose 1-NN under
+/// the budgeted search is not a copy of themselves, with the row returned instead.
+/// (stored point, row returned instead) for each stored point whose 1-NN is not a copy of it.
+type Misses = Vec<(Vec<f64>, Vec<f64>)>;
+
+fn points_missing_their_copies(x: &Array2<f64>, batch: Option<usize>) -> (usize, Misses) {
+    let (n, d) = x.dim();
+    assert!(n > crate::lsm::profile::exact_scan_rows(d), "premise: the budgeted search is used");
+    let dir = TempDir::new().unwrap();
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), 1, None).unwrap();
+    let metric = ScaledMetric::unscaled(d);
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, 1);
+    for start in (0..n).step_by(batch.unwrap_or(n)) {
+        let end = (start + batch.unwrap_or(n)).min(n);
+        train_x.mmap_append(&x.slice(ndarray::s![start..end, ..])).unwrap();
+        train_y.mmap_append(&Array2::zeros((end - start, 1)).view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, end).unwrap();
+    }
+    let mut points: Vec<Vec<f64>> = x.rows().into_iter().map(|r| r.to_vec()).collect();
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    points.dedup();
+    let q = Array2::from_shape_fn((points.len(), d), |(i, j)| points[i][j]);
+    let res = idx.search(&train_x, &train_y, &q.view(), 1, false, &metric).unwrap();
+    let missed = (0..points.len())
+        .map(|i| (points[i].clone(), x.row(res.indices[[i, 0]] as usize).to_vec()))
+        .filter(|(p, got)| p != got)
+        .collect();
+    (points.len(), missed)
+}
+
+fn assert_every_point_finds_a_copy(label: &str, x: &Array2<f64>, batch: Option<usize>) {
+    let (distinct, missed) = points_missing_their_copies(x, batch);
+    assert!(
+        missed.is_empty(),
+        "{label} (n={}, adds of {batch:?}): {} of {distinct} stored points got a 1-NN that is not a copy of \
+         themselves (point, returned): {:?}",
+        x.nrows(),
+        missed.len(),
+        &missed[..missed.len().min(3)]
+    );
+}
+
+// Integer and categorical inputs: few distinct points, each stored hundreds of times. A stored point's 1-NN must be
+// at distance 0 even under the budgeted (approximate) search (`bugs.md`, Bug 2).
+
+#[test]
+#[ignore = "bugs.md Bug 2 (open): 27 of 660 grid points across these 16 builds miss their copies"]
+fn a_bulk_built_index_over_grid_data_returns_an_exact_copy_of_every_stored_point() {
+    for (d, n, levels) in [(3, 20_000, 3), (4, 30_000, 3), (2, 40_000, 5), (5, 30_000, 2)] {
+        for seed in [11, 12, 13, 14] {
+            let label = format!("grid d={d} levels={levels} seed={seed}");
+            assert_every_point_finds_a_copy(&label, &grid_rows(n, d, levels, seed), None);
+        }
+    }
+}
+
+// Passes today. Guards a fix for Bug 2: tie-keeping splits plus near-first routing fixed the grid test above but made
+// 11 to 99 of these 384 one-hot points miss their copies, because compaction rebuilds from int16-quantised rows.
+#[test]
+fn one_hot_points_with_split_values_f32_cannot_hold_find_their_copies_in_bulk_and_grown_indexes() {
+    for seed in [5, 6] {
+        let x = one_hot_and_thirds_rows(50_000, seed);
+        assert_every_point_finds_a_copy(&format!("one-hot seed={seed}"), &x, None);
+        assert_every_point_finds_a_copy(&format!("one-hot seed={seed}"), &x, Some(2_000));
+    }
+}
+
+
+/// Largest distance, in quantisation steps of its own leaf, between a stored row's decoded coordinate and its exact
+/// coordinate, per run: (run rows, rows beyond half a step, rows, worst).
+fn decode_error_per_run(x: &Array2<f64>, batch: usize) -> Vec<(usize, usize, usize, f64)> {
+    use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
+    let (n, d) = x.dim();
+    let dir = TempDir::new().unwrap();
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), 1, None).unwrap();
+    let metric = ScaledMetric::unscaled(d);
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, 1);
+    for start in (0..n).step_by(batch) {
+        let end = (start + batch).min(n);
+        train_x.mmap_append(&x.slice(ndarray::s![start..end, ..])).unwrap();
+        train_y.mmap_append(&Array2::zeros((end - start, 1)).view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, end).unwrap();
+    }
+    let mut out = Vec::new();
+    for run in idx.all_runs().iter().filter(|r| r.num_rows > 0) {
+        let layout = run.layout;
+        let mut buf = vec![0u8; layout.page_bytes];
+        let (mut worst, mut beyond, mut rows_seen) = (0.0f64, 0usize, 0usize);
+        for leaf in 0..run.num_leaves as u32 {
+            run.read_leaf(leaf, &mut buf).unwrap();
+            let mut rows = RowBatch::with_capacity(d, 1, layout.capacity);
+            unpack_leaf(&layout, &buf, &mut rows);
+            let payload = &buf[4..layout.header_bytes];
+            for (i, &id) in rows.ids.iter().enumerate() {
+                let err = (0..d)
+                    .map(|j| {
+                        let step = crate::lsm::quant::step(LeafLayout::read_half_from_payload(payload, d, j));
+                        let e = (rows.x_row(i)[j] - x[[id as usize, j]]).abs();
+                        if step > 0.0 { e / step } else if e == 0.0 { 0.0 } else { f64::INFINITY }
+                    })
+                    .fold(0.0, f64::max);
+                worst = worst.max(err);
+                beyond += usize::from(err > 0.5 * crate::lsm::quant::ERR_SLACK);
+                rows_seen += 1;
+            }
+        }
+        out.push((run.num_rows, beyond, rows_seen, worst));
+    }
+    out
+}
+
+// The search bounds a row's true distance by its decoded coordinate plus half a quantisation step of its leaf
+// (`quant::leaf_dist_err`). Compaction re-encodes rows that were already decoded, so the error inherited from the
+// coarser input leaves is not covered (`bugs.md`, Bug 5; same cause as Bug 2 cause 4).
+#[test]
+#[ignore = "bugs.md Bug 5 (open): compacted runs hold rows decoded several quantisation steps from their coordinates"]
+fn every_stored_row_decodes_within_half_a_step_of_its_exact_coordinate_after_compaction() {
+    let mut next = lcg(21);
+    let x = Array2::from_shape_fn((20_000, 1), |_| next(1 << 30) as f64 / f64::from(1u32 << 30));
+    let runs = decode_error_per_run(&x, 500);
+    assert!(runs.iter().any(|r| r.0 > 500), "premise: some run was produced by compaction, runs {runs:?}");
+    let bad: Vec<_> = runs.iter().filter(|r| r.1 > 0).collect();
+    assert!(
+        bad.is_empty(),
+        "runs (rows, rows beyond half a step, rows checked, worst error in steps) that break the search bound: {bad:?}"
+    );
+}
+
+fn uniform_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
+    let mut next = lcg(seed);
+    Array2::from_shape_fn((n, d), |_| next(1 << 30) as f64 / (1u64 << 30) as f64)
+}
+
+#[test]
+fn shrinking_every_coordinate_by_1e40_leaves_each_stored_point_its_own_nearest_neighbour() {
+    let x = uniform_rows(13_000, 4, 41);
+    let tiny = x.mapv(|v| v * 1e-40);
+    let (checked, bulk_plain) = points_missing_their_copies(&x, None);
+    let (_, bulk_tiny) = points_missing_their_copies(&tiny, None);
+    assert_eq!(
+        bulk_tiny.len(),
+        bulk_plain.len(),
+        "one-call build: {} of {checked} points scaled by 1e-40 are not their own 1-NN, against {} unscaled",
+        bulk_tiny.len(),
+        bulk_plain.len()
+    );
+    let (_, grown_plain) = points_missing_their_copies(&x, Some(1_500));
+    let (_, grown_tiny) = points_missing_their_copies(&tiny, Some(1_500));
+    assert!(
+        grown_tiny.len() <= 3 * grown_plain.len(),
+        "adds of 1,500: {} of {checked} points scaled by 1e-40 are not their own 1-NN, against {} unscaled",
+        grown_tiny.len(),
+        grown_plain.len()
+    );
+}

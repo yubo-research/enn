@@ -43,14 +43,73 @@ def test_fresh_work_dir_removal_only_runs_in_its_owner(tmp_path) -> None:
     assert not Path(work_dir).exists()
 
 
+_HOLD_DIR = (
+    "import sys; sys.path.insert(0, sys.argv[1]); "
+    "from evals.harness.work_dirs import fresh_work_dir; "
+    "print(fresh_work_dir('enn_t_', parent=sys.argv[2]), flush=True); "
+    "sys.stdin.read()"
+)
+
+
+def _dir_held_by_a_live_process(parent: Path) -> tuple[subprocess.Popen, Path]:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_DIR, str(ROOT), str(parent)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    return proc, Path(proc.stdout.readline().strip())
+
+
+def _left_by_a_dead_process(parent: Path) -> Path:
+    code = _HOLD_DIR.replace("sys.stdin.read()", "import os; os._exit(0)")
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT), str(parent)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(out.stdout.strip())
+
+
 def test_sweep_removes_only_dirs_of_dead_owners(tmp_path) -> None:
-    dead = tmp_path / f"enn_t_pid{_dead_pid()}-abc_123"
-    live = tmp_path / f"enn_t_pid{os.getppid()}-abc_123"
+    proc, live = _dir_held_by_a_live_process(tmp_path)
+    try:
+        dead = _left_by_a_dead_process(tmp_path)
+        assert dead.is_dir() and live.is_dir()
+        assert sweep_stale_work_dirs(tmp_path) == [dead]
+        assert live.is_dir()
+    finally:
+        proc.communicate("")
+    assert not live.exists(), "the live owner removes its own dir at exit"
+
+
+def test_sweep_never_deletes_a_dir_this_harness_did_not_create(tmp_path) -> None:
+    foreign = tmp_path / f"other_tool_pid{_dead_pid()}-results"
+    foreign.mkdir()
+    (foreign / "data.csv").write_text("keep me\n")
     untagged = tmp_path / "enn_t_abc_123"
-    for path in (dead, live, untagged):
-        path.mkdir()
-    assert sweep_stale_work_dirs(tmp_path) == [dead]
-    assert live.is_dir() and untagged.is_dir()
+    untagged.mkdir()
+    assert sweep_stale_work_dirs(tmp_path) == []
+    with scoped_work_dir("enn_t_", parent=tmp_path):
+        pass
+    assert (foreign / "data.csv").read_text() == "keep me\n", (
+        "a name that looks owner-tagged is not proof"
+    )
+    assert untagged.is_dir()
+
+
+def test_a_live_owner_keeps_its_dir_even_when_its_pid_is_not_visible(tmp_path) -> None:
+    proc, live = _dir_held_by_a_live_process(tmp_path)
+    try:
+        hidden = tmp_path / f"enn_t_pid{_dead_pid()}-renamed"
+        live.rename(hidden)
+        assert sweep_stale_work_dirs(tmp_path) == [], (
+            "the owner of a dir created in another PID namespace looks dead to a PID lookup"
+        )
+        assert hidden.is_dir()
+    finally:
+        proc.communicate("")
 
 
 def test_dir_of_a_killed_process_is_swept_by_the_next_one(tmp_path) -> None:

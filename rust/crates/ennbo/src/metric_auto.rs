@@ -283,9 +283,12 @@ impl AutoMetric {
         let n = self.rows.len();
         let d = self.rows.num_dim();
         let m = self.rows.num_outputs();
-        let fit = self
-            .rows
-            .with_x_slice(|x| auto_fit(x, n, d, self.rows.y(), m, AUTO_K, &self.tied))??;
+        let (y, learned) = (self.rows.y(), self.learned);
+        let fit = self.rows.with_x_slice(|x| {
+            let mut fit = auto_fit(x, n, d, y, m, AUTO_K, &self.tied)?;
+            select::rescore_undecided(x, (n, d), (y, m, AUTO_K), learned, &mut fit);
+            Ok::<_, ENNError>(fit)
+        })??;
         let (gain, se) = (fit.gain, fit.se);
         self.heldout_gain = Some(gain);
         self.gain_se = Some(se);

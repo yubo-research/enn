@@ -197,8 +197,7 @@ impl BpannBackend {
             return Ok(());
         }
         self.insert_unindexed_rows()?;
-        self.lsm
-            .persist(&self.metric)?;
+        self.lsm.persist()?;
         obs::bpann_write_metadata(
             &self.work_dir,
             self.train_x.nrows,

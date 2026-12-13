@@ -262,3 +262,38 @@ fn fit_above_the_probe_cap_still_finds_a_pure_interaction() {
         got.weights
     );
 }
+
+// A full reservoir where two of four inputs matter: the learned metric cuts posterior error
+// by about half, yet its LOO gain is only ~0.1-0.2 nats/row. The 3-SE switching gate must
+// still adopt it, which needs the SE taken over enough scored rows.
+#[test]
+fn a_full_reservoir_adopts_a_metric_that_clearly_helps() {
+    let rejected: Vec<String> = (1..4)
+        .filter_map(|seed| {
+            let s = data(AUTO_RESERVOIR_CAPACITY, 4, 1, 100 + seed, |r, rng| {
+                vec![(5.0 * r[0]).sin() + r[1] + 0.1 * noise(rng)]
+            });
+            let mut metric = AutoMetric::new(s.d, 1, vec![], 0).unwrap();
+            metric.observe(&s.x, &s.y, s.n).unwrap();
+            let snap = metric.snapshot();
+            (!snap.uses_learned).then(|| format!("seed {seed}: gain {:?} se {:?}", snap.heldout_gain, snap.gain_se))
+        })
+        .collect();
+    assert!(rejected.is_empty(), "learned metric rejected: {rejected:?}");
+}
+
+// The other side of the same gate: when y is noise, no metric helps, so a fresh metric must
+// stay uniform however the gain estimate is refined.
+#[test]
+fn a_full_reservoir_of_noise_keeps_the_uniform_metric() {
+    let adopted: Vec<String> = (0..3)
+        .filter_map(|seed| {
+            let s = data(AUTO_RESERVOIR_CAPACITY, 4, 1, 200 + seed, |_, rng| vec![noise(rng)]);
+            let mut metric = AutoMetric::new(s.d, 1, vec![], 0).unwrap();
+            metric.observe(&s.x, &s.y, s.n).unwrap();
+            let snap = metric.snapshot();
+            snap.uses_learned.then(|| format!("seed {seed}: gain {:?} se {:?}", snap.heldout_gain, snap.gain_se))
+        })
+        .collect();
+    assert!(adopted.is_empty(), "learned metric adopted on noise: {adopted:?}");
+}

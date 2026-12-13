@@ -154,5 +154,6 @@ fn open_lsm_index(
     if !lsm.adopt_persisted()? || lsm.indexed_rows() > stored_rows {
         lsm.reset();
     }
+    lsm.remove_unreferenced_files();
     Ok(lsm)
 }

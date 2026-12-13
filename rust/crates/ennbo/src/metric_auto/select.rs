@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use super::confirm::gain_z;
 use crate::error::ENNError;
 use crate::metric_candidates::{permutation_weights, ridge_weights, PermutationInput};
-use crate::metric_loo::loo_loglik_many;
+use crate::metric_loo::{loo_loglik_many, loo_loglik_many_on, LOO_GATE_QUERIES, LOO_QUERIES};
 use crate::metric_probe::MAX_PROBE_ROWS;
 use crate::metric_weights::{
     too_few_rows, unweighted, validate_tied_dims, Dependence, DEPENDENCE_FLOOR,
@@ -56,6 +57,27 @@ fn candidate_rows(x: &[f64], n: usize, d: usize, y: &[f64], m: usize) -> (Vec<f6
         ys.extend_from_slice(&y[i * m..(i + 1) * m]);
     }
     (xs, ys)
+}
+
+pub const AUTO_DECISIVE_Z: f64 = 6.0;
+
+pub(super) fn rescore_undecided(
+    x: &[f64],
+    (n, d): (usize, usize),
+    (y, m, k): (&[f64], usize, usize),
+    learned: bool,
+    fit: &mut AutoFit,
+) {
+    let z = gain_z(fit.gain, fit.se);
+    let toward = if learned { -z } else { z };
+    if n <= LOO_QUERIES || is_uniform(&fit.weights) || !(toward > 0.0 && toward <= AUTO_DECISIVE_Z) {
+        return;
+    }
+    let ones = vec![1.0; d];
+    let scored = [ones.as_slice(), fit.weights.as_slice()];
+    let s = loo_loglik_many_on(x, (n, d, LOO_GATE_QUERIES), y, m, &scored, k);
+    fit.gain = s[1].0 - s[0].0;
+    fit.se = paired_se(&s[1].1, &s[0].1);
 }
 
 fn is_uniform(w: &[f64]) -> bool {

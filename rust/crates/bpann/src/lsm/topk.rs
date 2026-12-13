@@ -130,6 +130,28 @@ fn sort_by_dist(items: &mut [TopKItem]) {
     });
 }
 
+fn settle_overlapping_neighbours<E>(
+    items: &mut [TopKItem],
+    rescore: &mut impl FnMut(u32) -> Result<f64, E>,
+) -> Result<(), E> {
+    loop {
+        sort_by_dist(items);
+        let pair = (1..items.len()).find(|&i| {
+            let (a, b) = (&items[i - 1], &items[i]);
+            (a.lb < a.ub.0 || b.lb < b.ub.0) && a.ub.0 > b.lb
+        });
+        let Some(i) = pair else {
+            return Ok(());
+        };
+        for j in [i - 1, i] {
+            if items[j].lb < items[j].ub.0 {
+                let exact = rescore(items[j].row_id)?;
+                items[j].settle(exact);
+            }
+        }
+    }
+}
+
 impl PartialEq for TopKItem {
     fn eq(&self, other: &Self) -> bool {
         self.ub == other.ub && self.row_id == other.row_id
@@ -261,6 +283,12 @@ impl TopK {
                 .filter(|h| min_lb.is_some_and(|m| h.ub.0 >= m) || h.ub.0 - h.lb > DIST_REL_TOL * h.lb)
                 .map(|h| h.row_id),
         );
+        out.extend(
+            self.heap
+                .iter()
+                .filter(|h| h.lb < h.ub.0 && self.heap.iter().any(|o| o.row_id != h.row_id && o.lb < h.ub.0 && h.lb < o.ub.0))
+                .map(|h| h.row_id),
+        );
     }
 
     pub fn resolve_items<E>(
@@ -293,7 +321,7 @@ impl TopK {
         for it in items.iter_mut().filter(|it| it.ub.0 - it.lb > DIST_REL_TOL * it.lb) {
             it.settle(rescore(it.row_id)?);
         }
-        sort_by_dist(&mut items);
+        settle_overlapping_neighbours(&mut items, &mut rescore)?;
         Ok(items)
     }
 
@@ -376,6 +404,20 @@ mod tests {
             .unwrap();
             assert!(called.iter().all(|r| listed.contains(r)), "called {called:?} listed {listed:?}");
         }
+    }
+
+    #[test]
+    fn neighbours_whose_bounds_overlap_are_returned_in_exact_order() {
+        let truth = |row: u32| Ok::<f64, ()>(if row == 1 { 1.0002 } else { 1.0001 });
+        let mut top = TopK::new(2);
+        top.offer_bounded(1, Bounds::quantised(1.0000, 1e-4), &[]);
+        top.offer_bounded(2, Bounds::quantised(1.0003, 1e-4), &[]);
+        let mut listed = Vec::new();
+        top.rescore_candidates(&mut listed);
+        listed.sort_unstable();
+        assert_eq!(listed, vec![1, 2], "both near-tied rows are prefetched");
+        let out = top.resolve(truth).unwrap();
+        assert_eq!(out, vec![(2, 1.0001, vec![]), (1, 1.0002, vec![])], "exact order, not quantised order");
     }
 
     #[test]
