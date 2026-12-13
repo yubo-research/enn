@@ -20,7 +20,7 @@ impl EpistemicNearestNeighbors {
         let update = metric.observe(&x_flat, &y_flat, x.nrows())?;
         let refitted = metric.num_refits() != refits_before;
         if let Some(update) = update {
-            self.set_metric_scale(Array1::from(update.x_scale))?;
+            self.set_metric_scale_deferring_rebuild(Array1::from(update.x_scale))?;
         }
         if refitted {
             self.save_auto_metric_state()?;
@@ -188,6 +188,7 @@ mod tests {
         assert!(ratio > 100.0, "precondition: anisotropic learned scale, ratio {ratio}");
         let q = uniform_rows(100, x.ncols(), 99);
         let got = model.neighbors(&q.view(), 5, false).unwrap();
+        let inv: Vec<f64> = scale.iter().map(|s| 1.0 / s).collect();
         let mut hits = 0;
         for (r, qr) in q.rows().into_iter().enumerate() {
             let mut d: Vec<(f64, i64)> = x
@@ -195,7 +196,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, xr)| {
-                    let s: f64 = (0..x.ncols()).map(|j| ((qr[j] - xr[j]) / scale[j]).powi(2)).sum();
+                    let s: f64 = xr.iter().zip(qr.iter()).zip(&inv).map(|((a, b), w)| ((b - a) * w).powi(2)).sum();
                     (s, i as i64)
                 })
                 .collect();
@@ -229,6 +230,17 @@ mod tests {
         let mut model =
             EpistemicNearestNeighbors::new(Array2::zeros((0, 8)), Array2::zeros((0, 1)), None, layout).unwrap();
         model.add(&x.view(), &y.view(), None).unwrap();
+        let recall = recall_under_learned_metric(&model, &x);
+        assert!(recall > 0.8, "recall@5 {recall}");
+    }
+    #[test]
+    fn weights_set_with_no_later_adds_reach_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let x = uniform_rows(10_000, 8, 8);
+        let y = x.column(0).mapv(|v| (6.0 * v).sin()).insert_axis(ndarray::Axis(1));
+        let layout = EnnLayout::new(dir.path().join("s"), true).unwrap();
+        let mut model = EpistemicNearestNeighbors::new(x.clone(), y, None, layout).unwrap();
+        model.metric_set_weights(&[1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1.0, 1.0]).unwrap();
         let recall = recall_under_learned_metric(&model, &x);
         assert!(recall > 0.8, "recall@5 {recall}");
     }

@@ -134,6 +134,11 @@ impl EnnBackend {
         self.write()?.set_metric_scale(x_scale)
     }
 
+    pub fn rebuild_stale_index(&self) -> Result<(), ENNError> {
+        self.handle.wait_for_flush()?;
+        self.write()?.rebuild_stale_index()
+    }
+
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
         self.read()?.train_rows_at(indices)
     }

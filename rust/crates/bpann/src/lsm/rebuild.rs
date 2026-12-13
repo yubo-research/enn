@@ -30,6 +30,20 @@ impl LsmKdIndex {
             .sum()
     }
 
+    pub fn rebuild_stale_runs(&mut self, inv_scale: &[f64]) -> Result<(), BpannError> {
+        let all = usize::MAX / 4;
+        loop {
+            self.start_stale_rebuild(inv_scale)?;
+            if self.compactions.is_empty() {
+                return Ok(());
+            }
+            for job in &mut self.compactions {
+                job.credit = all;
+            }
+            self.step_compactions(usize::MAX, inv_scale, all)?;
+        }
+    }
+
     pub(crate) fn start_stale_rebuild(&mut self, inv_scale: &[f64]) -> Result<(), BpannError> {
         if self.compactions.iter().any(CompactionJob::is_rebuild) {
             return Ok(());

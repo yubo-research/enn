@@ -308,7 +308,7 @@ impl LsmKdIndex {
         Ok(())
     }
 
-    fn step_compactions(
+    pub(crate) fn step_compactions(
         &mut self,
         max_steps: usize,
         inv_scale: &[f64],

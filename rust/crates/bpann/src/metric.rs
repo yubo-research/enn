@@ -52,6 +52,10 @@ impl BpannBackend {
         self.metric.scale()
     }
 
+    pub fn rebuild_stale_index(&mut self) -> Result<(), BpannError> {
+        self.lsm.rebuild_stale_runs(self.metric.inv_scale())
+    }
+
     pub fn stale_index_rows(&self) -> usize {
         self.lsm.stale_rows(&self.metric)
     }
@@ -183,20 +187,38 @@ mod tests {
         assert_exact_top5(&mut b, &x, n, &scale, &q);
     }
 
-    fn budgeted_recall(b: &BpannBackend, x: &Array2<f64>, n: usize, scale: &[f64], q: &Array2<f64>) -> f64 {
+    fn exact_top5_ids(x: &Array2<f64>, n: usize, scale: &[f64], q: &Array2<f64>) -> Vec<Vec<i64>> {
+        let inv: Vec<f64> = scale.iter().map(|s| 1.0 / s).collect();
+        (0..q.nrows())
+            .map(|r| {
+                let qr = q.row(r);
+                let mut d: Vec<(f64, i64)> = x
+                    .outer_iter()
+                    .take(n)
+                    .enumerate()
+                    .map(|(i, xi)| {
+                        let s: f64 = xi.iter().zip(qr.iter()).zip(&inv).map(|((a, b), w)| ((b - a) * w).powi(2)).sum();
+                        (s, i as i64)
+                    })
+                    .collect();
+                d.select_nth_unstable_by(4, |u, v| u.0.total_cmp(&v.0));
+                d[..5].iter().map(|t| t.1).collect()
+            })
+            .collect()
+    }
+
+    fn recall_against(b: &BpannBackend, q: &Array2<f64>, truth: &[Vec<i64>]) -> f64 {
         let (_, ids) = b.search(&q.view(), 5, false).unwrap();
-        let mut hits = 0;
-        for r in 0..q.nrows() {
-            let mut d: Vec<(f64, i64)> = (0..n)
-                .map(|i| {
-                    let s: f64 = (0..x.ncols()).map(|j| ((q[[r, j]] - x[[i, j]]) / scale[j]).powi(2)).sum();
-                    (s, i as i64)
-                })
-                .collect();
-            d.select_nth_unstable_by(4, |u, v| u.0.total_cmp(&v.0));
-            hits += d[..5].iter().filter(|t| ids.row(r).iter().any(|&g| g == t.1)).count();
-        }
+        let hits: usize = truth
+            .iter()
+            .enumerate()
+            .map(|(r, t)| t.iter().filter(|g| ids.row(r).iter().any(|h| h == *g)).count())
+            .sum();
         hits as f64 / (5 * q.nrows()) as f64
+    }
+
+    fn budgeted_recall(b: &BpannBackend, x: &Array2<f64>, n: usize, scale: &[f64], q: &Array2<f64>) -> f64 {
+        recall_against(b, q, &exact_top5_ids(x, n, scale, q))
     }
 
     #[test]
@@ -224,6 +246,57 @@ mod tests {
         assert_eq!(b.stale_index_rows(), 0, "stale rows left after {} added rows", n - n0);
         assert!(n - n0 > batch, "the rebuild must be spread over several adds");
         assert!(fresh_recall > stale_recall + 0.3, "stale {stale_recall:.3} fresh {fresh_recall:.3}");
+    }
+
+    #[test]
+    fn a_scale_change_with_no_adds_reaches_the_index_after_rebuild_stale_index() {
+        let (n, d) = (12_000, 8);
+        let scale = [1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1.0, 1.0];
+        let x = random_rows(n, d, 51);
+        let q = random_rows(100, d, 52);
+        let y = Array2::zeros((n, 1));
+        let dir = TempDir::new().unwrap();
+        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), d, 1).unwrap();
+        b.append_rows(&x.view(), &y.view(), None).unwrap();
+        b.ensure_index_sync().unwrap();
+        b.rescale_metric(&Array1::from(scale.to_vec())).unwrap();
+        let truth = exact_top5_ids(&x, n, &scale, &q);
+        let stale_recall = recall_against(&b, &q, &truth);
+        b.rebuild_stale_index().unwrap();
+        let recall = recall_against(&b, &q, &truth);
+        let dir_f = TempDir::new().unwrap();
+        let mut f = BpannBackend::new_empty(dir_f.path().to_path_buf(), d, 1).unwrap();
+        f.rescale_metric(&Array1::from(scale.to_vec())).unwrap();
+        f.append_rows(&x.view(), &y.view(), None).unwrap();
+        f.ensure_index_sync().unwrap();
+        let fresh = recall_against(&f, &q, &truth);
+        eprintln!("recall@5 stale {stale_recall:.3} after rebuild_stale_index {recall:.3} fresh build {fresh:.3}");
+        assert_eq!(b.stale_index_rows(), 0);
+        assert_eq!(b.len(), n);
+        assert!(recall >= fresh - 0.01, "rebuilt {recall:.3} fresh {fresh:.3}");
+        assert!(recall > stale_recall + 0.5, "rebuilt {recall:.3} stale {stale_recall:.3}");
+        b.persist_index_to_disk().unwrap();
+        drop(b);
+        let reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert_eq!(reopened.stale_index_rows(), 0);
+        assert!(recall_against(&reopened, &q, &truth) >= fresh - 0.01);
+    }
+
+    #[test]
+    fn rebuild_stale_index_finishes_a_rebuild_already_spread_over_adds() {
+        let x = random_rows(14_000, 4, 61);
+        let dir = TempDir::new().unwrap();
+        let mut b = backend_with_rows(&dir, &x.slice(ndarray::s![..12_000, ..]).to_owned());
+        let scale = [0.1, 1.0, 8.0, 1.0];
+        b.rescale_metric(&Array1::from(scale.to_vec())).unwrap();
+        let y = Array2::zeros((100, 1));
+        b.append_rows(&x.slice(ndarray::s![12_000..12_100, ..]), &y.slice(ndarray::s![..100, ..]), None).unwrap();
+        b.ensure_index_sync().unwrap();
+        assert!(b.stale_index_rows() > 0);
+        b.rebuild_stale_index().unwrap();
+        assert_eq!(b.stale_index_rows(), 0);
+        let q = random_rows(10, 4, 62);
+        assert_exact_top5(&mut b, &x, 12_100, &scale, &q);
     }
 
     #[test]

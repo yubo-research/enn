@@ -27,6 +27,11 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn set_metric_scale(&mut self, x_scale: Array1<f64>) -> Result<(), ENNError> {
+        self.set_metric_scale_deferring_rebuild(x_scale)?;
+        self.backend.rebuild_stale_index()
+    }
+
+    pub(crate) fn set_metric_scale_deferring_rebuild(&mut self, x_scale: Array1<f64>) -> Result<(), ENNError> {
         if self.auto_metric.is_none() {
             return Err(ENNError::InvalidParameter(
                 "set_metric_scale requires metric_learning=AUTO".into(),

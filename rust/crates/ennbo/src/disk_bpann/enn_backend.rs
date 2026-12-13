@@ -67,6 +67,10 @@ impl DiskBpannEnnBackend {
         self.inner.rescale_metric(x_scale).map_err(ENNError::from)
     }
 
+    pub fn rebuild_stale_index(&mut self) -> Result<(), ENNError> {
+        self.inner.rebuild_stale_index().map_err(ENNError::from)
+    }
+
     pub fn release_observation_pages(&mut self) -> Result<(), ENNError> {
         self.inner.release_observation_pages().map_err(ENNError::from)
     }
