@@ -7,7 +7,7 @@ def test_ackley_1d_input():
     rng = np.random.default_rng(42)
     ackley = Ackley(noise=0.0, seed=int(rng.integers(2**63 - 1)))
     x = np.zeros(5)
-    result = ackley(x)
+    result = ackley.__call__(x)
     assert result.shape == (1,)
 
 

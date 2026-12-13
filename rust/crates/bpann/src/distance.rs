@@ -15,12 +15,20 @@ pub fn row_sq_l2(
                 acc + d * d
             })
     } else {
-        x.iter().zip(y.iter()).fold(0.0, |acc, (&xi, &yi)| {
-            let d = xi - yi;
-            acc + d * d
-        })
+        sq_diff_fold(0.0, x.iter().zip(y.iter()))
     };
     acc.max(0.0)
+}
+
+pub fn sq_diff_fold<'a>(acc: f64, pairs: impl Iterator<Item = (&'a f64, &'a f64)>) -> f64 {
+    pairs.fold(acc, |acc, (&xi, &yi)| {
+        let d = xi - yi;
+        acc + d * d
+    })
+}
+
+pub fn dist(a: &[f32], b: &[f32]) -> f32 {
+    l2_sq_f32(a, b).sqrt()
 }
 
 pub fn l2_sq_f32(a: &[f32], b: &[f32]) -> f32 {

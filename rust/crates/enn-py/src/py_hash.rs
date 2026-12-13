@@ -19,13 +19,13 @@ pub fn normal_hash_batch_multi_seed_py<'py>(
     output_shape.extend(input_shape.iter().copied());
     output_shape.push(num_metrics.max(0) as usize);
     let result =
-        py.allow_threads(|| ennbo::normal_hash_batch_multi_seed(&seeds, &indices, num_metrics));
+        py.detach(|| ennbo::normal_hash_batch_multi_seed(&seeds, &indices, num_metrics));
     match result {
         Ok(arr) => {
             let reshaped = arr
                 .into_shape_with_order(IxDyn(&output_shape))
                 .map_err(|e| PyValueError::new_err(format!("Shape error: {e}")))?;
-            Ok(reshaped.into_pyarray_bound(py))
+            Ok(reshaped.into_pyarray(py))
         }
         Err(e) => Err(PyValueError::new_err(e.to_string())),
     }
@@ -50,14 +50,14 @@ pub fn normal_hash_batch_multi_seed_fast_py<'py>(
     output_shape.push(num_metrics.max(0) as usize);
 
     let result = py
-        .allow_threads(|| ennbo::normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics));
+        .detach(|| ennbo::normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics));
 
     match result {
         Ok(arr) => {
             let reshaped = arr
                 .into_shape_with_order(IxDyn(&output_shape))
                 .map_err(|e| PyValueError::new_err(format!("Shape error: {}", e)))?;
-            Ok(reshaped.into_pyarray_bound(py))
+            Ok(reshaped.into_pyarray(py))
         }
         Err(e) => Err(PyValueError::new_err(e.to_string())),
     }

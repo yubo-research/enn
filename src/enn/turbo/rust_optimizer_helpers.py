@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-
+from ..enn.likelihood import resolve_specs
 from .config.acquisition import acquisition_kind
 from .config.candidate_rv import CandidateRV
 from .config.init_strategies import LHDOnlyInit
@@ -29,20 +28,10 @@ def _candidate_rv_override(config: OptimizerConfig) -> dict[str, Any]:
     return {}
 
 
-def _candidate_count_override(config: OptimizerConfig) -> dict[str, Any]:
-    candidates = config.candidates
-    return {
-        "min_candidates": int(candidates.min_candidates),
-        "max_candidates": int(candidates.max_candidates),
-        "num_candidates_per_dim": int(candidates.num_candidates_per_dim),
-        "num_candidates_per_arm": int(candidates.num_candidates_per_arm),
-    }
-
-
 def _candidates_to_override(config: OptimizerConfig) -> dict[str, Any]:
     out: dict[str, Any] = {}
     out.update(_candidate_rv_override(config))
-    out.update(_candidate_count_override(config))
+    out.update(config.candidates.counts())
     if config.candidates.raasp_driver.name == "FAST":
         out["raasp_fast"] = True
     return out
@@ -106,8 +95,9 @@ def _config_to_rust_overrides(config: OptimizerConfig) -> dict[str, Any] | None:
             )
         overrides["weighting"] = surrogate.weighting
         _metric_overrides(surrogate, overrides)
-        if surrogate.y_bounds is not None:
-            overrides["y_bounds"] = np.asarray(surrogate.y_bounds, dtype=float)
+        if surrogate.families is not None:
+            num_metrics = config.num_metrics or 1
+            overrides["families"] = resolve_specs(surrogate.families, num_metrics)
     return overrides if overrides else None
 
 

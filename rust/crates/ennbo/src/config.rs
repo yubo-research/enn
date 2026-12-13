@@ -8,12 +8,14 @@ use crate::morbo_trust_region::MorboTRSettings;
 use crate::surrogate::ENNSurrogateConfig;
 use crate::trust_region::TRLengthConfig;
 use crate::trust_region_config::{TrustRegionConfig, TrustRegionKind};
+pub use crate::TurboEnnBuilder;
 
 mod rules;
+pub use crate::acquisition_config::{AcquisitionConfig, DEFAULT_UCB_BETA};
 pub use rules::{
     validate_candidate_counts, validate_fit_settings, validate_multi_objective,
     validate_optimizer_rules, validate_positive_option, FitSettings, OptimizerInitKind,
-    OptimizerRuleSet, TurboEnnBuilder,
+    OptimizerRuleSet,
 };
 
 #[derive(Debug, Clone)]
@@ -189,27 +191,6 @@ impl ConfigOverrides {
     }
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub enum AcquisitionConfig {
-    UCB {
-        #[serde(with = "crate::exact")]
-        beta: f64,
-    },
-    Thompson,
-    Random,
-    Pareto,
-}
-
-pub const DEFAULT_UCB_BETA: f64 = 2.0;
-
-impl Default for AcquisitionConfig {
-    fn default() -> Self {
-        AcquisitionConfig::UCB {
-            beta: DEFAULT_UCB_BETA,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum InitStrategy {
     #[default]
@@ -263,14 +244,6 @@ impl OptimizerConfig {
             require_fit_samples(&self.acquisition, enn.fit_samples)?;
         }
         Ok(())
-    }
-
-    pub fn turbo_enn(layout: EnnLayout) -> TurboEnnBuilder {
-        TurboEnnBuilder {
-            config: turbo_enn_config(layout),
-            kind: OptimizerInitKind::Hybrid,
-            num_init: None,
-        }
     }
 }
 

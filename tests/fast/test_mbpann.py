@@ -198,9 +198,10 @@ def _stream(tmp_path, f, n: int, batch: int = 50, seed: int = 0):
     return x, model, counts
 
 
-def test_auto_refits_on_growth_schedule_and_applies_sobol_weights(tmp_path) -> None:
+def test_auto_refits_on_growth_schedule_and_applies_learned_weights(tmp_path) -> None:
     x, model, counts = _stream(tmp_path, lambda x: np.sin(6 * x[:, 0]), 600)
     metric = model.metric
+    assert metric.method in ("sobol", "permutation")
     assert AUTO_REFIT_GROWTH == 1.5 and AUTO_RESERVOIR_CAPACITY == 1000
     assert counts == [0, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5]
     assert metric.uses_learned_metric and metric.heldout_gain > 0
@@ -234,7 +235,7 @@ def test_refit_growth_and_capacity_reach_the_rust_policy(tmp_path) -> None:
         weighting=True,
         work_dir=tmp_path / "small",
     )
-    MBPANNMetric(small, reservoir_capacity=8, seed=3)
+    assert MBPANNMetric(small, reservoir_capacity=8, seed=3).method is None
     with pytest.raises(ValueError, match="reservoir_capacity"):
         MBPANNMetric(small, reservoir_capacity=2)
     with pytest.raises(ValueError, match="tied_dims"):
@@ -247,5 +248,6 @@ def test_auto_keeps_identity_metric_like_none_when_gain_is_not_positive(
     x, model, _ = _stream(tmp_path, lambda z: np.zeros(len(z)), 300)
     metric = model.metric
     assert not metric.uses_learned_metric
+    assert metric.method in ("sobol", "ridge", "permutation")
     q = np.array([[0.3, 0.6, 0.9]])
     np.testing.assert_array_equal(model.neighbors(q, 5), _exact(x, q, np.ones(3), 5))

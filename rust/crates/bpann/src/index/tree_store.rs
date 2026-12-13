@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use memmap2::MmapMut;
 
 use crate::error::BpannError;
-use crate::index::tree::TREE_LEAF_CAPACITY;
+use crate::index::file_reserve::reserve_pages;
+use crate::index::tree_frames::Frames;
 use crate::index::tree_residency::Residency;
 
+pub const TREE_LEAF_CAPACITY: usize = 64;
 pub const TREE_RESIDENT_BUDGET_BYTES: usize = 1 << 30;
 
 pub const SLOT_ENTRIES: usize = TREE_LEAF_CAPACITY + 1;
@@ -84,6 +86,7 @@ pub struct TreeStore {
     meta: MmapMut,
     slots: MmapMut,
     residency: Residency,
+    pub(super) frames: Frames,
 }
 
 impl TreeStore {
@@ -99,6 +102,7 @@ impl TreeStore {
             meta: map(None, GROW_MIN_SLOTS * META_WORDS * 4)?,
             slots: map(None, GROW_MIN_SLOTS * slot_words * 4)?,
             residency: Residency::new(TREE_RESIDENT_BUDGET_BYTES),
+            frames: Frames::new(num_dim),
         })
     }
 
@@ -133,12 +137,51 @@ impl TreeStore {
             scratch_file(&self.dir, "tree_meta")?,
             scratch_file(&self.dir, "tree_slots")?,
         );
+        let (meta_used, slot_used) = reserve_pages(
+            &files,
+            (META_WORDS * 4, self.slot_words * 4),
+            0,
+            self.num_pages,
+        )
+        .map_err(io_err)?;
         let mut meta = map(Some(&files.0), self.meta.len())?;
         let mut slots = map(Some(&files.1), self.slots.len())?;
-        Residency::copy_released(&self.meta, &mut meta, self.meta.len());
-        Residency::copy_released(&self.slots, &mut slots, self.slots.len());
+        Residency::copy_released(&self.meta, &mut meta, meta_used);
+        Residency::copy_released(&self.slots, &mut slots, slot_used);
         (self.meta, self.slots, self.files) = (meta, slots, Some(files));
         Ok(())
+    }
+
+    pub fn try_clone(&self) -> Result<Self, BpannError> {
+        let mut out = Self::create(&self.dir, self.num_dim)?;
+        out.residency.set_budget(self.residency.budget());
+        out.grow(self.capacity)?;
+        out.num_pages = self.num_pages;
+        out.frames = self.frames.clone();
+        let (meta_len, slot_len) = (
+            self.num_pages * META_WORDS * 4,
+            self.num_pages * self.slot_words * 4,
+        );
+        if self.files.is_none() {
+            out.meta[..meta_len].copy_from_slice(&self.meta[..meta_len]);
+            out.slots[..slot_len].copy_from_slice(&self.slots[..slot_len]);
+            return Ok(out);
+        }
+        match &out.files {
+            None => out.spill()?,
+            Some(files) => {
+                reserve_pages(
+                    files,
+                    (META_WORDS * 4, out.slot_words * 4),
+                    0,
+                    out.num_pages,
+                )
+                .map_err(io_err)?;
+            }
+        }
+        Residency::copy_released(&self.meta, &mut out.meta, meta_len);
+        Residency::copy_released(&self.slots, &mut out.slots, slot_len);
+        Ok(out)
     }
 
     pub fn release_resident(&self) {
@@ -152,6 +195,11 @@ impl TreeStore {
             self.grow(self.capacity * 2)?;
         }
         let id = self.num_pages as u32;
+        if let Some(files) = &self.files {
+            let n = id as usize;
+            reserve_pages(files, (META_WORDS * 4, self.slot_words * 4), n, n + 1)
+                .map_err(io_err)?;
+        }
         self.num_pages += 1;
         self.meta_words_mut(id).copy_from_slice(&[
             kind_tag(kind),
@@ -159,6 +207,7 @@ impl TreeStore {
             f32::INFINITY.to_bits(),
             NO_PARENT,
         ]);
+        self.frames.on_alloc();
         Ok(id)
     }
 
@@ -251,19 +300,20 @@ impl TreeStore {
         &self.slot_words(id)[..n]
     }
 
-    pub fn block(&self, id: u32) -> &[f32] {
+    pub(super) fn raw_block(&self, id: u32) -> &[f32] {
         let n = self.len(id) * self.num_dim;
         let words = &self.slot_words(id)[SLOT_ENTRIES..SLOT_ENTRIES + n];
         unsafe { std::slice::from_raw_parts(words.as_ptr() as *const f32, n) }
     }
 
-    pub fn block_mut(&mut self, id: u32) -> &mut [f32] {
+    pub(super) fn block_mut(&mut self, id: u32) -> &mut [f32] {
         let n = self.len(id) * self.num_dim;
         let words = &mut self.slot_words_mut(id)[SLOT_ENTRIES..SLOT_ENTRIES + n];
         unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr() as *mut f32, n) }
     }
 
     pub fn entry_mut(&mut self, id: u32, slot: usize) -> &mut [f32] {
+        self.make_current(id);
         let d = self.num_dim;
         &mut self.block_mut(id)[slot * d..(slot + 1) * d]
     }
@@ -281,11 +331,13 @@ impl TreeStore {
         }
         let m = self.meta_words_mut(id);
         m[0] = (m[0] & !LEN_MASK) | n as u32;
+        self.frames.stamp_block(id);
     }
 
     pub fn push_entry(&mut self, id: u32, entry_id: u32, v: &[f32]) {
         let (n, d) = (self.len(id), self.num_dim);
         assert!(n < SLOT_ENTRIES && v.len() == d, "page {id} is full");
+        self.make_current(id);
         let words = self.slot_words_mut(id);
         words[n] = entry_id;
         for (w, &x) in words[SLOT_ENTRIES + n * d..].iter_mut().zip(v) {
@@ -303,11 +355,13 @@ impl TreeStore {
     }
 
     pub fn radius(&self, id: u32) -> f32 {
-        f32::from_bits(self.meta_words(id)[2])
+        self.frames
+            .radius_bound(id, f32::from_bits(self.meta_words(id)[2]))
     }
 
     pub fn set_radius(&mut self, id: u32, r: f32) {
         self.meta_words_mut(id)[2] = r.to_bits();
+        self.frames.stamp_radius(id);
     }
 
     pub fn parent(&self, id: u32) -> Option<u32> {
@@ -316,28 +370,6 @@ impl TreeStore {
 
     pub fn set_parent(&mut self, id: u32, parent: Option<u32>) {
         self.meta_words_mut(id)[3] = parent.unwrap_or(NO_PARENT);
-    }
-
-    pub fn try_clone(&self) -> Result<Self, BpannError> {
-        let mut out = Self::create(&self.dir, self.num_dim)?;
-        out.residency.set_budget(self.residency.budget());
-        out.grow(self.capacity)?;
-        out.num_pages = self.num_pages;
-        let (meta_len, slot_len) = (
-            self.num_pages * META_WORDS * 4,
-            self.num_pages * self.slot_words * 4,
-        );
-        if self.files.is_none() {
-            out.meta[..meta_len].copy_from_slice(&self.meta[..meta_len]);
-            out.slots[..slot_len].copy_from_slice(&self.slots[..slot_len]);
-            return Ok(out);
-        }
-        if out.files.is_none() {
-            out.spill()?;
-        }
-        Residency::copy_released(&self.meta, &mut out.meta, meta_len);
-        Residency::copy_released(&self.slots, &mut out.slots, slot_len);
-        Ok(out)
     }
 }
 

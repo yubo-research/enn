@@ -4,13 +4,13 @@ use crate::index::tree::{TREE_FANOUT, TREE_LEAF_CAPACITY};
 use crate::index::tree_search::search_tree;
 use crate::index::IncrementalIndex;
 use crate::mmap_store::MmapColumnStore;
-use rand::{Rng, SeedableRng};
-use rand_chacha::ChaCha8Rng;
+use rand::rngs::ChaCha8Rng;
+use rand::{RngExt, SeedableRng};
 use tempfile::TempDir;
 
 fn store_with_rows(dir: &TempDir, n: usize, d: usize, seed: u64) -> MmapColumnStore {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.gen::<f64>());
+    let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.random::<f64>());
     let mut store =
         MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
     store.mmap_append(&x.view()).unwrap();
@@ -47,7 +47,9 @@ fn assert_valid(idx: &IncrementalIndex, store: &MmapColumnStore, scale: &[f64]) 
             "{} children",
             s.len(id)
         );
-        for (c, &child) in s.block(id).chunks_exact(scale.len()).zip(s.ids(id)) {
+        let mut buf = Vec::new();
+        let block = s.view_block(id, &mut buf);
+        for (c, &child) in block.chunks_exact(scale.len()).zip(s.ids(id)) {
             let mut rows = Vec::new();
             rows_below(t, child, &mut rows);
             for row in rows {
@@ -77,7 +79,8 @@ fn leaf_spread(idx: &IncrementalIndex, d: usize) -> f64 {
     let (mut total, mut n) = (0.0f64, 0usize);
     let t = tree(idx);
     for page_id in (0..t.num_pages() as u32).filter(|&p| t.store.is_leaf(p)) {
-        let rows: Vec<&[f32]> = t.store.block(page_id).chunks_exact(d).collect();
+        let mut buf = Vec::new();
+        let rows: Vec<&[f32]> = t.store.view_block(page_id, &mut buf).chunks_exact(d).collect();
         let mean: Vec<f64> = (0..d)
             .map(|j| rows.iter().map(|r| f64::from(r[j])).sum::<f64>() / rows.len() as f64)
             .collect();
@@ -96,7 +99,7 @@ fn leaf_spread(idx: &IncrementalIndex, d: usize) -> f64 {
 }
 
 fn run_morph(idx: &mut IncrementalIndex) {
-    idx.start_morph();
+    idx.start_morph(MORPH_LAPS);
     while idx.morphing() {
         idx.morph.advance(idx.tree.as_mut().unwrap());
     }
@@ -123,7 +126,7 @@ fn morph_lap_keeps_the_tree_valid_and_reaches_a_fresh_partition() {
     sync(&mut idx, &store, &[1.0; 4], n0);
     idx.rescale_coords(&scale);
     let before = leaf_spread(&idx, d);
-    idx.start_morph();
+    idx.start_morph(MORPH_LAPS);
     let mut end = n0;
     while idx.morphing() {
         end += 100;
@@ -216,7 +219,7 @@ fn unbounded_search_stays_exact_during_a_morph() {
     let mut idx = IncrementalIndex::new(dir.path().join("index"));
     sync(&mut idx, &store, &[1.0; 3], n0);
     idx.rescale_coords(&scale);
-    idx.start_morph();
+    idx.start_morph(MORPH_LAPS);
     let x_scale = scale.map(|v| 1.0 / v);
     let s = MmapSearchStore {
         train_x: &store,
@@ -227,7 +230,10 @@ fn unbounded_search_stays_exact_during_a_morph() {
     for end in (n0 + 50..=n0 + 400).step_by(50) {
         sync(&mut idx, &store, &scale, end);
         assert_valid(&idx, &store, &scale);
-        let q: Vec<f32> = scale.iter().map(|&s| rng.gen::<f32>() * s as f32).collect();
+        let q: Vec<f32> = scale
+            .iter()
+            .map(|&s| rng.random::<f32>() * s as f32)
+            .collect();
         let got = search_tree(tree(&idx), &q, 5, usize::MAX, &s).unwrap();
         let mut all: Vec<(f32, u32)> = (0..end as u32)
             .map(|r| {
@@ -253,7 +259,7 @@ fn morphed_tree_persists_and_is_adopted_on_reopen() {
     let mut idx = IncrementalIndex::new(dir.path().join("index"));
     sync(&mut idx, &store, &[1.0; 2], 2_000);
     idx.rescale_coords(&scale);
-    idx.start_morph();
+    idx.start_morph(MORPH_LAPS);
     sync(&mut idx, &store, &scale, 2_500);
     assert!(!idx.morphing());
     idx.persist_to_disk_for_backend(&store, 2, true, &[1.0, 20.0], dir.path(), 1)
@@ -270,7 +276,7 @@ fn inactive_morph_spends_nothing_and_a_lone_leaf_is_left_alone() {
     let store = store_with_rows(&dir, 40, 2, 4);
     let mut idx = IncrementalIndex::new(dir.path().join("index"));
     sync(&mut idx, &store, &[1.0; 2], 30);
-    idx.start_morph();
+    idx.start_morph(MORPH_LAPS);
     assert!(idx.morphing());
     sync(&mut idx, &store, &[1.0; 2], 40);
     assert!(!idx.morphing());

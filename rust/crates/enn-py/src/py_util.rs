@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 pub fn standardize_y_py<'py>(py: Python<'py>, y: PyReadonlyArray1<f64>) -> PyResult<(f64, f64)> {
     let y_arr = y.as_array();
 
-    let (center, scale) = py.allow_threads(|| ennbo::standardize_y(&y_arr));
+    let (center, scale) = py.detach(|| ennbo::standardize_y(&y_arr));
 
     Ok((center, scale))
 }
@@ -39,14 +39,14 @@ pub fn pareto_front_2d_maximize_py<'py>(
     };
 
     let result =
-        py.allow_threads(|| ennbo::pareto_front_2d_maximize(&a_arr, &b_arr, idx_vec.as_deref()));
+        py.detach(|| ennbo::pareto_front_2d_maximize(&a_arr, &b_arr, idx_vec.as_deref()));
 
     let front = match result {
         Ok(v) => v,
         Err(e) => return Err(PyValueError::new_err(e.to_string())),
     };
     let front = ndarray::Array1::from_vec(front);
-    Ok(front.into_pyarray_bound(py))
+    Ok(front.into_pyarray(py))
 }
 
 #[pyfunction(name = "calculate_sobol_indices")]
@@ -59,9 +59,9 @@ pub fn calculate_sobol_indices_py<'py>(
     let y_arr = y.as_array();
 
     let sobol = py
-        .allow_threads(|| ennbo::util::calculate_sobol_indices_any_rank(&x_arr, &y_arr))
+        .detach(|| ennbo::util::calculate_sobol_indices_any_rank(&x_arr, &y_arr))
         .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-    Ok(sobol.into_pyarray_bound(py))
+    Ok(sobol.into_pyarray(py))
 }
 
 #[pyfunction(name = "sobol_sequence")]
@@ -76,7 +76,7 @@ pub fn sobol_sequence_py<'py>(
 
     let out = ennbo::sobol_sequence(dimension, num_points, seed)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(out.into_dyn().into_pyarray_bound(py))
+    Ok(out.into_dyn().into_pyarray(py))
 }
 
 #[cfg(test)]
@@ -111,7 +111,7 @@ pub fn arms_from_pareto_fronts_py<'py>(
     }
 
     let indices = py
-        .allow_threads(|| {
+        .detach(|| {
             ennbo::util::arms_from_pareto_fronts(
                 &x_arr.view(),
                 &mu_arr.view(),
@@ -123,7 +123,7 @@ pub fn arms_from_pareto_fronts_py<'py>(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     if indices.is_empty() {
         let empty = ndarray::Array2::<f64>::zeros((0, x_arr.ncols()));
-        return Ok(empty.into_pyarray_bound(py));
+        return Ok(empty.into_pyarray(py));
     }
     let ncols = x_arr.ncols();
     let mut out = ndarray::Array2::<f64>::zeros((indices.len(), ncols));
@@ -132,17 +132,18 @@ pub fn arms_from_pareto_fronts_py<'py>(
             out[[row_idx, col_idx]] = *val;
         }
     }
-    Ok(out.into_pyarray_bound(py))
+    Ok(out.into_pyarray(py))
 }
 
 #[pyfunction(name = "set_config_path")]
 #[pyo3(signature = (path=None))]
 pub fn set_config_path_py(path: Option<&str>) -> PyResult<()> {
-    ennbo::set_config_path(path.map(std::path::PathBuf::from));
-    Ok(())
+    ennbo::set_config_path(path.map(std::path::PathBuf::from)).map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[pyfunction(name = "ensure_config_file")]
 pub fn ensure_config_file_py() -> PyResult<String> {
-    Ok(ennbo::ensure_config_file().display().to_string())
+    ennbo::ensure_config_file()
+        .map(|p| p.display().to_string())
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }

@@ -6,16 +6,14 @@ use serde::{Deserialize, Serialize};
 
 static CONFIG_PATH_OVERRIDE: RwLock<Option<PathBuf>> = RwLock::new(None);
 
-pub fn set_config_path(path: Option<PathBuf>) {
+pub fn set_config_path(path: Option<PathBuf>) -> Result<(), String> {
     *CONFIG_PATH_OVERRIDE.write().expect("config path lock") = path;
-    install_bpann_tuning_from_config();
+    install_bpann_tuning_from_config()
 }
 
-pub fn ensure_config_file() -> PathBuf {
-    install_bpann_tuning_from_config();
-    let cfg = Config::new();
-    let _ = cfg.load();
-    cfg.path().to_path_buf()
+pub fn ensure_config_file() -> Result<PathBuf, String> {
+    install_bpann_tuning_from_config()?;
+    Ok(Config::new().path().to_path_buf())
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -38,7 +36,7 @@ fn active_config_path() -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct BpannConfig {
     pub index_compact_rows_per_fragment: usize,
     pub index_compact_fragment_max: usize,
@@ -113,7 +111,7 @@ impl BpannConfig {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConfigFile {
     pub bpann: BpannConfig,
 }
@@ -144,17 +142,20 @@ impl Config {
         &self.path
     }
 
-    pub fn load(&self) -> ConfigFile {
-        self.ensure_exists();
-        let file = match fs::read_to_string(&self.path) {
-            Ok(text) => toml::from_str(&text).unwrap_or_default(),
-            Err(_) => ConfigFile::default(),
-        };
-        if file.bpann.validate().is_ok() {
-            file
-        } else {
-            ConfigFile::default()
-        }
+    pub fn load(&self) -> Result<ConfigFile, String> {
+        self.ensure_exists()?;
+        self.parse().map_err(|e| {
+            let msg = format!("invalid ennbo config file {}: {e}", self.path.display());
+            eprintln!("ennbo: {msg}");
+            msg
+        })
+    }
+
+    fn parse(&self) -> Result<ConfigFile, String> {
+        let text = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        let file: ConfigFile = toml::from_str(&text).map_err(|e| e.to_string())?;
+        file.bpann.validate()?;
+        Ok(file)
     }
 
     pub fn save(&self, file: &ConfigFile) -> Result<(), String> {
@@ -166,65 +167,74 @@ impl Config {
         fs::write(&self.path, text).map_err(|e| e.to_string())
     }
 
-    fn ensure_exists(&self) {
+    fn ensure_exists(&self) -> Result<(), String> {
         if self.path.exists() {
-            return;
+            return Ok(());
         }
-        let _ = self.save(&ConfigFile::default());
+        self.save(&ConfigFile::default()).map_err(|e| {
+            let msg = format!("cannot create ennbo config file {}: {e}", self.path.display());
+            eprintln!("ennbo: {msg}");
+            msg
+        })
     }
 
-    pub fn index_compact_rows_per_fragment(&self) -> usize {
-        self.load().bpann.index_compact_rows_per_fragment
+    fn bpann(&self) -> Result<BpannConfig, String> {
+        Ok(self.load()?.bpann)
     }
 
-    pub fn index_compact_fragment_max(&self) -> usize {
-        self.load().bpann.index_compact_fragment_max
+    pub fn index_compact_rows_per_fragment(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.index_compact_rows_per_fragment)
     }
 
-    pub fn search_rows_per_fragment(&self) -> usize {
-        self.load().bpann.search_rows_per_fragment
+    pub fn index_compact_fragment_max(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.index_compact_fragment_max)
     }
 
-    pub fn small_fragment_merge_rows(&self) -> usize {
-        self.load().bpann.small_fragment_merge_rows
+    pub fn search_rows_per_fragment(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.search_rows_per_fragment)
     }
 
-    pub fn search_fragment_budget_max(&self) -> usize {
-        self.load().bpann.search_fragment_budget_max
+    pub fn small_fragment_merge_rows(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.small_fragment_merge_rows)
     }
 
-    pub fn build_seed(&self) -> Option<u64> {
-        self.load().bpann.build_seed
+    pub fn search_fragment_budget_max(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.search_fragment_budget_max)
     }
 
-    pub fn pending_flush_threshold(&self) -> usize {
-        self.load().bpann.pending_flush_threshold
+    pub fn build_seed(&self) -> Result<Option<u64>, String> {
+        Ok(self.bpann()?.build_seed)
     }
 
-    pub fn pending_hard_flush_threshold(&self) -> usize {
-        self.load().bpann.resolved_pending_hard_flush_threshold()
+    pub fn pending_flush_threshold(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.pending_flush_threshold)
     }
 
-    pub fn structured_build_row_limit(&self) -> usize {
-        self.load().bpann.structured_build_row_limit
+    pub fn pending_hard_flush_threshold(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.resolved_pending_hard_flush_threshold())
     }
 
-    pub fn search_beam_width(&self) -> usize {
-        self.load().bpann.search_beam_width
+    pub fn structured_build_row_limit(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.structured_build_row_limit)
     }
 
-    pub fn exhaustive_search_row_limit(&self) -> usize {
-        self.load().bpann.exhaustive_search_row_limit
+    pub fn search_beam_width(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.search_beam_width)
     }
 
-    pub fn skip_refinement_row_limit(&self) -> usize {
-        self.load().bpann.skip_refinement_row_limit
+    pub fn exhaustive_search_row_limit(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.exhaustive_search_row_limit)
+    }
+
+    pub fn skip_refinement_row_limit(&self) -> Result<usize, String> {
+        Ok(self.bpann()?.skip_refinement_row_limit)
     }
 }
 
-pub fn install_bpann_tuning_from_config() {
-    let cached = Config::new().load().bpann.to_tuning();
+pub fn install_bpann_tuning_from_config() -> Result<(), String> {
+    let cached = Config::new().load()?.bpann.to_tuning();
     ennbo_bpann::set_tuning_provider(Box::new(move || cached));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -238,13 +248,13 @@ mod tests {
         let path = dir.path().join("config.toml");
         assert!(!path.exists());
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.index_compact_rows_per_fragment(), 10_000);
-        assert_eq!(cfg.pending_flush_threshold(), 250);
-        assert_eq!(cfg.pending_hard_flush_threshold(), 3000);
-        assert_eq!(cfg.structured_build_row_limit(), 1024);
-        assert_eq!(cfg.search_beam_width(), 1);
-        assert_eq!(cfg.exhaustive_search_row_limit(), 2500);
-        assert_eq!(cfg.skip_refinement_row_limit(), 150_000);
+        assert_eq!(cfg.index_compact_rows_per_fragment().unwrap(), 10_000);
+        assert_eq!(cfg.pending_flush_threshold().unwrap(), 250);
+        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3000);
+        assert_eq!(cfg.structured_build_row_limit().unwrap(), 1024);
+        assert_eq!(cfg.search_beam_width().unwrap(), 1);
+        assert_eq!(cfg.exhaustive_search_row_limit().unwrap(), 2500);
+        assert_eq!(cfg.skip_refinement_row_limit().unwrap(), 150_000);
         assert!(path.exists());
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("index_compact_rows_per_fragment"));
@@ -268,7 +278,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.search_fragment_budget_max(), 1);
+        assert_eq!(cfg.search_fragment_budget_max().unwrap(), 1);
         let mut file = ConfigFile::default();
         file.bpann.search_fragment_budget_max = 7;
         file.bpann.search_beam_width = 4;
@@ -278,13 +288,13 @@ mod tests {
         file.bpann.exhaustive_search_row_limit = 5_000;
         file.bpann.skip_refinement_row_limit = 200_000;
         cfg.save(&file).unwrap();
-        assert_eq!(cfg.search_fragment_budget_max(), 7);
-        assert_eq!(cfg.search_beam_width(), 4);
-        assert_eq!(cfg.pending_flush_threshold(), 2_000);
-        assert_eq!(cfg.pending_hard_flush_threshold(), 4_000);
-        assert_eq!(cfg.structured_build_row_limit(), 2_048);
-        assert_eq!(cfg.exhaustive_search_row_limit(), 5_000);
-        assert_eq!(cfg.skip_refinement_row_limit(), 200_000);
+        assert_eq!(cfg.search_fragment_budget_max().unwrap(), 7);
+        assert_eq!(cfg.search_beam_width().unwrap(), 4);
+        assert_eq!(cfg.pending_flush_threshold().unwrap(), 2_000);
+        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 4_000);
+        assert_eq!(cfg.structured_build_row_limit().unwrap(), 2_048);
+        assert_eq!(cfg.exhaustive_search_row_limit().unwrap(), 5_000);
+        assert_eq!(cfg.skip_refinement_row_limit().unwrap(), 200_000);
     }
 
     #[test]
@@ -297,8 +307,8 @@ mod tests {
         )
         .unwrap();
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold(), 2_000);
-        assert_eq!(cfg.pending_hard_flush_threshold(), 3_000);
+        assert_eq!(cfg.pending_flush_threshold().unwrap(), 2_000);
+        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3_000);
     }
 
     #[test]
@@ -311,8 +321,8 @@ mod tests {
         )
         .unwrap();
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold(), 5_000);
-        assert_eq!(cfg.pending_hard_flush_threshold(), 5_000);
+        assert_eq!(cfg.pending_flush_threshold().unwrap(), 5_000);
+        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 5_000);
     }
 
     #[test]
@@ -325,12 +335,12 @@ mod tests {
         )
         .unwrap();
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold(), 250);
-        assert_eq!(cfg.pending_hard_flush_threshold(), 3000);
+        assert_eq!(cfg.pending_flush_threshold().unwrap(), 250);
+        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3000);
     }
 
     #[test]
-    fn explicit_hard_below_soft_falls_back_to_defaults() {
+    fn explicit_hard_below_soft_is_rejected() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         fs::write(
@@ -338,9 +348,8 @@ mod tests {
             "[bpann]\npending_flush_threshold = 2000\npending_hard_flush_threshold = 1000\nsearch_beam_width = 1\n",
         )
         .unwrap();
-        let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold(), 250);
-        assert_eq!(cfg.pending_hard_flush_threshold(), 3000);
+        let err = Config::with_path(&path).load().unwrap_err();
+        assert!(err.contains("pending_hard_flush_threshold"), "{err}");
     }
 
     #[test]
@@ -377,29 +386,63 @@ mod tests {
         assert!(err.contains("skip_refinement_row_limit"));
     }
 
-    #[test]
-    fn load_falls_back_to_defaults_on_invalid_file() {
+    fn load_error(text: &str) -> String {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "[bpann]\nindex_compact_rows_per_fragment = 0\nsearch_beam_width = 1\n",
-        )
-        .unwrap();
+        fs::write(&path, text).unwrap();
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.index_compact_rows_per_fragment(), 10_000);
-        assert_eq!(cfg.search_beam_width(), 1);
+        let err = cfg.load().unwrap_err();
+        assert!(cfg.pending_flush_threshold().is_err());
+        assert!(err.contains(path.to_str().unwrap()), "{err}");
+        err
+    }
+
+    #[test]
+    fn load_rejects_out_of_range_value() {
+        let err = load_error("[bpann]\nindex_compact_rows_per_fragment = 0\nsearch_beam_width = 1\n");
+        assert!(err.contains("index_compact_rows_per_fragment"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_unknown_key() {
+        let err = load_error("[bpann]\npending_flush_treshold = 10\n");
+        assert!(err.contains("pending_flush_treshold"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_unknown_section() {
+        let err = load_error("[bpan]\npending_flush_threshold = 10\n");
+        assert!(err.contains("bpan"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_bad_type() {
+        let err = load_error("[bpann]\npending_flush_threshold = 10\nsearch_beam_width = \"wide\"\n");
+        assert!(err.contains("search_beam_width"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_unparseable_file() {
+        load_error("[bpann\npending_flush_threshold = 10\n");
+    }
+
+    #[test]
+    fn load_accepts_valid_override() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[bpann]\npending_flush_threshold = 10\n").unwrap();
+        assert_eq!(Config::with_path(&path).pending_flush_threshold().unwrap(), 10);
     }
 
     #[test]
     fn set_config_path_overrides_default() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("override.toml");
-        set_config_path(Some(path.clone()));
+        set_config_path(Some(path.clone())).unwrap();
         let cfg = Config::new();
         assert_eq!(cfg.path(), path.as_path());
-        assert_eq!(cfg.index_compact_fragment_max(), 32);
-        set_config_path(None);
+        assert_eq!(cfg.index_compact_fragment_max().unwrap(), 32);
+        let _ = set_config_path(None);
     }
 
     #[test]
@@ -419,9 +462,9 @@ mod tests {
         assert_eq!(active_config_path(), default_config_path());
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("override.toml");
-        set_config_path(Some(path.clone()));
+        set_config_path(Some(path.clone())).unwrap();
         assert_eq!(active_config_path(), path);
-        set_config_path(None);
+        let _ = set_config_path(None);
         assert_eq!(active_config_path(), default_config_path());
     }
 
@@ -430,9 +473,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.search_rows_per_fragment(), 80_000);
-        assert_eq!(cfg.small_fragment_merge_rows(), 15_000);
-        assert_eq!(cfg.build_seed(), None);
+        assert_eq!(cfg.search_rows_per_fragment().unwrap(), 80_000);
+        assert_eq!(cfg.small_fragment_merge_rows().unwrap(), 15_000);
+        assert_eq!(cfg.build_seed().unwrap(), None);
 
         let mut file = ConfigFile::default();
         file.bpann.search_rows_per_fragment = 50_000;
@@ -440,9 +483,9 @@ mod tests {
         file.bpann.build_seed = Some(42);
         cfg.save(&file).unwrap();
 
-        assert_eq!(cfg.search_rows_per_fragment(), 50_000);
-        assert_eq!(cfg.small_fragment_merge_rows(), 9_000);
-        assert_eq!(cfg.build_seed(), Some(42));
+        assert_eq!(cfg.search_rows_per_fragment().unwrap(), 50_000);
+        assert_eq!(cfg.small_fragment_merge_rows().unwrap(), 9_000);
+        assert_eq!(cfg.build_seed().unwrap(), Some(42));
     }
 
     #[test]
@@ -455,7 +498,7 @@ mod tests {
         file.bpann.skip_refinement_row_limit = 90_000;
         cfg.save(&file).unwrap();
 
-        let t = cfg.load().bpann.to_tuning();
+        let t = cfg.load().unwrap().bpann.to_tuning();
         assert_eq!(t.exhaustive_search_row_limit, 7_000);
         assert_eq!(t.skip_refinement_row_limit, 90_000);
         assert!(!t.rows_need_skip_edges(5_000));

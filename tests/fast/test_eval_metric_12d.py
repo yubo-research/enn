@@ -129,7 +129,8 @@ def test_run_eval_tiny_all_models(capsys: pytest.CaptureFixture[str]) -> None:
 def test_run_eval_streams_each_seed(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[str, int, str]] = []
 
-    def fake_run_model(name, work_dir, config, data):
+    def fake_run_model(name, work_dir, config, data, y_bounds):
+        assert y_bounds is None
         assert data is mod.make_data
         seen.append((name, config.seed, work_dir))
         return [
@@ -165,7 +166,7 @@ def test_run_eval_rejects_bad_grid() -> None:
     with pytest.raises(ValueError, match="strictly increasing"):
         mod.run_eval(mod.Metric12dConfig(n_grid=(30, 10)))
     with pytest.raises(ValueError, match="strictly increasing"):
-        mod.run_eval(mod.Metric12dConfig(n_grid=(1, 10)))
+        mod.run_eval(mod.Metric12dConfig(n_grid=(0, 10)))
     with pytest.raises(ValueError, match="num_seeds"):
         mod.run_eval(mod.Metric12dConfig(num_seeds=0))
     with pytest.raises(ValueError, match="num_rows"):

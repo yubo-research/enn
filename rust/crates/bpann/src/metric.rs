@@ -1,11 +1,11 @@
 use ndarray::Array1;
 
-use crate::backend::BpannBackend;
+use crate::bpann_backend::BpannBackend;
 use crate::error::BpannError;
 use crate::index::IncrementalIndex;
 use crate::store_file::{bpann_read_json, bpann_write_json};
 
-pub const METRIC_MARKER_FILE: &str = "metric_x_scale.json";
+pub use crate::observation::METRIC_MARKER_FILE;
 
 impl IncrementalIndex {
     pub fn rescale_coords(&mut self, ratio: &[f64]) {
@@ -40,10 +40,10 @@ impl BpannBackend {
     }
 
     fn write_metric_marker(&self) -> Result<(), BpannError> {
-        bpann_write_json(
-            &self.work_dir.join(METRIC_MARKER_FILE),
-            &self.x_scale.to_vec(),
-        )
+        let marker = ScaleMarker::Bits {
+            x_scale_bits: self.x_scale.iter().map(|v| v.to_bits()).collect(),
+        };
+        bpann_write_json(&self.work_dir.join(METRIC_MARKER_FILE), &marker)
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
@@ -52,6 +52,8 @@ impl BpannBackend {
             .map(|j| self.current_scale(j) / x_scale[j])
             .collect();
         self.index.rescale_coords(&ratio);
+        self.index
+            .start_morph(crate::index::tree_morph::RESCALE_MORPH_LAPS);
         *self.small_n_x_cache.lock().expect("small_n_x_cache") = None;
         self.scale_x = true;
         self.x_scale = x_scale.to_owned();
@@ -60,16 +62,16 @@ impl BpannBackend {
 
     pub fn rebuild_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
         self.rescale_metric(x_scale)?;
-        self.index.start_morph();
+        self.index.start_morph(crate::index::tree_morph::MORPH_LAPS);
         Ok(())
     }
 
     pub fn restore_metric_on_reopen(&mut self) -> Result<bool, BpannError> {
         let marker = self.work_dir.join(METRIC_MARKER_FILE);
-        let Some(x_scale) = bpann_read_json::<Vec<f64>>(&marker)? else {
+        let Some(marker) = bpann_read_json::<ScaleMarker>(&marker)? else {
             return Ok(false);
         };
-        let x_scale = Array1::from(x_scale);
+        let x_scale = Array1::from(marker.into_scale());
         self.validate_metric_scale(&x_scale)?;
         self.scale_x = true;
         self.x_scale = x_scale;
@@ -82,21 +84,39 @@ impl BpannBackend {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum ScaleMarker {
+    Bits { x_scale_bits: Vec<u64> },
+    Plain(Vec<f64>),
+}
+
+impl ScaleMarker {
+    fn into_scale(self) -> Vec<f64> {
+        match self {
+            ScaleMarker::Bits { x_scale_bits } => {
+                x_scale_bits.into_iter().map(f64::from_bits).collect()
+            }
+            ScaleMarker::Plain(x_scale) => x_scale,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::index::page::Page;
     use ndarray::Array2;
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::rngs::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
     use tempfile::TempDir;
 
-    fn random_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
+    pub(super) fn random_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        Array2::from_shape_fn((n, d), |_| rng.gen::<f64>())
+        Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
     }
 
-    fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {
+    pub(super) fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {
         let y = Array2::zeros((x.nrows(), 1));
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), x.ncols(), 1).unwrap();
         for lo in (0..x.nrows()).step_by(1500) {
@@ -133,9 +153,9 @@ mod tests {
         for id in 0..tree.num_pages() as u32 {
             out.extend(page_coords(&tree.page(id)));
             if tree.store.is_leaf(id) {
+                let mut buf = Vec::new();
                 out.extend(
-                    tree.store
-                        .block(id)
+                    tree.store.view_block(id, &mut buf)
                         .chunks_exact(tree.store.num_dim())
                         .map(<[f32]>::to_vec),
                 );
@@ -195,7 +215,7 @@ mod tests {
         }
     }
 
-    fn assert_exact_top5(
+    pub(super) fn assert_exact_top5(
         b: &mut BpannBackend,
         x: &Array2<f64>,
         n: usize,
@@ -244,13 +264,15 @@ mod tests {
     }
 
     #[test]
-    fn rescale_replaces_loose_radii_with_exact_bounds() {
+    fn rescale_touches_no_page_and_keeps_radii_valid_bounds() {
         let x = random_rows(4500, 3, 9);
         let scale = Array1::from(vec![0.05, 1.0, 8.0]);
         let dir = TempDir::new().unwrap();
         let mut backend = backend_with_rows(&dir, &x);
         let before = page_radii(&backend);
         backend.rescale_metric(&scale).unwrap();
+        let tree = backend.index.tree.as_ref().expect("tree");
+        assert_eq!(tree.store.num_stale_blocks(), tree.num_pages());
         let after = page_radii(&backend);
         let grow = scale.iter().map(|s| 1.0 / s).fold(0.0, f64::max) as f32;
         assert_eq!(before.len(), after.len());
@@ -262,26 +284,16 @@ mod tests {
                 old * grow
             );
         }
-        let tighter = before
-            .iter()
-            .zip(&after)
-            .filter(|(&old, &new)| new < old * grow * 0.8)
-            .count();
-        assert!(
-            tighter > before.len() / 2,
-            "{tighter} of {} radii are below 0.8 of the max-factor bound",
-            before.len()
-        );
     }
 
-    fn page_radii(backend: &BpannBackend) -> Vec<f32> {
+    pub(super) fn page_radii(backend: &BpannBackend) -> Vec<f32> {
         let tree = backend.index.tree.as_ref().expect("tree");
         (0..tree.num_pages() as u32)
             .map(|id| tree.store.radius(id))
             .collect()
     }
 
-    fn leaves_fit(backend: &BpannBackend) -> bool {
+    pub(super) fn leaves_fit(backend: &BpannBackend) -> bool {
         let tree = backend.index.tree.as_ref().expect("tree");
         let dim = tree.store.num_dim();
         for page in 0..tree.num_pages() as u32 {
@@ -299,12 +311,16 @@ mod tests {
             else {
                 continue;
             };
-            let centroid = &tree.store.block(parent)[slot * dim..(slot + 1) * dim];
+            let mut pbuf = Vec::new();
+            let mut lbuf = Vec::new();
+            let pblock = tree.store.view_block(parent, &mut pbuf);
+            let centroid = &pblock[slot * dim..(slot + 1) * dim];
             let radius = tree.store.radius(page);
-            let outside =
-                tree.store.block(page).chunks_exact(dim).any(|row| {
-                    crate::index::tree_counts::dist(row, centroid) > radius * 1.0001 + 1e-4
-                });
+            let outside = tree
+                .store
+                .view_block(page, &mut lbuf)
+                .chunks_exact(dim)
+                .any(|row| crate::distance::dist(row, centroid) > radius * 1.0001 + 1e-4);
             if outside {
                 return false;
             }
@@ -330,6 +346,36 @@ mod tests {
     }
 
     #[test]
+    fn reopen_restores_the_scale_bit_for_bit() {
+        let scale_value = 0.199_223_957_330_897_82_f64;
+        let parsed: f64 =
+            serde_json::from_str(&serde_json::to_string(&scale_value).unwrap()).unwrap();
+        assert_ne!(
+            parsed.to_bits(),
+            scale_value.to_bits(),
+            "plain JSON must lose bits here"
+        );
+        let dir = TempDir::new().unwrap();
+        let mut b = backend_with_rows(&dir, &random_rows(50, 2, 3));
+        let scale = Array1::from(vec![scale_value, 1.0]);
+        b.rescale_metric(&scale).unwrap();
+        drop(b);
+        let mut reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert!(reopened.restore_metric_on_reopen().unwrap());
+        assert_eq!(reopened.metric_scale(), Some(&scale));
+    }
+
+    #[test]
+    fn reopen_reads_a_plain_float_scale_marker() {
+        let dir = TempDir::new().unwrap();
+        drop(backend_with_rows(&dir, &random_rows(50, 2, 3)));
+        bpann_write_json(&dir.path().join(METRIC_MARKER_FILE), &vec![0.5, 2.0]).unwrap();
+        let mut reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert!(reopened.restore_metric_on_reopen().unwrap());
+        assert_eq!(reopened.metric_scale(), Some(&Array1::from(vec![0.5, 2.0])));
+    }
+
+    #[test]
     fn reopen_without_a_learned_metric_restores_nothing() {
         let dir = TempDir::new().unwrap();
         drop(backend_with_rows(&dir, &random_rows(50, 2, 3)));
@@ -347,3 +393,7 @@ mod tests {
         assert!(reopened.restore_metric_on_reopen().is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "metric_lazy_tests.rs"]
+mod lazy_tests;

@@ -21,6 +21,17 @@ impl From<ndarray::ShapeError> for ENNError {
     }
 }
 
+impl From<ennbo_bpann::BpannError> for ENNError {
+    fn from(e: ennbo_bpann::BpannError) -> Self {
+        match e {
+            ennbo_bpann::BpannError::InvalidShape { expected, got } => {
+                ENNError::InvalidShape { expected, got }
+            }
+            ennbo_bpann::BpannError::InvalidParameter(s) => ENNError::InvalidParameter(s),
+        }
+    }
+}
+
 pub const EPS_VAR: f64 = 1e-9;
 
 #[cfg(test)]

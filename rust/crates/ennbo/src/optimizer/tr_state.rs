@@ -1,5 +1,5 @@
 use ndarray::{Array1, ArrayView1, ArrayView2};
-use rand::RngCore;
+use rand::Rng;
 
 use crate::error::ENNError;
 use crate::morbo_trust_region::{MorboTrustRegion, Rescalarize};
@@ -26,7 +26,7 @@ impl TrustRegionState {
     pub fn from_config(
         num_dim: usize,
         config: &TrustRegionConfig,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, TrustRegionError> {
         match config {
             TrustRegionConfig::Turbo(cfg) => Ok(TrustRegionState::Turbo(TurboTrustRegion::new(
@@ -79,9 +79,9 @@ impl TrustRegionState {
         }
     }
 
-    pub fn turbo_seed_scale_history(&mut self, y_prefix: &ArrayView1<f64>) {
+    pub fn turbo_seed_best_value(&mut self, y_prefix: &ArrayView1<f64>) {
         if let TrustRegionState::Turbo(t) = self {
-            t.seed_scale_history(y_prefix);
+            t.seed_best_value(y_prefix);
         }
     }
 
@@ -123,7 +123,7 @@ impl TrustRegionState {
         }
     }
 
-    pub fn restart(&mut self, rng: Option<&mut dyn RngCore>) {
+    pub fn restart(&mut self, rng: Option<&mut dyn Rng>) {
         match self {
             TrustRegionState::Turbo(t) => t.restart(),
             TrustRegionState::Morbo(m) => m.as_mut().restart(rng),
@@ -131,7 +131,7 @@ impl TrustRegionState {
         }
     }
 
-    pub fn resample_on_propose(&mut self, rng: &mut dyn RngCore) {
+    pub fn resample_on_propose(&mut self, rng: &mut dyn Rng) {
         if let TrustRegionState::Morbo(m) = self {
             if m.as_ref().rescalarize() == Rescalarize::OnPropose {
                 m.as_mut().resample_weights(rng);
@@ -197,33 +197,6 @@ impl TrustRegionState {
         }
     }
 
-    pub fn tell_update(
-        &mut self,
-        y_all: &ArrayView2<f64>,
-        y_incumbent: &ArrayView1<f64>,
-        num_obs: usize,
-    ) -> Result<(), ENNError> {
-        match self {
-            TrustRegionState::Turbo(t) => {
-                require_one_objective(y_all.ncols())?;
-                if y_incumbent.len() != 1 {
-                    return Err(ENNError::InvalidParameter(format!(
-                        "Turbo TR expects 1 incumbent scalar, got {}",
-                        y_incumbent.len()
-                    )));
-                }
-                let y_1d = y_all.column(0);
-                t.update_with_incumbent(&y_1d, num_obs, y_incumbent[0])
-                    .map_err(|e| ENNError::InvalidParameter(e.to_string()))
-            }
-            TrustRegionState::Morbo(m) => m
-                .as_mut()
-                .update(&y_all.view(), y_incumbent)
-                .map_err(|e| ENNError::InvalidParameter(e.to_string())),
-            TrustRegionState::Global => require_one_objective(y_all.ncols()),
-        }
-    }
-
     pub fn tell_update_new_batch(
         &mut self,
         y_new: &ArrayView2<f64>,
@@ -243,10 +216,11 @@ impl TrustRegionState {
                 t.update_with_incumbent_new_batch(&y_1d, num_obs, y_incumbent[0])
                     .map_err(|e| ENNError::InvalidParameter(e.to_string()))
             }
-            TrustRegionState::Morbo(m) => m
-                .as_mut()
-                .update(&y_new.view(), y_incumbent)
-                .map_err(|e| ENNError::InvalidParameter(e.to_string())),
+            TrustRegionState::Morbo(_) => Err(ENNError::InvalidParameter(
+                "MORBO updates go through morbo_update_ranges_only and \
+                 morbo_update_incumbent_only"
+                    .to_string(),
+            )),
             TrustRegionState::Global => require_one_objective(y_new.ncols()),
         }
     }
@@ -323,32 +297,46 @@ mod tests {
 
     #[test]
     fn turbo_noise_aware_tell_update_expands_on_incumbent_not_batch_max() {
-        use ndarray::Array2;
-
         let config = TRLengthConfig::default();
         let mut tr = TrustRegionState::Turbo(TurboTrustRegion::new(2, config));
         tr.set_num_arms(1);
 
-        let y0 = Array2::from_shape_vec((1, 1), vec![1.0]).unwrap();
         let inc0 = array![1.0];
-        tr.tell_update(&y0.view(), &inc0.view(), 1).unwrap();
+        tr.tell_update_new_batch(&array![[1.0]].view(), &inc0.view(), 1)
+            .unwrap();
         let len_before = tr.length();
 
         for (i, inc_val) in [2.0_f64, 3.0, 4.0].into_iter().enumerate() {
-            let n = i + 2;
-            let mut vals = vec![1.0];
-            vals.extend(std::iter::repeat_n(0.5, n - 1));
-            let y_mat = Array2::from_shape_vec((n, 1), vals).unwrap();
             let inc = array![inc_val];
-            tr.tell_update(&y_mat.view(), &inc.view(), n).unwrap();
+            tr.tell_update_new_batch(&array![[0.5]].view(), &inc.view(), i + 2)
+                .unwrap();
         }
 
         assert!(
             tr.length() > len_before,
             "trust region length should expand after three incumbent improvements \
-             (incumbent 2→3→4 with flat observed batch max 1.0); \
-             batch-only update treats each tell as failure"
+             (incumbent 2→3→4 with flat observed values 0.5)"
         );
+    }
+
+    #[test]
+    fn morbo_rejects_the_turbo_update_protocol() {
+        let mut rng = StdRng::seed_from_u64(5);
+        let cfg = TrustRegionConfig::Morbo(MorboTRSettings {
+            num_metrics: 2,
+            alpha: 0.05,
+            length: TRLengthConfig::default(),
+            rescalarize: Rescalarize::OnRestart,
+        });
+        let mut tr = TrustRegionState::from_config(2, &cfg, &mut rng).unwrap();
+        let y = array![[0.0, 1.0], [1.0, 0.0]];
+        let inc = array![1.0, 0.0];
+        let err = tr
+            .tell_update_new_batch(&y.view(), &inc.view(), 2)
+            .unwrap_err();
+        assert!(err.to_string().contains("morbo_update_incumbent_only"));
+        tr.morbo_update_ranges_only(&y.view()).unwrap();
+        tr.morbo_update_incumbent_only(&inc.view(), 2).unwrap();
     }
 
     #[test]
@@ -368,5 +356,15 @@ mod tests {
         tr.restart(Some(&mut rng));
         let w2 = tr.morbo_mut().expect("morbo").weights().to_owned();
         assert!(!approx::relative_eq!(w1, w2, epsilon = 1e-12));
+    }
+}
+
+#[cfg(test)]
+mod rescalarize_tests {
+    #[test]
+    fn global_region_keeps_global_bounds_after_rescalarization() {
+        let mut state = super::TrustRegionState::Global;
+        state.morbo_rescalarize_incumbent(3).unwrap();
+        assert!(matches!(state, super::TrustRegionState::Global));
     }
 }

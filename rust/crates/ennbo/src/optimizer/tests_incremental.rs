@@ -123,7 +123,7 @@ fn rejected_tell_leaves_generator_and_init_count_unchanged() {
     let strategy = Strategy::init(crate::config::InitStrategy::LHD, 4);
     let mut opt = Optimizer::new_with_strategy(bounds, cfg, strategy, &mut rng).unwrap();
     let x = array![[0.2, 0.3], [0.4, 0.5]];
-    let rng_before = opt.rng.clone();
+    let rng_before = opt.rng_snapshot();
     assert!(opt
         .tell(&x.view(), &array![[1.0], [f64::NAN]].view(), None)
         .is_err());

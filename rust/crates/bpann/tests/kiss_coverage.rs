@@ -1,6 +1,6 @@
 //! Integration tests exercising bpann modules for kiss coverage and behavior.
 
-use ennbo_bpann::backend::open_rejects_record_stride;
+use ennbo_bpann::bpann_backend::open_rejects_record_stride;
 use ennbo_bpann::index::kmeans::PartitionTree;
 use ennbo_bpann::index::page::closest_child;
 use ennbo_bpann::index::{BpannIndex, DEFAULT_LEAF_CAPACITY};
@@ -393,4 +393,18 @@ fn kiss_incremental_index_module_symbols() {
     let _idx = IncrementalIndex::new(_dir.path().join("index"));
     let _ = (IndexBuildContext, ensure_sync_for_backend);
     assert_eq!(names.len(), 17);
+}
+
+#[test]
+fn added_page_can_be_edited_by_id() {
+    use ennbo_bpann::index::page::Page;
+    use ennbo_bpann::BpannIndex;
+
+    let page = |id, x| Page::empty_range_leaf(id, 0, 1, vec![x]);
+    let mut index = BpannIndex::from_pages_unpersisted(1, 1, 2, vec![page(0, 0.0)], Default::default()).unwrap();
+    index.push_page(page(7, 1.0));
+    let added = index.page_by_id_mut(7).unwrap();
+    *added = page(7, 2.0);
+    assert_eq!(index.page_by_id(7).unwrap().centroid(), vec![2.0]);
+    assert!(index.page_by_id(1).is_none());
 }

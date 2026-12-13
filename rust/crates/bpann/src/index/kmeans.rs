@@ -1,11 +1,11 @@
-use rand::Rng;
+use rand::RngExt;
 
-pub fn kmeans_plus_plus_init(points: &[Vec<f32>], k: usize, rng: &mut impl Rng) -> Vec<Vec<f32>> {
+pub fn kmeans_plus_plus_init(points: &[Vec<f32>], k: usize, rng: &mut impl RngExt) -> Vec<Vec<f32>> {
     if points.is_empty() || k == 0 {
         return Vec::new();
     }
     let k = k.min(points.len());
-    let mut centroids = vec![points[rng.gen_range(0..points.len())].clone()];
+    let mut centroids = vec![points[rng.random_range(0..points.len())].clone()];
     while centroids.len() < k {
         let mut dists = Vec::with_capacity(points.len());
         for p in points {
@@ -17,10 +17,10 @@ pub fn kmeans_plus_plus_init(points: &[Vec<f32>], k: usize, rng: &mut impl Rng) 
         }
         let sum: f32 = dists.iter().sum();
         if sum <= 0.0 {
-            centroids.push(points[rng.gen_range(0..points.len())].clone());
+            centroids.push(points[rng.random_range(0..points.len())].clone());
             continue;
         }
-        let mut pick = rng.gen::<f32>() * sum;
+        let mut pick = rng.random::<f32>() * sum;
         let mut chosen = 0;
         for (i, &d) in dists.iter().enumerate() {
             pick -= d;
@@ -79,7 +79,7 @@ pub fn kmeans_run(
     points: &[Vec<f32>],
     k: usize,
     max_iters: usize,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> (Vec<Vec<f32>>, Vec<usize>) {
     if points.is_empty() {
         return (Vec::new(), Vec::new());
@@ -153,7 +153,7 @@ fn partition_recursive(
     row_ids: &[u32],
     vectors: &[Vec<f32>],
     leaf_capacity: usize,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> PartitionNode {
     partition_recursive_with_vectors(row_ids, vectors, leaf_capacity, rng)
 }
@@ -162,7 +162,7 @@ fn partition_recursive_with_vectors(
     row_ids: &[u32],
     vectors: &[Vec<f32>],
     leaf_capacity: usize,
-    rng: &mut impl Rng,
+    rng: &mut impl RngExt,
 ) -> PartitionNode {
     let points: Vec<Vec<f32>> = vectors.to_vec();
     let centroid = mean_vector(&points);

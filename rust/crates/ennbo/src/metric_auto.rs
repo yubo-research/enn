@@ -1,11 +1,11 @@
 use crate::error::ENNError;
-use crate::metric_loo::loo_loglik;
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
-use crate::metric_weights::{dependence_weights, too_few_rows, validate_tied_dims};
 use crate::reservoir::RowReservoir;
 use serde::{Deserialize, Serialize};
 
+mod select;
 mod state;
+pub use select::{auto_fit, AutoFit, MetricMethod};
 pub(crate) use state::{AutoMetricState, METRIC_STATE_FILE};
 
 pub const DEFAULT_REBUILD_DRIFT: f64 = std::f64::consts::LN_2;
@@ -77,14 +77,8 @@ pub fn auto_weights(
     k: usize,
     tied: &[Vec<usize>],
 ) -> Result<(Vec<f64>, f64), ENNError> {
-    validate_tied_dims(tied, d)?;
-    if too_few_rows(n) {
-        return Ok((vec![1.0; d], f64::NEG_INFINITY));
-    }
-    let w = dependence_weights(x, n, d, y, m, tied, crate::metric_weights::DEPENDENCE_FLOOR)?;
-    let ones = vec![1.0; d];
-    let gain = loo_loglik(x, n, d, y, m, &w, k) - loo_loglik(x, n, d, y, m, &ones, k);
-    Ok((w, gain))
+    let fit = auto_fit(x, n, d, y, m, k, tied)?;
+    Ok((fit.weights, fit.gain))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +93,7 @@ pub struct MetricSnapshot {
     pub num_seen: usize,
     pub counters: MetricCounters,
     pub heldout_gain: Option<f64>,
+    pub method: Option<MetricMethod>,
     pub uses_learned: bool,
     pub weights: Vec<f64>,
     pub built: Vec<f64>,
@@ -118,6 +113,7 @@ pub struct AutoMetric {
     refit_growth: f64,
     next_refit: usize,
     pub heldout_gain: Option<f64>,
+    method: Option<MetricMethod>,
     counters: MetricCounters,
 }
 
@@ -142,6 +138,7 @@ impl AutoMetric {
             refit_growth: AUTO_REFIT_GROWTH,
             next_refit: MIN_DEPENDENCE_ROWS,
             heldout_gain: None,
+            method: None,
             counters: MetricCounters::default(),
         })
     }
@@ -215,6 +212,7 @@ impl AutoMetric {
             num_seen: self.num_seen(),
             counters: self.counters,
             heldout_gain: self.heldout_gain,
+            method: self.method,
             uses_learned: self.uses_learned_metric(),
             weights: self.weights.clone(),
             built: self.built.clone(),
@@ -234,7 +232,7 @@ impl AutoMetric {
             ));
         }
         let rebuild = weight_drift(weights, &self.built) > self.rebuild_drift;
-        let x_scale: Vec<f64> = weights.iter().map(|w| 1.0 / w.sqrt()).collect();
+        let x_scale = crate::metric_weights::lengthscales_from_weights(weights);
         self.weights = weights.to_vec();
         if rebuild {
             self.built = weights.to_vec();
@@ -247,7 +245,7 @@ impl AutoMetric {
 
     pub fn refit(&mut self) -> Result<Option<ScaleUpdate>, ENNError> {
         let n = self.rows.len();
-        let (w, gain) = auto_weights(
+        let fit = auto_fit(
             self.rows.x(),
             n,
             self.rows.num_dim(),
@@ -256,7 +254,9 @@ impl AutoMetric {
             AUTO_K,
             &self.tied,
         )?;
+        let (w, gain) = (fit.weights, fit.gain);
         self.heldout_gain = Some(gain);
+        self.method = fit.method;
         self.counters.num_refits += 1;
         let grown = (self.refit_growth * self.num_seen() as f64).ceil() as usize;
         self.next_refit = grown.max(MIN_DEPENDENCE_ROWS);
@@ -358,3 +358,7 @@ mod tests {
         assert_ne!(g10, g1);
     }
 }
+
+#[cfg(test)]
+#[path = "metric_auto/tests_select.rs"]
+mod tests_select;

@@ -23,11 +23,12 @@ def _sparse_categories():
     return encoder, raw, query, y
 
 
-def _model(x, y, path):
+def _model(x, y, path, tied_dims=None):
     return EpistemicNearestNeighbors(
         x,
         y,
         weighting=True,
+        tied_dims=tied_dims,
         work_dir=path,
     )
 
@@ -57,7 +58,7 @@ def test_auto_affine_onehot_predictions_survive_relabeling(tmp_path):
     neighbors = []
     for label in range(2):
         x, q = encoder.encode(raw), encoder.encode(query)
-        model = _model(x, y, tmp_path / str(label))
+        model = _model(x, y, tmp_path / str(label), encoder.tied_dims())
         fitter = ENNStatefulFitter(
             k=10, seed=int(np.random.default_rng([404, 4]).integers(2**63 - 1))
         )
@@ -70,7 +71,7 @@ def test_auto_affine_onehot_predictions_survive_relabeling(tmp_path):
         assert model.metric.uses_learned_metric
         neighbors.append(model.neighbors(q, 10))
         posterior = model.posterior(
-            q, params=params, flags=PosteriorFlags(observation_noise=True)
+            q, params=params, flags=PosteriorFlags()
         )
         results.append((posterior.mu, posterior.se**2))
         permutation = np.random.default_rng(505).permutation(128)

@@ -3,20 +3,22 @@ use std::path::PathBuf;
 
 use crate::backend::EnnBackend;
 use crate::error::ENNError;
-use crate::input_history::InputHistory;
 use crate::layout::EnnLayout;
+use crate::likelihood::{check_rows, resolve_families, Likelihood};
 use crate::metric_auto::AutoMetric;
+use crate::posterior::{candidates_from_search, neighbor_search_k, select_neighbors};
 use crate::store_identity::{claim_store_dir, StoreIdentity};
-use crate::y_bounds::resolve_y_bounds;
 
 const STATS_CHUNK_ROWS: usize = 1 << 16;
 
 mod access;
 mod auto_api;
+mod families_api;
 mod metric;
 mod outputs_api;
 mod row_validation;
-mod y_bounds_api;
+mod y_moments;
+pub(crate) use y_moments::{y_scale, YMoments};
 pub use access::{EnnIndexAccess, EnnRowAccess};
 
 struct ModelRows {
@@ -26,7 +28,6 @@ struct ModelRows {
 }
 
 pub struct EpistemicNearestNeighbors {
-    original_y: Option<InputHistory>,
     pub(crate) layout: EnnLayout,
     pub(crate) backend: EnnBackend,
     pub(crate) num_obs: usize,
@@ -35,9 +36,8 @@ pub struct EpistemicNearestNeighbors {
     pub(crate) scale_x: bool,
     pub(crate) x_scale: Array1<f64>,
     pub(crate) y_scale: Array1<f64>,
-    pub(crate) y_bounds: Array2<f64>,
-    y_sum: Array1<f64>,
-    y_sumsq: Array1<f64>,
+    pub(crate) families: Vec<Likelihood>,
+    y_moments: YMoments,
     pub(crate) auto_metric: Option<AutoMetric>,
     tied_groups: Vec<Vec<usize>>,
 }
@@ -58,9 +58,9 @@ impl EpistemicNearestNeighbors {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
         layout: EnnLayout,
-        y_bounds: Option<Array2<f64>>,
+        families: Option<Vec<Likelihood>>,
     ) -> Result<Self, ENNError> {
-        Self::new_configured(train_x, train_y, train_yvar, layout, y_bounds, Vec::new())
+        Self::new_configured(train_x, train_y, train_yvar, layout, families, Vec::new())
     }
 
     pub fn new_configured(
@@ -68,7 +68,7 @@ impl EpistemicNearestNeighbors {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
         layout: EnnLayout,
-        y_bounds: Option<Array2<f64>>,
+        families: Option<Vec<Likelihood>>,
         tied_dims: Vec<Vec<usize>>,
     ) -> Result<Self, ENNError> {
         crate::metric_weights::require_weighting_for_ties(&tied_dims, layout.weighting())?;
@@ -83,7 +83,7 @@ impl EpistemicNearestNeighbors {
                 train_yvar,
             },
             layout,
-            y_bounds,
+            families,
             tied_dims,
             false,
         )
@@ -100,7 +100,7 @@ impl EpistemicNearestNeighbors {
                 train_yvar: None,
             },
             layout,
-            Some(identity.y_bounds()),
+            Some(identity.families.clone()),
             identity.tied_dims,
             true,
         )
@@ -109,7 +109,7 @@ impl EpistemicNearestNeighbors {
     fn assemble(
         rows: ModelRows,
         layout: EnnLayout,
-        y_bounds: Option<Array2<f64>>,
+        families: Option<Vec<Likelihood>>,
         tied_dims: Vec<Vec<usize>>,
         reopen: bool,
     ) -> Result<Self, ENNError> {
@@ -123,20 +123,18 @@ impl EpistemicNearestNeighbors {
         let num_dim = train_x.ncols();
         let num_metrics = train_y.ncols();
         let work_dir = layout.work_dir();
-        let y_bounds = resolve_y_bounds(y_bounds.as_ref(), num_metrics)?;
+        let families = resolve_families(families, num_metrics)?;
 
-        let original_y = (!crate::y_bounds::is_identity_bounds(&y_bounds)).then(|| train_y.clone());
-        let (train_y, train_yvar) = if reopen {
-            (train_y, train_yvar)
-        } else {
-            Self::ingress_warp_owned(train_y, train_yvar, &y_bounds)?
-        };
+        if !reopen {
+            check_rows(&families, train_y.view())?;
+            reject_yvar_for_counts(&families, train_yvar.is_some())?;
+        }
 
         let num_obs = train_x.nrows();
-        let (y_sum, y_sumsq) = column_sums_and_sumsq(train_y.view());
-        let y_scale = scale_from_moments(num_obs, num_metrics, &y_sum, &y_sumsq, 0.0);
+        let y_moments = YMoments::of_rows(train_y.view());
+        let y_scale = y_moments.scale(&families);
         let x_scale = Array1::ones(num_dim);
-        let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &tied_dims, &y_bounds);
+        let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &tied_dims, &families);
         if !reopen {
             identity.record(work_dir)?;
         }
@@ -149,7 +147,6 @@ impl EpistemicNearestNeighbors {
         )?;
 
         let mut model = Self {
-            original_y: None,
             layout,
             backend,
             num_obs,
@@ -158,9 +155,8 @@ impl EpistemicNearestNeighbors {
             scale_x: false,
             x_scale,
             y_scale,
-            y_bounds,
-            y_sum,
-            y_sumsq,
+            families,
+            y_moments,
             auto_metric: None,
             tied_groups: Vec::new(),
         };
@@ -171,7 +167,6 @@ impl EpistemicNearestNeighbors {
         if reopen || model.num_obs != model.backend.len() {
             sync_obs_stats_from_backend(&mut model)?;
         }
-        model.store_original_outputs(original_y, reopen)?;
         model.set_tied_groups(tied_dims.clone())?;
         if let Some((x, y)) = auto_rows {
             model.enable_auto_metric(tied_dims, &x.view(), &y.view())?;
@@ -191,7 +186,7 @@ impl EpistemicNearestNeighbors {
         layout: EnnLayout,
         pending_flush_threshold: Option<usize>,
     ) -> Result<Self, ENNError> {
-        Self::new_empty_with_y_bounds(num_dim, num_metrics, layout, pending_flush_threshold, None)
+        Self::new_empty_with_families(num_dim, num_metrics, layout, pending_flush_threshold, None)
     }
 
     pub fn add(
@@ -200,21 +195,13 @@ impl EpistemicNearestNeighbors {
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        let (y_z, yvar_z) = self.prepare_new_rows(train_x, train_y, train_yvar)?;
+        self.prepare_new_rows(train_x, train_y, train_yvar)?;
         if train_x.nrows() > 0 {
-            let yvar_view = yvar_z.as_ref().map(|v| v.view());
             self.backend.wait_for_flush()?;
-            let first_row = self.backend.len();
-            if let Some(history) = &mut self.original_y {
-                history.write_at(first_row, train_y)?;
-            }
-            self.backend
-                .append_rows(train_x, &y_z.view(), yvar_view.as_ref())?;
-            accumulate_columns(&mut self.y_sum, &mut self.y_sumsq, y_z.view());
-            let n = self.backend.len();
-            self.y_scale = scale_from_moments(n, self.num_metrics, &self.y_sum, &self.y_sumsq, 0.0);
-
-            self.num_obs = n;
+            self.backend.append_rows(train_x, train_y, train_yvar)?;
+            self.y_moments.accumulate(*train_y);
+            self.num_obs = self.backend.len();
+            self.refresh_y_scale();
             self.observe_auto_metric(train_x, train_y)?;
         }
         Ok(())
@@ -249,7 +236,7 @@ impl EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         k: i32,
         exclude_nearest: bool,
-    ) -> Result<Array2<usize>, ENNError> {
+    ) -> Result<Array2<i64>, ENNError> {
         if x.ncols() != self.num_dim {
             return Err(ENNError::InvalidShape {
                 expected: vec![x.nrows(), self.num_dim],
@@ -265,29 +252,13 @@ impl EpistemicNearestNeighbors {
         if self.num_obs == 0 {
             return Ok(Array2::zeros((x.nrows(), 0)));
         }
-        if exclude_nearest && self.num_obs <= 1 {
-            return Err(ENNError::InvalidParameter(format!(
-                "exclude_nearest=true requires at least 2 observations, got {}",
-                self.num_obs
-            )));
-        }
-        let search_k = if exclude_nearest {
-            ((k + 1) as usize).min(self.num_obs)
-        } else {
-            (k as usize).min(self.num_obs)
-        };
+        let search_k = neighbor_search_k(self.num_obs, k as usize, exclude_nearest)?;
         if search_k == 0 {
             return Ok(Array2::zeros((x.nrows(), 0)));
         }
-        let (_, idx_full) = self.backend.search(x, search_k as i32, exclude_nearest)?;
-        let k_out = (k as usize).min(idx_full.ncols());
-        let mut result = Array2::zeros((x.nrows(), k_out));
-        for i in 0..x.nrows() {
-            for j in 0..k_out {
-                result[[i, j]] = idx_full[[i, j]] as usize;
-            }
-        }
-        Ok(result)
+        let (dist2s, idx) = self.backend.search(x, search_k as i32, exclude_nearest)?;
+        let candidates = candidates_from_search(&dist2s.view(), &idx.view());
+        Ok(select_neighbors(candidates, k as usize, false).idx_padded())
     }
 
     pub(crate) fn y_scale(&self) -> &Array1<f64> {
@@ -336,74 +307,27 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
     if n == 0 {
         return Ok(());
     }
-    let (mut y_sum, mut y_sumsq) = (
-        Array1::zeros(model.num_metrics),
-        Array1::zeros(model.num_metrics),
-    );
+    let mut y_moments = YMoments::empty(model.num_metrics);
     for start in (0..n).step_by(STATS_CHUNK_ROWS) {
         let indices: Vec<usize> = (start..(start + STATS_CHUNK_ROWS).min(n)).collect();
         let (_, y, _) = model.backend.train_rows_at(&indices)?;
-        accumulate_columns(&mut y_sum, &mut y_sumsq, y.view());
+        y_moments.accumulate(y.view());
     }
-    model.y_sum = y_sum;
-    model.y_sumsq = y_sumsq;
-    model.y_scale = scale_from_moments(n, model.num_metrics, &model.y_sum, &model.y_sumsq, 0.0);
+    model.y_moments = y_moments;
+    model.refresh_y_scale();
     model
         .backend
         .ensure_index_sync(model.scale_x, &model.x_scale)?;
     Ok(())
 }
 
-fn column_sums_and_sumsq(a: ArrayView2<f64>) -> (Array1<f64>, Array1<f64>) {
-    let ncol = a.ncols();
-    let mut sum = Array1::zeros(ncol);
-    let mut sumsq = Array1::zeros(ncol);
-    for row in a.axis_iter(ndarray::Axis(0)) {
-        for j in 0..ncol {
-            let v = row[j];
-            sum[j] += v;
-            sumsq[j] += v * v;
-        }
+pub(crate) fn reject_yvar_for_counts(families: &[Likelihood], has_yvar: bool) -> Result<(), ENNError> {
+    if has_yvar && families.iter().any(|f| !f.is_closed_form()) {
+        return Err(ENNError::InvalidParameter(
+            "train_yvar is not supported for count likelihood families (their noise is fixed)".into(),
+        ));
     }
-    (sum, sumsq)
-}
-
-pub(crate) fn accumulate_columns(
-    sum: &mut Array1<f64>,
-    sumsq: &mut Array1<f64>,
-    extra: ArrayView2<f64>,
-) {
-    let ncol = extra.ncols();
-    for row in extra.axis_iter(ndarray::Axis(0)) {
-        for j in 0..ncol {
-            let v = row[j];
-            sum[j] += v;
-            sumsq[j] += v * v;
-        }
-    }
-}
-
-pub(crate) fn scale_from_moments(
-    n: usize,
-    ncol: usize,
-    sum: &Array1<f64>,
-    sumsq: &Array1<f64>,
-    min_std: f64,
-) -> Array1<f64> {
-    if n < 2 {
-        return Array1::ones(ncol);
-    }
-    let nf = n as f64;
-    Array1::from_iter((0..ncol).map(|j| {
-        let mean = sum[j] / nf;
-        let var = (sumsq[j] / nf - mean * mean).max(0.0);
-        let std = var.sqrt();
-        if std.is_finite() && std > min_std {
-            std
-        } else {
-            1.0
-        }
-    }))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -457,6 +381,29 @@ mod tests {
     }
 
     #[test]
+    fn y_scale_ignores_a_constant_offset_including_rows_added_later() {
+        let x = Array2::from_shape_fn((200, 1), |(i, _)| i as f64);
+        let y = Array2::from_shape_fn((200, 1), |(i, _)| ((i * 37) % 101) as f64 / 101.0);
+        let scale_of = |offset: f64| {
+            let shifted = y.mapv(|v| v + offset);
+            let mut model = crate::test_helpers::test_model(
+                x.slice(ndarray::s![..100, ..]).to_owned(),
+                shifted.slice(ndarray::s![..100, ..]).to_owned(),
+                None,
+                false,
+            );
+            model
+                .add(&x.slice(ndarray::s![100.., ..]), &shifted.slice(ndarray::s![100.., ..]), None)
+                .unwrap();
+            model.y_scale()[0]
+        };
+        let reference = scale_of(0.0);
+        for offset in [1e6, 1e8] {
+            assert!((scale_of(offset) / reference - 1.0).abs() < 1e-3, "offset {offset}");
+        }
+    }
+
+    #[test]
     fn test_enn_add() {
         let train_x = array![[0.0, 0.0], [1.0, 0.0]];
         let train_y = array![[0.0], [1.0]];
@@ -465,17 +412,6 @@ mod tests {
             .add(&array![[0.0, 1.0]].view(), &array![[1.0]].view(), None)
             .unwrap();
         assert_eq!(model.len(), 3);
-    }
-
-    #[test]
-    fn kiss_scale_helpers() {
-        let rows = array![[1.0, 2.0], [3.0, 4.0]];
-        let (sum, sumsq) = column_sums_and_sumsq(rows.view());
-        let mut sum2 = sum.clone();
-        let mut sumsq2 = sumsq.clone();
-        accumulate_columns(&mut sum2, &mut sumsq2, array![[0.0, 0.0]].view());
-        let scale = scale_from_moments(2, 2, &sum, &sumsq, 1e-9);
-        assert_eq!(scale.len(), 2);
     }
 
     #[test]
@@ -526,7 +462,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let stats = |m: &EpistemicNearestNeighbors| (m.num_obs, m.y_sum.clone(), m.y_sumsq.clone());
+        let stats = |m: &EpistemicNearestNeighbors| (m.num_obs, m.y_moments.clone());
         let expected = stats(&built);
         drop(built);
         let reopened = EpistemicNearestNeighbors::open(dir.path()).unwrap();

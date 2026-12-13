@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::distance::bpann_row_to_f32;
 use crate::error::BpannError;
-use crate::index::build::IndexHeader;
+use crate::index::header::IndexHeader;
 use crate::index::search::MmapSearchStore;
 use crate::index::tree::Tree;
 use crate::index::tree_bulk::{bulk_build, bulk_build_max_rows, BULK_BUILD_MIN_ROWS};
@@ -59,9 +59,9 @@ impl IncrementalIndex {
         self.morph = Morph::default();
     }
 
-    pub fn start_morph(&mut self) {
+    pub fn start_morph(&mut self, laps: usize) {
         if let Some(tree) = &self.tree {
-            self.morph.schedule(tree);
+            self.morph.schedule(tree, laps);
         }
     }
 
@@ -216,13 +216,13 @@ mod tests {
     use super::*;
     use crate::index::tree::{TREE_FANOUT, TREE_LEAF_CAPACITY};
     use crate::index::BpannIndex;
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::rngs::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
     use tempfile::TempDir;
 
     fn store_with_rows(dir: &TempDir, n: usize, d: usize, seed: u64) -> MmapColumnStore {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.gen::<f64>());
+        let x = ndarray::Array2::from_shape_fn((n, d), |_| rng.random::<f64>());
         let mut store =
             MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
         store.mmap_append(&x.view()).unwrap();
@@ -315,8 +315,10 @@ mod tests {
     fn assert_radii_bound_rows(idx: &IncrementalIndex, store: &MmapColumnStore, scale: &[f64]) {
         let t = tree(idx);
         let d = scale.len();
+        let mut buf = Vec::new();
         for page in (0..t.num_pages() as u32).filter(|&p| !t.store.is_leaf(p)) {
-            for (c, &child) in t.store.block(page).chunks_exact(d).zip(t.store.ids(page)) {
+            let block = t.store.view_block(page, &mut buf);
+            for (c, &child) in block.chunks_exact(d).zip(t.store.ids(page)) {
                 let mut rows = Vec::new();
                 rows_below(t, child, &mut rows);
                 for row in rows {
@@ -327,7 +329,7 @@ mod tests {
                         .zip(scale)
                         .map(|(&v, s)| (v * s) as f32)
                         .collect();
-                    let dd = crate::index::tree_counts::dist(&x, c);
+                    let dd = crate::distance::dist(&x, c);
                     assert!(
                         dd <= t.store.radius(child) * 1.0001 + 1e-6,
                         "row {row} at {dd} outside page {child}"
@@ -353,7 +355,7 @@ mod tests {
         };
         let mut rng = ChaCha8Rng::seed_from_u64(11);
         for _ in 0..20 {
-            let q: Vec<f32> = (0..3).map(|_| rng.gen::<f32>()).collect();
+            let q: Vec<f32> = (0..3).map(|_| rng.random::<f32>()).collect();
             let got = search_tree(tree(&idx), &q, 7, usize::MAX, &s).unwrap();
             let mut all: Vec<(u32, f32)> = (0..4000u32)
                 .map(|r| {
@@ -394,8 +396,11 @@ mod tests {
             })
             .unwrap();
         let t = tree(&idx);
+        let mut buf = Vec::new();
         for page in (0..t.num_pages() as u32).filter(|&p| t.store.is_leaf(p)) {
-            let (a, b) = (t.store.block(page), rebuilt.store.block(page));
+            let a = t.store.view_block(page, &mut buf);
+            let mut rebuilt_buf = Vec::new();
+            let b = rebuilt.store.view_block(page, &mut rebuilt_buf);
             assert_eq!(a.len(), b.len());
             assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5));
         }

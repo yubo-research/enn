@@ -1,18 +1,20 @@
 use ndarray::{Array1, Array2, Array3, ArrayView2};
-use rand::RngCore;
+use rand::Rng;
 use rand::SeedableRng;
 
 pub use crate::surrogate_config::ENNSurrogateConfig;
-pub use crate::surrogate_traits::{BoxedSurrogate, Surrogate, SurrogatePrediction};
+pub use crate::surrogate_traits::{BoxedSurrogate, Surrogate};
 
+use crate::distribution::ENNDistribution;
 use crate::error::ENNError;
+use crate::likelihood::Likelihood;
 use crate::fit_samples::FitSamples;
 use crate::fitter::ENNFitter;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
 use crate::surrogate_state::{AppendInput, AppendPlan, FitState, ScaleFit, SurrogateState};
 
-fn next_function_seeds(rng: &mut dyn RngCore, num_samples: usize) -> Vec<i64> {
+fn next_function_seeds(rng: &mut dyn Rng, num_samples: usize) -> Vec<i64> {
     let mut seed_bytes = [0u8; 8];
     rng.fill_bytes(&mut seed_bytes);
     let base_seed = u64::from_le_bytes(seed_bytes) as i64;
@@ -66,7 +68,7 @@ impl ENNSurrogate {
             y.to_owned(),
             yvar.map(|v| v.to_owned()),
             self.config.layout.clone(),
-            self.config.y_bounds.clone(),
+            self.config.families.clone(),
             self.config.tied_dims.clone(),
         )
     }
@@ -180,9 +182,7 @@ impl Surrogate for ENNSurrogate {
     }
 
     fn observation_row_y(&self, idx: usize) -> Result<Array1<f64>, ENNError> {
-        let model = self.fitted_model()?;
-
-        model.row_y_natural(idx)
+        self.fitted_model()?.rows().row_y(idx)
     }
 
     fn observations_y(&self) -> Result<Option<Array2<f64>>, ENNError> {
@@ -196,32 +196,9 @@ impl Surrogate for ENNSurrogate {
         }
         let mut y = Array2::zeros((n, model.num_metrics()));
         for i in 0..n {
-            y.row_mut(i).assign(&model.row_y_natural(i)?);
+            y.row_mut(i).assign(&model.rows().row_y(i)?);
         }
         Ok(Some(y))
-    }
-
-    fn naturalize_observations_y(&self, y_warped: Array2<f64>) -> Array2<f64> {
-        let Some(model) = self.state.model() else {
-            return y_warped;
-        };
-        if crate::y_bounds::is_identity_bounds(model.y_bounds()) {
-            return y_warped;
-        }
-        crate::y_bounds::inv_y(y_warped.view(), model.y_bounds())
-    }
-
-    fn warp_observations_y(&self, y: &ArrayView2<f64>) -> Result<Array2<f64>, ENNError> {
-        if let Some(model) = self.state.model() {
-            let (yz, _) = model.warp_observations(y, None)?;
-            return Ok(yz);
-        }
-        let bounds = match &self.config.y_bounds {
-            Some(b) => b.clone(),
-            None => crate::y_bounds::unbounded_bounds(y.ncols()),
-        };
-        crate::y_bounds::validate_bounds(&bounds, y.ncols())?;
-        crate::y_bounds::warp_y(*y, &bounds)
     }
 
     fn observations_x(&self) -> Result<Option<Array2<f64>>, ENNError> {
@@ -240,7 +217,7 @@ impl Surrogate for ENNSurrogate {
         x: &ArrayView2<f64>,
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         let mut seed_bytes = [0u8; 32];
         rng.fill_bytes(&mut seed_bytes);
@@ -259,7 +236,7 @@ impl Surrogate for ENNSurrogate {
         x_new: &ArrayView2<f64>,
         y_new: &ArrayView2<f64>,
         yvar_new: Option<&ArrayView2<f64>>,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         let mut seed_bytes = [0u8; 32];
         rng.fill_bytes(&mut seed_bytes);
@@ -278,7 +255,7 @@ impl Surrogate for ENNSurrogate {
                 x_new,
                 y_new,
                 yvar_new,
-                self.config.y_bounds.as_ref(),
+                self.config.families.as_deref(),
             );
         };
         model.prepare_new_rows(x_new, y_new, yvar_new).map(|_| ())
@@ -318,57 +295,45 @@ impl Surrogate for ENNSurrogate {
         };
         self.state = FitState::Unfitted;
         if had_model {
-            crate::input_history::remove_store(self.config.layout.work_dir())?;
+            crate::store_identity::remove_store(self.config.layout.work_dir())?;
         }
         Ok(())
     }
 
-    fn predict(&self, x: &ArrayView2<f64>) -> Result<SurrogatePrediction, ENNError> {
+    fn predict(&self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
         let model = self.fitted_model()?;
         let params = self.params_or_default()?;
+        model.posterior(x, &params, &PosteriorFlags::new())
+    }
 
-        let flags = PosteriorFlags::new();
-        let posterior = model.posterior(x, &params, &flags)?;
-
-        let mu = posterior
-            .mu
-            .into_dimensionality::<ndarray::Ix2>()
-            .map_err(|e| ENNError::InvalidParameter(format!("Shape error: {}", e)))?;
-        let se = posterior
-            .se
-            .into_dimensionality::<ndarray::Ix2>()
-            .map_err(|e| ENNError::InvalidParameter(format!("Shape error: {}", e)))?;
-
-        Ok(SurrogatePrediction { mu, se })
+    fn families(&self) -> Vec<Likelihood> {
+        match (self.state.model(), &self.config.families) {
+            (Some(model), _) => model.families().to_vec(),
+            (None, Some(families)) => families.clone(),
+            (None, None) => Vec::new(),
+        }
     }
 
     fn sample(
         &self,
         x: &ArrayView2<f64>,
         num_samples: usize,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Array3<f64>, ENNError> {
         let model = self.fitted_model()?;
         let params = self.params_or_default()?;
 
         let flags = PosteriorFlags::new();
         let function_seeds = next_function_seeds(rng, num_samples);
-        if params.calibrator.is_none() {
-            let (draws, _) =
-                model.posterior_function_draw_warped(x, &params, &function_seeds, &flags)?;
-            return Ok(draws);
-        }
-        let (draws, _) = model.posterior_function_draw(x, &params, &function_seeds, &flags)?;
-        let mut draws = draws.permuted_axes([2, 0, 1]);
-        model.warp_draws_3d(&mut draws)?;
+        let (draws, _) =
+            model.posterior_function_draw_latent(x, &params, &function_seeds, &flags)?;
         Ok(draws)
     }
 
     fn durable_state(&self) -> Result<Option<SurrogateState>, ENNError> {
-        let Some(model) = self.state.model() else {
+        if self.state.model().is_none() {
             return Ok(None);
-        };
-        let (y_sum, y_sumsq) = model.moments();
+        }
         let fitter_params = match &self.state {
             FitState::Searched { fit, .. } => fit.fitter.params().cloned(),
             FitState::Frozen { .. } | FitState::Unfitted => None,
@@ -376,9 +341,6 @@ impl Surrogate for ENNSurrogate {
         Ok(Some(SurrogateState {
             params: self.state.params().cloned(),
             fitter_params,
-            y_sum,
-            y_sumsq,
-            num_obs: model.len(),
         }))
     }
 
@@ -387,12 +349,22 @@ impl Surrogate for ENNSurrogate {
         if !crate::store_identity::holds_committed_store(work_dir)? {
             return Ok(());
         }
-        let mut model = EpistemicNearestNeighbors::open(work_dir)?;
+        let model = EpistemicNearestNeighbors::open(work_dir)?;
+        let wanted = crate::likelihood::resolve_families(
+            self.config.families.clone(),
+            model.num_metrics(),
+        )?;
+        if model.families() != wanted.as_slice() {
+            return Err(ENNError::InvalidParameter(format!(
+                "the store at {} was written with likelihood families {:?}, but the surrogate is \
+                 configured with {:?}",
+                work_dir.display(),
+                model.families(),
+                wanted
+            )));
+        }
         let (params, fitter_params) = match saved {
-            Some(saved) => {
-                model.restore_moments(saved.y_sum, saved.y_sumsq, saved.num_obs)?;
-                (saved.params, saved.fitter_params)
-            }
+            Some(saved) => (saved.params, saved.fitter_params),
             None => (None, None),
         };
         self.state = match self.config.fit_samples {
@@ -475,8 +447,8 @@ mod tests {
 
         let x_query = array![[0.5, 0.5]];
         let pred = surrogate.predict(&x_query.view()).unwrap();
-        assert_eq!(pred.mu.shape(), &[1, 1]);
-        assert!(pred.mu[[0, 0]].is_finite());
+        assert_eq!(pred.latent_mean().shape(), &[1, 1]);
+        assert!(pred.latent_mean()[[0, 0]].is_finite());
     }
 
     #[test]
@@ -544,16 +516,16 @@ mod tests {
         let a = off_a.predict(&query.view()).unwrap();
         let b = off_b.predict(&query.view()).unwrap();
         let c = on.predict(&query.view()).unwrap();
-        assert_eq!(a.mu[[0, 0]], b.mu[[0, 0]]);
-        assert_eq!(a.se[[0, 0]], b.se[[0, 0]]);
+        assert_eq!(a.latent_mean()[[0, 0]], b.latent_mean()[[0, 0]]);
+        assert_eq!(a.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]], b.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]]);
         assert!(off_a.params().unwrap().calibrator.is_none());
         let on_params = on.params().unwrap();
         let cal = on_params
             .calibrator
             .as_ref()
             .expect("flag on stores a calibrator");
-        let mu_gap = (c.mu[[0, 0]] - a.mu[[0, 0]]).abs();
-        let se_gap = (c.se[[0, 0]] - a.se[[0, 0]]).abs();
+        let mu_gap = (c.latent_mean()[[0, 0]] - a.latent_mean()[[0, 0]]).abs();
+        let se_gap = (c.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]] - a.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]]).abs();
         let moved = mu_gap > 1e-8 || se_gap > 1e-8;
         assert!(moved, "cal a={} b={} c={}", cal.a[0], cal.b[0], cal.c[0]);
     }
@@ -634,18 +606,6 @@ mod tests {
     }
 
     #[test]
-    fn test_surrogate_prediction_clone() {
-        let pred = SurrogatePrediction {
-            mu: array![[1.0], [2.0]],
-            se: array![[0.1], [0.2]],
-        };
-        let cloned = pred.clone();
-        assert_eq!(cloned.mu.shape(), &[2, 1]);
-        assert_eq!(cloned.se.shape(), &[2, 1]);
-        assert_eq!(cloned.mu[[1, 0]], 2.0);
-    }
-
-    #[test]
     fn kiss_surrogate_config_default() {
         let dir = tempfile::tempdir().unwrap();
         let cfg =
@@ -654,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn calibrated_samples_are_warped_and_use_one_seed() {
+    fn calibrated_samples_are_latent_draws_and_use_one_seed() {
         let x = array![
             [0.0, 0.0],
             [1.0, 0.0],
@@ -671,7 +631,7 @@ mod tests {
         let config = ENNSurrogateConfig {
             k: crate::NeighborCount::new(3).unwrap(),
             fit_samples: FitSamples::Draw(search),
-            y_bounds: Some(array![[0.0, 1.0]]),
+            families: Some(vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()]),
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let mut sur = ENNSurrogate::new(config);
@@ -684,33 +644,31 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(5);
         let mut expected_rng = StdRng::seed_from_u64(5);
         let seeds = next_function_seeds(&mut expected_rng, 2);
-        let mut naturalized = sur.sample(&query.view(), 2, &mut rng).unwrap();
+        let latent = sur.sample(&query.view(), 2, &mut rng).unwrap();
         assert_eq!(rng.next_u64(), expected_rng.next_u64());
 
-        model.naturalize_draws_3d(&mut naturalized);
         let (published, _) = model
             .posterior_function_draw(&query.view(), params, &seeds, &PosteriorFlags::new())
             .unwrap();
         let published = published.permuted_axes([2, 0, 1]);
-        for (got, want) in naturalized.iter().zip(published.iter()) {
-            assert!((got - want).abs() < 1e-9, "got {got} want {want}");
+        for (got, want) in latent.iter().zip(published.iter()) {
+            let clipped = got.clamp(0.0, 1.0);
+            assert!((clipped - want).abs() < 1e-9, "got {got} want {want}");
         }
     }
 
     #[test]
-    fn surrogate_model_scales_warped_y_under_y_bounds() {
+    fn surrogate_model_scales_natural_y_under_y_bounds() {
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [2.0, 2.0]];
-        let y = array![[0.1], [0.2], [0.8], [0.9]];
-        let bounds = array![[0.0, 1.0]];
-        let y_z = crate::y_bounds::warp_y(y.view(), &bounds).unwrap();
-        let z_std = y_z.std_axis(ndarray::Axis(0), 0.0)[0];
-        assert!(z_std > 1.5, "warped std={z_std}");
+        let y = array![[0.0], [0.2], [0.8], [1.0]];
+        let bounds = vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()];
+        let z_std = y.std_axis(ndarray::Axis(0), 0.0)[0];
 
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
             k: crate::NeighborCount::new(2).unwrap(),
             fit_samples: crate::FitSamples::draw(4, 4).unwrap(),
-            y_bounds: Some(bounds),
+            families: Some(bounds),
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let mut sur = ENNSurrogate::new(config);
@@ -719,7 +677,7 @@ mod tests {
         let scale = sur.model().unwrap().y_scale()[0];
         assert!(
             (scale - z_std).abs() < 1e-9,
-            "the scale search must see warped y: got {scale} want {z_std}"
+            "the scale search must see natural y: got {scale} want {z_std}"
         );
     }
 
@@ -845,7 +803,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
             fit_samples: FitSamples::Frozen,
-            y_bounds: Some(array![[-1.0, 10.0]]),
+            families: Some(vec![crate::likelihood::Likelihood::censored(-1.0, 10.0).unwrap()]),
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let mut sur = ENNSurrogate::new(config);
@@ -861,11 +819,11 @@ mod tests {
     }
 
     #[test]
-    fn clearing_removes_original_rows_so_an_empty_restart_succeeds() {
+    fn clearing_a_bounded_store_allows_an_empty_restart() {
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
             fit_samples: FitSamples::Frozen,
-            y_bounds: Some(array![[-1.0, 10.0]]),
+            families: Some(vec![crate::likelihood::Likelihood::censored(-1.0, 10.0).unwrap()]),
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let mut sur = ENNSurrogate::new(config);
@@ -873,10 +831,7 @@ mod tests {
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         let y = array![[0.0], [1.0], [0.5]];
         sur.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
-        let stored = dir.path().join(crate::input_history::ORIGINAL_OUTPUTS_FILE);
-        assert!(stored.exists());
         sur.clear_observations().unwrap();
-        assert!(!stored.exists());
         let (x_empty, y_empty) = (x.slice(ndarray::s![..0, ..]), y.slice(ndarray::s![..0, ..]));
         sur.fit(&x_empty, &y_empty, None, &mut rng).unwrap();
         assert_eq!(sur.observation_count(), Some(0));
@@ -938,18 +893,18 @@ mod tests {
         assert_eq!(sur.observation_count(), Some(3));
         let ys = sur.observations_y().unwrap().unwrap();
         assert_eq!(ys, y1);
-        assert!(sur.predict(&array![[0.3, 0.3]].view()).unwrap().mu[[0, 0]].is_finite());
+        assert!(sur.predict(&array![[0.3, 0.3]].view()).unwrap().latent_mean()[[0, 0]].is_finite());
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
     }
 
     #[test]
-    fn regression_surrogate_predict_natural_under_y_bounds() {
-        let bounds = array![[0.0, 1.0]];
+    fn surrogate_predict_under_y_bounds_is_the_latent_mean() {
+        let bounds = vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()];
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
             k: crate::NeighborCount::new(2).unwrap(),
             fit_samples: crate::FitSamples::draw(3, 4).unwrap(),
-            y_bounds: Some(bounds),
+            families: Some(bounds),
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
@@ -959,25 +914,30 @@ mod tests {
         sur.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
 
         let x_query = array![[0.5, 0.5]];
-        let mu = sur.predict(&x_query.view()).unwrap().mu[[0, 0]];
+        let pred = sur.predict(&x_query.view()).unwrap();
+        let mu = pred.latent_mean()[[0, 0]];
         assert!(
-            mu > 0.0 && mu < 1.0,
-            "natural mu must lie in open (0,1); got {mu}"
+            mu.is_finite() && pred.latent_se(crate::likelihood::Uncertainty::Total)[[0, 0]] > 0.0,
+            "latent prediction: {mu}"
         );
+        let mut rng = StdRng::seed_from_u64(1);
+        let draws = sur.sample(&x_query.view(), 4, &mut rng).unwrap();
+        assert_eq!(draws.shape(), &[4, 1, 1]);
+        assert!(draws.iter().all(|v| v.is_finite()));
     }
 
     #[test]
-    fn surrogate_observation_row_and_batch_agree_natural_under_y_bounds() {
-        let bounds = array![[0.0, 1.0]];
+    fn surrogate_observation_row_and_batch_agree_under_y_bounds() {
+        let bounds = vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()];
         let dir = tempfile::tempdir().unwrap();
         let config = ENNSurrogateConfig {
             k: crate::NeighborCount::new(2).unwrap(),
             fit_samples: crate::FitSamples::draw(3, 4).unwrap(),
-            y_bounds: Some(bounds),
+            families: Some(bounds),
             ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
         };
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-        let y = array![[0.1], [0.9], [0.3], [0.7]];
+        let y = array![[0.0], [1.0], [0.3], [0.7]];
         let mut sur = ENNSurrogate::new(config);
         let mut rng = StdRng::seed_from_u64(3);
         sur.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
@@ -994,27 +954,7 @@ mod tests {
                 row[[0]],
                 batch[[i, 0]]
             );
-            assert!(
-                batch[[i, 0]] > 0.0 && batch[[i, 0]] < 1.0,
-                "public observation y must be natural in (0,1), got {}",
-                batch[[i, 0]]
-            );
-            assert!((batch[[i, 0]] - y[[i, 0]]).abs() < 1e-12);
-        }
-
-        let y_z = Surrogate::warp_observations_y(&sur, &batch.view()).unwrap();
-        let max_diff = batch
-            .iter()
-            .zip(y_z.iter())
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0_f64, f64::max);
-        assert!(
-            max_diff > 0.1,
-            "warped storage must differ from natural under logit bounds"
-        );
-        let back = Surrogate::naturalize_observations_y(&sur, y_z);
-        for (a, b) in batch.iter().zip(back.iter()) {
-            assert!((a - b).abs() < 1e-12);
+            assert_eq!(batch[[i, 0]], y[[i, 0]], "observations are stored as given");
         }
     }
 
@@ -1098,7 +1038,10 @@ mod tests {
             vec![1.0, 1.0]
         );
         let s = fitted_sides(auto("b"), Some(&[1.0, 4.0])).unwrap();
-        assert!((s[0] - 2.0).abs() < 1e-12 && (s[1] - 0.5).abs() < 1e-12);
+        assert!(
+            (s[0] - std::f64::consts::SQRT_2).abs() < 1e-12
+                && (s[1] - 1.0 / std::f64::consts::SQRT_2).abs() < 1e-12
+        );
         let dir = tempfile::tempdir().unwrap();
         assert!(fitted_sides(
             crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
@@ -1111,5 +1054,52 @@ mod tests {
             ..ENNSurrogateConfig::new(auto("c"))
         });
         assert!(Surrogate::lengthscales(&unfitted).is_none());
+    }
+
+    #[test]
+    fn restoring_a_store_with_other_families_is_rejected() {
+        use crate::likelihood::Likelihood;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = |families: Option<Vec<Likelihood>>| ENNSurrogateConfig {
+            k: crate::NeighborCount::new(2).unwrap(),
+            fit_samples: FitSamples::Frozen,
+            families,
+            ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
+        };
+        let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        let y = array![[0.0], [2.0], [1.0]];
+        let mut sur = ENNSurrogate::new(cfg(Some(vec![Likelihood::Poisson])));
+        sur.fit(&x.view(), &y.view(), None, &mut StdRng::seed_from_u64(1))
+            .unwrap();
+        sur.flush_rows().unwrap();
+        drop(sur);
+        let err = ENNSurrogate::new(cfg(None)).restore_state(None).unwrap_err();
+        assert!(err.to_string().contains("likelihood families"), "{err}");
+        let mut same = ENNSurrogate::new(cfg(Some(vec![Likelihood::Poisson])));
+        same.restore_state(None).unwrap();
+        assert_eq!(same.families(), vec![Likelihood::Poisson]);
+    }
+
+    #[test]
+    fn restore_uses_the_store_moments_not_the_saved_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = || ENNSurrogateConfig {
+            k: crate::NeighborCount::new(3).unwrap(),
+            fit_samples: FitSamples::Frozen,
+            ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
+        };
+        let x = Array2::from_shape_fn((200, 1), |(i, _)| i as f64);
+        let y = Array2::from_shape_fn((200, 1), |(i, _)| 1e8 + ((i * 37) % 101) as f64 * 1e-4);
+        let mut sur = ENNSurrogate::new(cfg());
+        sur.fit(&x.view(), &y.view(), None, &mut StdRng::seed_from_u64(1)).unwrap();
+        sur.flush_rows().unwrap();
+        let fresh = sur.model().unwrap().y_scale().clone();
+        drop(sur);
+        let wrong = 1.0f64.to_bits();
+        let legacy = format!("num_obs = 7\ny_sum = [{wrong}]\ny_sumsq = [{wrong}]\n");
+        let saved: SurrogateState = toml::from_str(&legacy).unwrap();
+        let mut restored = ENNSurrogate::new(cfg());
+        restored.restore_state(Some(saved)).unwrap();
+        assert_eq!(restored.model().unwrap().y_scale(), &fresh);
     }
 }

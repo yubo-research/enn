@@ -92,7 +92,7 @@ impl PyCatEncoder {
                 .encode_mixed(&mixed_inputs(py, x, &self.inner.kinds)?.view())
         };
         encoded
-            .map(|v| v.into_pyarray_bound(py))
+            .map(|v| v.into_pyarray(py))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
     fn snap<'py>(
@@ -103,7 +103,7 @@ impl PyCatEncoder {
     ) -> PyResult<Bound<'py, PyArray2<i64>>> {
         self.inner
             .snap(&x.as_array(), &domains)
-            .map(|v| v.into_pyarray_bound(py))
+            .map(|v| v.into_pyarray(py))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 }
@@ -126,7 +126,7 @@ fn mixed_inputs(
     if shape.1 != kinds.len() {
         return Err(PyValueError::new_err("x shape does not match kinds"));
     }
-    let rows: Vec<Vec<PyObject>> = values.call_method0("tolist")?.extract()?;
+    let rows: Vec<Vec<Py<PyAny>>> = values.call_method0("tolist")?.extract()?;
     let mut cells = Vec::with_capacity(shape.0 * shape.1);
     for row in rows {
         for (j, cell) in row.into_iter().enumerate() {

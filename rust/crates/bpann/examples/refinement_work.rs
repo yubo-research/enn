@@ -3,8 +3,8 @@ use ennbo_bpann::index::tree_search::search_tree_refined_with_extra as search_tr
 use ennbo_bpann::mmap_store::MmapColumnStore;
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2};
-use rand::{Rng, SeedableRng};
-use rand_chacha::ChaCha8Rng;
+use rand::{RngExt, SeedableRng};
+use rand::rngs::ChaCha8Rng;
 use std::io::Write;
 use std::time::Instant;
 
@@ -13,8 +13,8 @@ fn main() {
     let mut output = std::fs::File::create(output).unwrap();
     for d in [3, 16] {
         let mut rng = ChaCha8Rng::seed_from_u64(d as u64);
-        let x = Array2::from_shape_fn((1_000_000, d), |_| rng.gen::<f64>());
-        let q = Array2::from_shape_fn((64, d), |_| rng.gen::<f64>());
+        let x = Array2::from_shape_fn((1_000_000, d), |_| rng.random::<f64>());
+        let q = Array2::from_shape_fn((64, d), |_| rng.random::<f64>());
         let y = Array2::zeros((1000, 1));
         let dir = tempfile::TempDir::new().unwrap();
         let mut raw =

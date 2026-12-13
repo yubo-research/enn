@@ -1,13 +1,9 @@
-use crate::distance::l2_sq_f32;
+pub use crate::distance::dist;
 use crate::error::BpannError;
 use crate::index::split::weighted_mean;
 use crate::index::tree::Tree;
 
 const MAX_DEPTH: usize = 64;
-
-pub fn dist(a: &[f32], b: &[f32]) -> f32 {
-    l2_sq_f32(a, b).sqrt()
-}
 
 impl Tree {
     pub fn fill_blocks(
@@ -41,7 +37,9 @@ impl Tree {
 
     pub fn page_centroid(&self, page: u32) -> Vec<f32> {
         let s = &self.store;
-        let points: Vec<&[f32]> = s.block(page).chunks_exact(s.num_dim()).collect();
+        let mut buf = Vec::new();
+        let block = s.view_block(page, &mut buf);
+        let points: Vec<&[f32]> = block.chunks_exact(s.num_dim()).collect();
         let weights: Vec<f64> = if s.is_leaf(page) {
             vec![1.0; points.len()]
         } else {
@@ -55,7 +53,7 @@ impl Tree {
             let d = self.store.num_dim();
             return self
                 .store
-                .block(page)
+                .block_current(page)
                 .chunks_exact(d)
                 .map(|row| dist(row, centroid))
                 .fold(0.0, f32::max);
@@ -64,7 +62,7 @@ impl Tree {
             return f32::INFINITY;
         }
         let kids = self.store.ids(page).to_vec();
-        let cents = self.store.block(page).to_vec();
+        let cents = self.store.block_current(page).to_vec();
         let mut r = 0.0f32;
         for (c, &child) in cents.chunks_exact(self.store.num_dim()).zip(&kids) {
             let rc = self.subtree_radius(child, c, depth + 1);
@@ -75,33 +73,12 @@ impl Tree {
     }
 
     pub fn scale_rows(&mut self, ratio: &[f64]) {
-        let dim = ratio.len().max(1);
         let maximum = ratio.iter().copied().fold(0.0f64, f64::max);
-        let grow = maximum as f32;
         self.coordinate_relative_error =
             (1.0 + self.coordinate_relative_error) * (1.0 + 4.0 * f32::EPSILON as f64) - 1.0;
         self.coordinate_absolute_error =
             self.coordinate_absolute_error * maximum + f32::MIN_POSITIVE as f64;
-        for page in 0..self.num_pages() as u32 {
-            for row in self.store.block_mut(page).chunks_mut(dim) {
-                for (v, &r) in row.iter_mut().zip(ratio) {
-                    *v = (f64::from(*v) * r) as f32;
-                }
-            }
-            let r = self.store.radius(page);
-            self.store.set_radius(page, r * grow);
-        }
-        self.refresh_radii();
-    }
-
-    fn refresh_radii(&mut self) {
-        if !self.rows_cached || self.num_pages() == 0 {
-            return;
-        }
-        let root = self.header.root_page_id;
-        let centroid = self.page_centroid(root);
-        let radius = self.subtree_radius(root, &centroid, 0);
-        self.store.set_radius(root, radius);
+        self.store.push_frame(ratio);
     }
 
     pub(crate) fn recount(&mut self) -> bool {

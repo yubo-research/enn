@@ -1,10 +1,10 @@
+pub use crate::search_indexed_and_pending;
 use ndarray::Array2;
 use rayon::prelude::*;
 
-use crate::backend::BpannBackend;
 use crate::error::BpannError;
-use crate::index::MmapSearchStore;
-use crate::merge::{find_query_train_id, merge_topk_precomputed_dist_with_self};
+use crate::index::{IncrementalIndex, MmapSearchStore};
+use crate::merge::{find_query_train_id, merge_topk_precomputed_dist_with_self, resolve_self_id};
 use crate::mmap_store::MmapColumnStore;
 
 pub struct SearchPendingArgs<'a> {
@@ -26,16 +26,9 @@ fn merge_pending(
     pool_k: usize,
     exclude_nearest: bool,
 ) -> Vec<(u32, f64)> {
-    let self_id = if exclude_nearest {
-        let zero = leg_a
-            .iter()
-            .chain(leg_b.iter())
-            .find(|(_, d)| *d <= 1e-15)
-            .map(|(id, _)| *id);
-        zero.or_else(|| find_query_train_id(train_x, query_buf))
-    } else {
-        None
-    };
+    let self_id = resolve_self_id(exclude_nearest, leg_a.iter().chain(leg_b), || {
+        find_query_train_id(train_x, query_buf)
+    });
     merge_topk_precomputed_dist_with_self(leg_a, leg_b, k_eff, pool_k, exclude_nearest, self_id)
 }
 
@@ -72,8 +65,9 @@ fn pending_topk(
         .collect())
 }
 
-pub fn search_indexed_and_pending(
-    backend: &BpannBackend,
+pub(crate) fn search_index_and_pending_rows(
+    index: &IncrementalIndex,
+    train_x: &MmapColumnStore,
     query_rows: &[Vec<f64>],
     dist2s: &mut Array2<f64>,
     indices: &mut Array2<i64>,
@@ -88,7 +82,7 @@ pub fn search_indexed_and_pending(
         x_scale: x_scale_vec,
         num_dim: _,
     } = args;
-    let indexed = backend.index.indexed_rows;
+    let indexed = index.indexed_rows;
     let pending_start = indexed;
     let has_pending = pending_start < total;
     let index_k = if exclude_nearest {
@@ -96,7 +90,6 @@ pub fn search_indexed_and_pending(
     } else {
         k_eff
     };
-    let train_x = &backend.train_x;
     let per_query: Vec<(Vec<f64>, Vec<i64>)> = query_rows
         .par_iter()
         .map(|query_buf| {
@@ -106,7 +99,7 @@ pub fn search_indexed_and_pending(
                 x_scale: x_scale_vec,
             };
 
-            let leg_a = if let Some(tree) = backend.index.tree.as_ref().filter(|_| indexed > 0) {
+            let leg_a = if let Some(tree) = index.tree.as_ref().filter(|_| indexed > 0) {
                 crate::index::tree_search::search_tree_refined(
                     tree,
                     query_buf,
@@ -151,11 +144,19 @@ pub fn search_indexed_and_pending(
             (dist_row, idx_row)
         })
         .collect();
-    for (q, (dist_row, idx_row)) in per_query.into_iter().enumerate() {
-        for j in 0..k_eff {
-            dist2s[[q, j]] = dist_row[j];
-            indices[[q, j]] = idx_row[j];
+    fill_neighbor_rows(dist2s, indices, per_query);
+    Ok(())
+}
+
+pub(crate) fn fill_neighbor_rows(
+    dist2s: &mut Array2<f64>,
+    indices: &mut Array2<i64>,
+    rows: Vec<(Vec<f64>, Vec<i64>)>,
+) {
+    for (q, (dist_row, idx_row)) in rows.into_iter().enumerate() {
+        for (j, (d, i)) in dist_row.into_iter().zip(idx_row).enumerate() {
+            dist2s[[q, j]] = d;
+            indices[[q, j]] = i;
         }
     }
-    Ok(())
 }

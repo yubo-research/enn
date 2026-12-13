@@ -6,13 +6,15 @@ use crate::error::ENNError;
 use crate::morbo_trust_region::{MorboTRSettings, Rescalarize};
 use crate::optimizer::Optimizer;
 use crate::strategy::Strategy;
-use crate::surrogate::{ENNSurrogateConfig, Surrogate, SurrogatePrediction};
+use crate::distribution::ENNDistribution;
+use crate::likelihood::Likelihood;
+use crate::surrogate::{ENNSurrogateConfig, Surrogate};
 use crate::trust_region::TRLengthConfig;
 use crate::trust_region_config::TrustRegionConfig;
 use approx::relative_eq;
 use ndarray::{array, Array1, Array2, Array3, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, SeedableRng};
 
 struct TieSurrogate {
     sample_value: f64,
@@ -26,25 +28,28 @@ impl Surrogate for TieSurrogate {
         _x: &ArrayView2<f64>,
         _y: &ArrayView2<f64>,
         _yvar: Option<&ArrayView2<f64>>,
-        _rng: &mut dyn RngCore,
+        _rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         Ok(())
     }
 
-    fn predict(&self, x: &ArrayView2<f64>) -> Result<SurrogatePrediction, ENNError> {
+    fn predict(&self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
         let n = x.nrows();
         let m = 2usize;
-        Ok(SurrogatePrediction {
-            mu: Array2::from_elem((n, m), self.mu),
-            se: Array2::from_elem((n, m), self.se),
-        })
+        ENNDistribution::new(
+            vec![Likelihood::Gaussian; m],
+            Array2::from_elem((n, m), self.mu).into_dyn(),
+            Array2::from_elem((n, m), self.se).into_dyn(),
+            Array2::zeros((n, m)).into_dyn(),
+            None,
+        )
     }
 
     fn sample(
         &self,
         x: &ArrayView2<f64>,
         num_samples: usize,
-        _rng: &mut dyn RngCore,
+        _rng: &mut dyn Rng,
     ) -> Result<Array3<f64>, ENNError> {
         let n = x.nrows();
         let m = 2usize;
@@ -60,7 +65,7 @@ impl Surrogate for TieSurrogate {
         _x_new: &ArrayView2<f64>,
         _y_new: &ArrayView2<f64>,
         _yvar_new: Option<&ArrayView2<f64>>,
-        _rng: &mut dyn RngCore,
+        _rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
         Err(ENNError::InvalidParameter(
             "fit_append not supported".into(),
@@ -80,12 +85,6 @@ impl Surrogate for TieSurrogate {
     }
     fn observations_y(&self) -> Result<Option<Array2<f64>>, ENNError> {
         Ok(None)
-    }
-    fn naturalize_observations_y(&self, y_warped: Array2<f64>) -> Array2<f64> {
-        y_warped
-    }
-    fn warp_observations_y(&self, y: &ArrayView2<f64>) -> Result<Array2<f64>, ENNError> {
-        Ok(y.to_owned())
     }
     fn observations_x(&self) -> Result<Option<Array2<f64>>, ENNError> {
         Ok(None)
@@ -120,7 +119,10 @@ fn morbo_optimizer_scalarize_ready(seed: u64) -> Optimizer {
     let y_inc = array![2.0, 1.0];
     let morbo = opt.trust_region_mut().morbo_mut().expect("morbo tr");
     morbo.set_num_arms(2);
-    morbo.update(&y_fit.view(), &y_inc.view()).unwrap();
+    morbo.update_ranges_incremental(&y_fit.view()).unwrap();
+    morbo
+        .update_incumbent_only(&y_inc.view(), y_fit.nrows())
+        .unwrap();
     opt
 }
 
@@ -342,7 +344,7 @@ fn kiss_tie_surrogate_type() {
     };
     let x = array![[0.0, 0.0]];
     let pred = sur.predict(&x.view()).unwrap();
-    assert_eq!(pred.mu.nrows(), 1);
+    assert_eq!(pred.latent_mean().shape(), &[1, 2]);
 }
 
 #[test]
@@ -354,7 +356,7 @@ fn morbo_ranges_natural_under_y_bounds_match_y_obs_sync() {
     cfg.surrogate = SurrogateConfig::ENN(ENNSurrogateConfig {
         k: crate::NeighborCount::new(3).unwrap(),
         fit_samples: crate::FitSamples::draw(4, 4).unwrap(),
-        y_bounds: Some(array![[0.0, 1.0], [0.0, 1.0]]),
+        families: Some(vec![crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap(), crate::likelihood::Likelihood::censored(0.0, 1.0).unwrap()]),
         ..ENNSurrogateConfig::new(crate::layout::EnnLayout::new(dir.path(), false).unwrap())
     });
     cfg.trust_region = TrustRegionConfig::Morbo(MorboTRSettings {

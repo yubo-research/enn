@@ -1,11 +1,14 @@
 use rand::seq::index::sample;
-use rand::Rng;
+use rand::RngExt;
 use std::sync::Arc;
 
 use crate::error::ENNError;
 use crate::fit_samples::ScaleSearch;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
+
+pub const COUNT_TEMPERATURE_GRID: [f64; 5] = [0.1, 0.3, 1.0, 3.0, 10.0];
+pub const COUNT_TAU_GRID: [f64; 6] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0];
 
 pub struct ENNFitter {
     pub(crate) k: i32,
@@ -25,20 +28,28 @@ impl ENNFitter {
         self.params = Some(params);
     }
 
-    pub(crate) fn build_random_param_candidates<R: Rng>(
+    pub(crate) fn build_random_param_candidates<R: RngExt>(
         &self,
         num_random: usize,
         infer_aleatoric_variance: bool,
+        infer_prior_precision: bool,
         rng: &mut R,
     ) -> Result<Vec<ENNParams>, ENNError> {
         let log_min = -3.0;
         let log_max = 3.0;
         let epi: Vec<f64> = (0..num_random)
-            .map(|_| 10f64.powf(rng.gen_range(log_min..=log_max)))
+            .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
             .collect();
         let ale: Vec<f64> = if infer_aleatoric_variance {
             (0..num_random)
-                .map(|_| 10f64.powf(rng.gen_range(log_min..=log_max)))
+                .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
+                .collect()
+        } else {
+            vec![0.0; num_random]
+        };
+        let tau: Vec<f64> = if infer_prior_precision {
+            (0..num_random)
+                .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
                 .collect()
         } else {
             vec![0.0; num_random]
@@ -46,7 +57,8 @@ impl ENNFitter {
         let paramss: Vec<ENNParams> = epi
             .iter()
             .zip(ale.iter())
-            .filter_map(|(&e, &a)| ENNParams::new(self.k, e, a).ok())
+            .zip(tau.iter())
+            .filter_map(|((&e, &a), &t)| ENNParams::new(self.k, e, a).ok()?.with_tau(t).ok())
             .collect();
         if paramss.is_empty() {
             return ENNParams::new(self.k, 1.0, 0.0)
@@ -58,7 +70,24 @@ impl ENNFitter {
         Ok(paramss)
     }
 
-    fn commit_ask<R: Rng>(
+    pub(crate) fn count_param_candidates<R: RngExt>(
+        &self,
+        num_random: usize,
+        rng: &mut R,
+    ) -> Result<Vec<ENNParams>, ENNError> {
+        (0..num_random.max(1))
+            .map(|_| {
+                let epi = 10f64.powf(rng.random_range(-3.0..=3.0));
+                let ale = COUNT_TEMPERATURE_GRID[rng.random_range(0..COUNT_TEMPERATURE_GRID.len())];
+                let tau = COUNT_TAU_GRID[rng.random_range(0..COUNT_TAU_GRID.len())];
+                ENNParams::new(self.k, epi, ale)
+                    .and_then(|p| p.with_tau(tau))
+                    .map_err(|e| ENNError::InvalidParameter(e.to_string()))
+            })
+            .collect()
+    }
+
+    fn commit_ask<R: RngExt>(
         &mut self,
         model: &EpistemicNearestNeighbors,
         best: ENNParams,
@@ -72,7 +101,7 @@ impl ENNFitter {
                 &best,
                 num_fit_samples,
                 rng,
-                false,
+                crate::likelihood::Uncertainty::Total,
             )?))
         } else {
             None
@@ -82,7 +111,7 @@ impl ENNFitter {
         Ok(best)
     }
 
-    pub fn ask<R: Rng>(
+    pub fn ask<R: RngExt>(
         &mut self,
         model: &EpistemicNearestNeighbors,
         search: &ScaleSearch,
@@ -98,12 +127,20 @@ impl ENNFitter {
             })?;
             return self.commit_ask(model, best, num_fit_samples, rng, affine_calibrate);
         }
-        let mut paramss = self.build_random_param_candidates(
-            search.num_fit_candidates.get(),
-            search.infer_aleatoric_variance,
-            rng,
-        )?;
-        if let Some(warm) = warm {
+        let all_counts = model.families().iter().all(|f| !f.is_closed_form());
+        let mut paramss = if all_counts {
+            self.count_param_candidates(search.num_fit_candidates.get(), rng)?
+        } else {
+            self.build_random_param_candidates(
+                search.num_fit_candidates.get(),
+                search.infer_aleatoric_variance,
+                search.infer_prior_precision,
+                rng,
+            )?
+        };
+        if let (true, Some(warm)) = (all_counts, warm.as_ref()) {
+            paramss.push(warm.clone().with_calibrator(None));
+        } else if let Some(warm) = warm {
             let warm_params = ENNParams::new(
                 self.k,
                 warm.epistemic_variance_scale,
@@ -113,6 +150,13 @@ impl ENNFitter {
                     0.0
                 },
             )
+            .and_then(|p| {
+                p.with_tau(if search.infer_prior_precision {
+                    warm.tau
+                } else {
+                    0.0
+                })
+            })
             .map_err(|e| ENNError::InvalidParameter(format!("Invalid warm-start params: {e}")))?;
             paramss.push(warm_params);
         }
@@ -203,6 +247,32 @@ mod tests {
     }
 
     #[test]
+    fn affine_scale_matches_loo_residuals_against_total_se() {
+        // Aleatoric-dominated params: c must make the calibrated *total* se match the
+        // leave-one-out residuals, because c rescales both epistemic and aleatoric se.
+        let train_x = array![[0.0], [0.1], [0.2], [0.3], [0.4], [0.5], [0.6], [0.7]];
+        let train_y = array![[0.3], [-0.2], [0.5], [0.1], [0.9], [0.2], [1.1], [0.6]];
+        let model = crate::test_helpers::test_model(train_x.clone(), train_y.clone(), None, false);
+        let n = model.len();
+        let best = ENNParams::new(2, 0.01, 3.0).unwrap();
+        let p = ENNFitter::new(2)
+            .commit_ask(&model, best, n, &mut StdRng::seed_from_u64(0), true)
+            .unwrap();
+        let flags = crate::params::PosteriorFlags::new().with_exclude_nearest(true);
+        let post = model.posterior(&train_x.view(), &p, &flags).unwrap();
+        let rms = |v: Vec<f64>| (v.iter().map(|e| e * e).sum::<f64>() / v.len() as f64).sqrt();
+        let resid: Vec<f64> = post
+            .latent_mean()
+            .iter()
+            .zip(train_y.iter())
+            .map(|(m, y)| y - m)
+            .collect();
+        let se_total = post.latent_se(crate::likelihood::Uncertainty::Total);
+        let (r, s) = (rms(resid), rms(se_total.iter().copied().collect()));
+        assert!((r - s).abs() < 1e-9 * r.max(1.0), "rms resid {r} != rms total se {s}");
+    }
+
+    #[test]
     fn ask_returns_defaults_when_num_obs_lt_2() {
         let train_x = array![[0.0, 0.0]];
         let train_y = array![[0.0]];
@@ -227,8 +297,87 @@ mod tests {
         let fitter = ENNFitter::new(2);
         let mut rng = StdRng::seed_from_u64(0);
         let cands = fitter
-            .build_random_param_candidates(3, true, &mut rng)
+            .build_random_param_candidates(3, true, false, &mut rng)
             .unwrap();
         assert_eq!(cands.len(), 3);
+        assert!(cands.iter().all(|p| p.tau == 0.0));
+    }
+
+    #[test]
+    fn candidates_keep_scales_and_zero_tau_unless_prior_is_inferred() {
+        let fitter = ENNFitter::new(2);
+        let mut off_rng = StdRng::seed_from_u64(5);
+        let mut on_rng = StdRng::seed_from_u64(5);
+        let off = fitter
+            .build_random_param_candidates(20, true, false, &mut off_rng)
+            .unwrap();
+        let on = fitter
+            .build_random_param_candidates(20, true, true, &mut on_rng)
+            .unwrap();
+        assert!(off.iter().all(|p| p.tau == 0.0));
+        assert!(on.iter().all(|p| (1e-3..=1e3).contains(&p.tau)));
+        for (p, q) in off.iter().zip(&on) {
+            assert_eq!(p.epistemic_variance_scale, q.epistemic_variance_scale);
+            assert_eq!(p.aleatoric_variance_scale, q.aleatoric_variance_scale);
+        }
+    }
+
+    #[test]
+    fn ask_keeps_warm_tau_only_when_prior_is_inferred() {
+        let train_x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 0.5]];
+        let train_y = array![[0.1], [-0.2], [0.3], [-0.1], [0.0]];
+        let model = crate::test_helpers::test_model(train_x, train_y, None, false);
+        let warm = ENNParams::new(2, 2.5, 0.1).unwrap().with_tau(4.0).unwrap();
+        let mut carried = false;
+        for seed in 0..30 {
+            let mut fitter = ENNFitter::new(2);
+            let mut rng = StdRng::seed_from_u64(seed);
+            let off = fitter
+                .ask(
+                    &model,
+                    &crate::fit_samples::test_search(4, 6, false),
+                    Some(&warm),
+                    &mut rng,
+                )
+                .unwrap();
+            assert_eq!(off.tau, 0.0);
+            let mut search = crate::fit_samples::test_search(4, 6, false);
+            search.infer_prior_precision = true;
+            let on = ENNFitter::new(2)
+                .ask(
+                    &model,
+                    &search,
+                    Some(&warm),
+                    &mut StdRng::seed_from_u64(seed),
+                )
+                .unwrap();
+            assert!(on.tau.is_finite() && on.tau >= 0.0);
+            carried |= on.tau == 4.0;
+        }
+        assert!(carried, "warm-start tau was never selected");
+    }
+
+    #[test]
+    fn count_models_search_temperature_and_prior_grids() {
+        let fitter = ENNFitter::new(4);
+        let cands = fitter.count_param_candidates(30, &mut StdRng::seed_from_u64(2)).unwrap();
+        assert_eq!(cands.len(), 30);
+        for p in &cands {
+            assert!(COUNT_TEMPERATURE_GRID.contains(&p.aleatoric_variance_scale));
+            assert!(COUNT_TAU_GRID.contains(&p.tau));
+            assert!((1e-3..=1e3).contains(&p.epistemic_variance_scale));
+        }
+        let x = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| i as f64 / 40.0);
+        let y = x.mapv(|v| (4.0 * v).floor());
+        let fams = Some(vec![crate::likelihood::Likelihood::Poisson]);
+        let model = crate::test_helpers::test_model_with(false, |layout| {
+            EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, fams).unwrap()
+        });
+        let search = crate::fit_samples::test_search(20, 8, false);
+        let p = ENNFitter::new(4)
+            .ask(&model, &search, None, &mut StdRng::seed_from_u64(3))
+            .unwrap();
+        assert!(COUNT_TEMPERATURE_GRID.contains(&p.aleatoric_variance_scale));
+        assert!(COUNT_TAU_GRID.contains(&p.tau));
     }
 }

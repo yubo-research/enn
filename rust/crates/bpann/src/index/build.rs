@@ -4,6 +4,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
+pub use crate::index::header::IndexHeader;
 use crate::index::kmeans::{PartitionNode, PartitionTree};
 use crate::index::page::{write_pages_index, Page};
 use crate::index::persist_atomic::skip_edges_bytes;
@@ -11,15 +12,6 @@ use crate::tuning::current_tuning;
 
 pub const DEFAULT_LEAF_CAPACITY: usize = 32;
 pub const DEFAULT_SKIP_NEIGHBORS: usize = 3;
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct IndexHeader {
-    pub num_dim: usize,
-    pub indexed_rows: usize,
-    pub root_page_id: u32,
-    pub leaf_capacity: usize,
-    pub skip_neighbors: usize,
-}
 
 #[derive(Clone)]
 pub struct BpannIndex {
