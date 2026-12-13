@@ -8,9 +8,7 @@ use serde::{Deserialize, Serialize};
 mod confirm;
 mod state;
 use confirm::{gain_z, MetricFit, PrevFit};
-pub(crate) use state::{
-    AutoMetricState, METRIC_STATE_FILE, RESERVOIR_ROWS_FILE, RESERVOIR_STATE_FILE,
-};
+pub(crate) use state::AutoMetricState;
 
 pub const AUTO_MIN_HELDOUT_GAIN: f64 = 0.0;
 pub const AUTO_SWITCH_Z: f64 = 3.0;
@@ -329,7 +327,7 @@ impl AutoMetric {
         let m = self.rows.num_outputs();
         let fit = self
             .rows
-            .with_x_slice(|x| fit_metric(x, n, d, self.rows.y(), m, AUTO_K, &self.tied))?;
+            .with_x_slice(|x| fit_metric(x, n, d, self.rows.y(), m, AUTO_K, &self.tied))??;
         let (gain, se) = (fit.gain, fit.se);
         self.heldout_gain = Some(gain);
         self.gain_se = Some(se);
@@ -381,7 +379,7 @@ impl AutoMetric {
         for i in 0..n {
             let xr = &x[i * self.rows.num_dim()..(i + 1) * self.rows.num_dim()];
             let yr = &y[i * self.rows.num_outputs()..(i + 1) * self.rows.num_outputs()];
-            self.rows.push_row(xr, yr);
+            self.rows.push_row(xr, yr)?;
         }
         if self.num_seen() >= self.next_refit {
             return self.refit();
@@ -536,11 +534,11 @@ mod tests {
         metric.configure(None, None, Some(200)).unwrap();
         let (x, y) = one_axis_stream(300, 0);
         for i in 0..300 {
-            metric.rows.push_row(&x[3 * i..3 * i + 3], &y[i..i + 1]);
+            metric.rows.push_row(&x[3 * i..3 * i + 3], &y[i..i + 1]).unwrap();
         }
         metric.learned = learned;
         metric.prev_fit = Some(prev);
-        let fit = fit_metric(metric.rows.x(), 200, 3, metric.rows.y(), 1, AUTO_K, &[]).unwrap();
+        let fit = fit_metric(&metric.rows.x().unwrap(), 200, 3, metric.rows.y(), 1, AUTO_K, &[]).unwrap();
         (metric, fit)
     }
 

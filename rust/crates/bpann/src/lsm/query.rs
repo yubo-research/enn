@@ -201,7 +201,7 @@ fn execute_batched_reads(
         return Ok(());
     }
     let (disk_pages, mem_pages) = split_unique_pages(runs, requests);
-    let max_page = runs.iter().map(|r| r.layout.page_bytes).max().unwrap_or(4096);
+    let max_page = runs.iter().map(|r| r.layout.page_bytes).max().unwrap_or(crate::page::FORMAT_PAGE_BYTES);
     let mut buf = vec![0u8; max_page];
     let mut q_row = vec![0.0f64; queries.ncols()];
     let mut scratch = LeafScratch::new(search_ctx.layout.num_dim, search_ctx.layout.num_metrics);
@@ -325,7 +325,7 @@ pub fn search_batch(
     };
     let inv_scale = ctx.metric.inv_scale();
     let mut tops: Vec<TopK> = (0..n_query).map(|_| TopK::new(pool_k)).collect();
-    let exact = total_rows <= crate::lsm::profile::exact_scan_rows(ctx.layout.num_dim);
+    let exact = crate::lsm::profile::use_exact_scan(total_rows, ctx.layout.num_dim);
     let stores = (ctx.train_x, ctx.train_y);
     let metric = ctx.metric;
     if exact {

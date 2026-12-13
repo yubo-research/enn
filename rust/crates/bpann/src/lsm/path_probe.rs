@@ -7,11 +7,10 @@ use crate::lsm::run::LsmRun;
 use crate::lsm::LsmKdIndex;
 
 const QUERIES: usize = 2_000;
-const IO_PAGE: usize = 4_096;
 
 fn page_count(key: usize) -> usize {
     let range = LsmRun::node_page_range(key);
-    range.len.div_ceil(IO_PAGE)
+    range.len.div_ceil(crate::page::FORMAT_PAGE_BYTES)
 }
 
 fn path_pages(run: &LsmRun, x: &[f64], inv: &[f64]) -> BTreeSet<usize> {

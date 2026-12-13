@@ -46,7 +46,7 @@ mod tests {
     fn resident_bytes() -> usize {
         let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
         let pages: usize = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
-        pages * 4096
+        pages * crate::page::os_page_bytes()
     }
 
     #[test]

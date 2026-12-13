@@ -64,7 +64,7 @@ impl EpistemicNearestNeighbors {
                 Some(rows) => rows,
                 None => self.stored_rows(&state.slots, true)?,
             };
-            metric.restore_reservoir(&state, &x, &y);
+            metric.restore_reservoir(&state, &x, &y)?;
             from = state.num_seen;
         }
         let chunk = super::stats_chunk_rows(self.num_dim);
@@ -72,7 +72,7 @@ impl EpistemicNearestNeighbors {
             let end = (start + chunk).min(self.num_obs);
             let indices: Vec<usize> = (start..end).collect();
             let (x, y) = self.stored_rows(&indices, false)?;
-            metric.replay_rows(&x, &y, indices.len());
+            metric.replay_rows(&x, &y, indices.len())?;
         }
         match from {
             0 if self.num_obs > 0 => metric.save_reservoir(self.layout.work_dir()),

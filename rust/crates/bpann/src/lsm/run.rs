@@ -15,7 +15,6 @@ pub use crate::lsm::node_id::{
 };
 pub use crate::lsm::advise::{
     advise_writeback, advise_writeback_range, fadvise_dontneed, fadvise_random, fadvise_willneed, prefetch_file, Readahead,
-    WRITEBACK_PAGE,
 };
 
 #[repr(C)]

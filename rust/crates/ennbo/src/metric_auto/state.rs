@@ -2,17 +2,16 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use ennbo_bpann::{bpann_read_json, bpann_write_json};
 use serde::{Deserialize, Serialize};
 
 use super::{AutoMetric, MetricCounters, PrevFit};
 use crate::error::ENNError;
 use crate::reservoir::ReservoirState;
 
-pub(crate) const METRIC_STATE_FILE: &str = "metric_state.json";
-pub(crate) const RESERVOIR_STATE_FILE: &str = "metric_reservoir.json";
-pub(crate) const RESERVOIR_ROWS_FILE: &str = "metric_reservoir_rows.bin";
-pub(crate) const RESERVOIR_LIVE_FILE: &str = "metric_reservoir_live.bin";
+use crate::store_files::{
+    METRIC_STATE_FILE, RESERVOIR_LIVE_FILE, RESERVOIR_ROWS_FILE, RESERVOIR_STATE_FILE,
+};
+use crate::store_files::{read_sidecar, write_sidecar};
 pub(crate) const RESERVOIR_SAVE_PERIODS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,13 +30,9 @@ pub(crate) struct AutoMetricState {
     prev_fit: Option<PrevFit>,
 }
 
-fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
-}
-
 impl AutoMetricState {
     pub(crate) fn load(work_dir: &Path) -> Result<Option<Self>, ENNError> {
-        bpann_read_json(&work_dir.join(METRIC_STATE_FILE)).map_err(file_error)
+        read_sidecar(work_dir, METRIC_STATE_FILE)
     }
 }
 
@@ -54,7 +49,7 @@ impl AutoMetric {
             learned: Some(self.learned),
             prev_fit: self.prev_fit.clone(),
         };
-        bpann_write_json(&work_dir.join(METRIC_STATE_FILE), &state).map_err(file_error)
+        write_sidecar(work_dir, METRIC_STATE_FILE, &state)
     }
 
     pub(crate) fn save_reservoir_if_due(&mut self, work_dir: &Path) -> Result<(), ENNError> {
@@ -88,8 +83,7 @@ impl AutoMetric {
         ennbo_bpann::lsm::advise::fadvise_dontneed(&file, 0, 0);
         drop(file);
         std::fs::rename(&staged, &rows_path).map_err(io_err)?;
-        bpann_write_json(&work_dir.join(RESERVOIR_STATE_FILE), &self.rows.state())
-            .map_err(file_error)?;
+        write_sidecar(work_dir, RESERVOIR_STATE_FILE, &self.rows.state())?;
         self.saved_seen = self.rows.num_seen();
         Ok(())
     }
@@ -109,15 +103,14 @@ impl AutoMetric {
         work_dir: &Path,
         num_rows: usize,
     ) -> Option<ReservoirState> {
-        let state: ReservoirState = bpann_read_json(&work_dir.join(RESERVOIR_STATE_FILE))
-            .ok()
-            .flatten()?;
+        let state: ReservoirState = read_sidecar(work_dir, RESERVOIR_STATE_FILE).ok().flatten()?;
         self.rows.fits(&state, num_rows).then_some(state)
     }
 
-    pub(crate) fn restore_reservoir(&mut self, state: &ReservoirState, x: &[f64], y: &[f64]) {
-        self.rows.restore(state, x, y);
+    pub(crate) fn restore_reservoir(&mut self, state: &ReservoirState, x: &[f64], y: &[f64]) -> Result<(), ENNError> {
+        self.rows.restore(state, x, y)?;
         self.saved_seen = state.num_seen;
+        Ok(())
     }
 
     pub(crate) fn apply_policy(&mut self, state: &AutoMetricState) -> Result<(), ENNError> {
@@ -128,12 +121,13 @@ impl AutoMetric {
         )
     }
 
-    pub(crate) fn replay_rows(&mut self, x: &[f64], y: &[f64], n: usize) {
+    pub(crate) fn replay_rows(&mut self, x: &[f64], y: &[f64], n: usize) -> Result<(), ENNError> {
         let (d, m) = (self.rows.num_dim(), self.rows.num_outputs());
         for i in 0..n {
             self.rows
-                .push_row(&x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m]);
+                .push_row(&x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m])?;
         }
+        Ok(())
     }
 
     pub(crate) fn restore_scale(&mut self, x_scale: &[f64]) {
@@ -228,17 +222,17 @@ mod tests {
         live.configure(None, None, Some(4)).ok();
         replayed.configure(None, None, Some(4)).ok();
         live.observe(&x, &y, 20).unwrap();
-        replayed.replay_rows(&x, &y, 20);
-        assert_eq!(live.rows.x(), replayed.rows.x());
+        replayed.replay_rows(&x, &y, 20).unwrap();
+        assert_eq!(live.rows.x().unwrap(), replayed.rows.x().unwrap());
         assert_eq!(live.rows.y(), replayed.rows.y());
         assert_eq!(live.num_seen(), replayed.num_seen());
         let dir = TempDir::new().unwrap();
         let mut part = AutoMetric::new(2, 1, vec![], 1).unwrap();
         part.configure(None, None, Some(4)).ok();
-        part.replay_rows(&x[..6], &y[..3], 3);
+        part.replay_rows(&x[..6], &y[..3], 3).unwrap();
         part.save_reservoir_if_due(dir.path()).unwrap();
         assert!(part.saved_reservoir(dir.path(), 20).is_none());
-        part.replay_rows(&x[6..24], &y[3..12], 9);
+        part.replay_rows(&x[6..24], &y[3..12], 9).unwrap();
         part.save_reservoir_if_due(dir.path()).unwrap();
         assert!(part.saved_reservoir(dir.path(), 20).is_none());
         part.save_reservoir(dir.path()).unwrap();
@@ -252,9 +246,9 @@ mod tests {
             .flat_map(|&i| x[2 * i..2 * i + 2].to_vec())
             .collect();
         let ys: Vec<f64> = state.slots.iter().map(|&i| y[i]).collect();
-        resumed.restore_reservoir(&state, &xs, &ys);
-        resumed.replay_rows(&x[24..], &y[12..], 8);
-        assert_eq!(resumed.rows.x(), replayed.rows.x());
+        resumed.restore_reservoir(&state, &xs, &ys).unwrap();
+        resumed.replay_rows(&x[24..], &y[12..], 8).unwrap();
+        assert_eq!(resumed.rows.x().unwrap(), replayed.rows.x().unwrap());
         assert_eq!(resumed.rows.y(), replayed.rows.y());
         assert_eq!(resumed.num_seen(), replayed.num_seen());
     }
@@ -266,16 +260,16 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut live = AutoMetric::new(2, 1, vec![], 1).unwrap();
         live.configure(None, None, Some(4)).ok();
-        live.replay_rows(&x[..40], &y[..20], 20);
+        live.replay_rows(&x[..40], &y[..20], 20).unwrap();
         live.save_reservoir(dir.path()).unwrap();
         let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
         resumed.configure(None, None, Some(4)).ok();
         let state = resumed.saved_reservoir(dir.path(), 20).unwrap();
         let (xs, ys) = resumed.saved_reservoir_rows(dir.path(), &state).unwrap();
-        resumed.restore_reservoir(&state, &xs, &ys);
-        live.replay_rows(&x[40..], &y[20..], 10);
-        resumed.replay_rows(&x[40..], &y[20..], 10);
-        assert_eq!(resumed.rows.x(), live.rows.x());
+        resumed.restore_reservoir(&state, &xs, &ys).unwrap();
+        live.replay_rows(&x[40..], &y[20..], 10).unwrap();
+        resumed.replay_rows(&x[40..], &y[20..], 10).unwrap();
+        assert_eq!(resumed.rows.x().unwrap(), live.rows.x().unwrap());
         assert_eq!(resumed.rows.y(), live.rows.y());
         let mut stale = state.clone();
         stale.num_seen += 1;

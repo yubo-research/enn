@@ -38,6 +38,21 @@ pub const fn exact_scan_rows(num_dim: usize) -> usize {
     EXACT_SCAN_COORDS / if num_dim > 0 { num_dim } else { 1 }
 }
 
+pub const EXACT_SCAN_ENV: &str = "ENN_EXACT_SCAN";
+
+pub fn exact_scan_choice(mode: Option<&str>, total_rows: usize, num_dim: usize) -> bool {
+    match mode {
+        Some("always") => true,
+        Some("never") => false,
+        _ => total_rows <= exact_scan_rows(num_dim),
+    }
+}
+
+pub fn use_exact_scan(total_rows: usize, num_dim: usize) -> bool {
+    let mode = std::env::var(EXACT_SCAN_ENV).ok();
+    exact_scan_choice(mode.as_deref(), total_rows, num_dim)
+}
+
 pub const fn mem_row_bytes(num_dim: usize, num_metrics: usize) -> usize {
     4 + 8 * (num_dim + num_metrics) + 8
 }
@@ -186,6 +201,16 @@ mod tests {
         assert_eq!(exact_scan_rows(3), 17_066);
         assert_eq!(exact_scan_rows(0), EXACT_SCAN_COORDS);
         assert!(exact_scan_rows(1_000) * 1_000 <= EXACT_SCAN_COORDS);
+    }
+
+    #[test]
+    fn exact_scan_mode_forces_either_path_and_defaults_to_the_threshold() {
+        let thr = exact_scan_rows(10);
+        assert!(exact_scan_choice(None, thr, 10));
+        assert!(!exact_scan_choice(None, thr + 1, 10));
+        assert!(exact_scan_choice(Some("always"), 1_000_000, 10));
+        assert!(!exact_scan_choice(Some("never"), 10, 10));
+        assert!(exact_scan_choice(Some("other"), thr, 10));
     }
 
     #[test]

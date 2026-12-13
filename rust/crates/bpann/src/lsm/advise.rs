@@ -55,8 +55,6 @@ pub fn fadvise_random(file: &File) {
     }
 }
 
-pub const WRITEBACK_PAGE: u64 = 4096;
-
 pub fn advise_writeback_range(file: &File, end: u64) {
     #[cfg(target_os = "linux")]
     {

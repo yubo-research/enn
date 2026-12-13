@@ -5,32 +5,10 @@ use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ENNError;
-use crate::layout::{EnnLayout, StoreType};
+use crate::store_files::{remove_store, Generation, STORE_IDENTITY_FILE};
+use crate::layout::EnnLayout;
 
-pub(crate) const STORE_IDENTITY_FILE: &str = "store_identity.json";
 const STORE_METADATA_FILE: &str = "metadata.json";
-
-pub(crate) const ORIGINAL_OUTPUTS_FILE: &str = "original_outputs.bin";
-
-pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
-    ennbo_bpann::bpann_remove_store(work_dir)
-        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
-    for name in [
-        ORIGINAL_OUTPUTS_FILE,
-        STORE_IDENTITY_FILE,
-        crate::metric_auto::METRIC_STATE_FILE,
-        crate::metric_auto::RESERVOIR_STATE_FILE,
-        crate::metric_auto::RESERVOIR_ROWS_FILE,
-    ] {
-        match std::fs::remove_file(work_dir.join(name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(ENNError::InvalidParameter(format!("remove {name}: {e}")));
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoreIdentity {
@@ -41,8 +19,8 @@ pub(crate) struct StoreIdentity {
     y_bounds: Vec<(Option<f64>, Option<f64>)>,
     #[serde(default = "committed_by_default")]
     committed: bool,
-    #[serde(default)]
-    pub(crate) store: StoreType,
+    #[serde(flatten)]
+    generation: Generation,
 }
 
 fn committed_by_default() -> bool {
@@ -100,7 +78,7 @@ impl StoreIdentity {
                 .map(|row| (finite(row[0]), finite(row[1])))
                 .collect(),
             committed: false,
-            store: layout.store(),
+            generation: Generation::fresh(),
         }
     }
 
@@ -123,7 +101,7 @@ impl StoreIdentity {
     }
 
     pub(crate) fn layout(&self, work_dir: PathBuf) -> Result<EnnLayout, ENNError> {
-        Ok(EnnLayout::new(work_dir, self.weighting)?.with_store(self.store))
+        EnnLayout::new(work_dir, self.weighting)
     }
 
     pub(crate) fn y_bounds(&self) -> Array2<f64> {
@@ -219,5 +197,17 @@ mod tests {
         assert_ne!(older, text);
         std::fs::write(&path, older).unwrap();
         assert!(holds_committed_store(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn identity_written_with_the_retired_store_field_still_loads() {
+        let dir = TempDir::new().unwrap();
+        identity(dir.path()).commit(dir.path()).unwrap();
+        let path = work_file(dir.path(), STORE_IDENTITY_FILE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let older = text.replacen(",\"generation\":", ",\"store\":\"LNN\",\"generation\":", 1);
+        assert_ne!(older, text);
+        std::fs::write(&path, older).unwrap();
+        assert_eq!(StoreIdentity::load(dir.path()).unwrap().num_dim, 1);
     }
 }

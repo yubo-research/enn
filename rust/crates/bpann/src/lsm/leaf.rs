@@ -2,7 +2,7 @@ use crate::lsm::quant;
 pub use crate::lsm::leaf_score::score_leaf;
 pub use crate::lsm::row_batch::RowBatch;
 
-pub const PAGE_SIZE: usize = 4096;
+pub const PAGE_SIZE: usize = crate::page::FORMAT_PAGE_BYTES;
 const MIN_LEAF_ROWS: usize = 64;
 const MIN_WIDE_LEAF_ROWS: usize = 16;
 const TARGET_MAX_LEAF_BYTES: usize = 44 * 1024;

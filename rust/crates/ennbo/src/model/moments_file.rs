@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ENNError;
 
-pub(crate) const Y_MOMENTS_FILE: &str = "y_moments.json";
+pub(crate) use crate::store_files::Y_MOMENTS_FILE;
+use crate::store_files::{read_sidecar, write_sidecar};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct YMoments {
@@ -20,14 +21,13 @@ impl YMoments {
     }
 
     pub(crate) fn load(work_dir: &Path, n: usize, num_metrics: usize) -> Option<Self> {
-        let saved: Self = ennbo_bpann::bpann_read_json(&work_dir.join(Y_MOMENTS_FILE)).ok().flatten()?;
+        let saved: Self = read_sidecar(work_dir, Y_MOMENTS_FILE).ok().flatten()?;
         let fits = saved.num_obs <= n && saved.y_sum.len() == num_metrics && saved.y_sumsq.len() == num_metrics;
         fits.then_some(saved)
     }
 
     pub(crate) fn save(&self, work_dir: &Path) -> Result<(), ENNError> {
-        ennbo_bpann::bpann_write_json(&work_dir.join(Y_MOMENTS_FILE), self)
-            .map_err(|e| ENNError::InvalidParameter(format!("y moments: {e}")))
+        write_sidecar(work_dir, Y_MOMENTS_FILE, self)
     }
 }
 

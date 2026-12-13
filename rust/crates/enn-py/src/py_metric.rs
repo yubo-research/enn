@@ -269,12 +269,13 @@ impl PyReservoir {
         self.inner.len()
     }
 
-    fn x<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+    fn x<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let len = self.__len__();
         let dim = self.inner.num_dim();
-        Array2::from_shape_vec((len, dim), self.inner.x().to_vec())
+        let rows = self.inner.x().map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Array2::from_shape_vec((len, dim), rows)
             .expect("shape")
-            .into_pyarray_bound(py)
+            .into_pyarray_bound(py))
     }
 
     fn y<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {

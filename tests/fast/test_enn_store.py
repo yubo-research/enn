@@ -3,7 +3,6 @@ import pytest
 
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_params import ENNParams, PosteriorFlags
-from enn.enn.enn_store import ENNStore, store_name
 from evals.harness.work_dirs import fresh_work_dir
 
 
@@ -14,13 +13,11 @@ def _data(n, d, seed=0):
     return x, y
 
 
-def test_lnn_is_the_only_store():
-    assert [s.value for s in ENNStore] == ["LNN"]
-    assert store_name(ENNStore.LNN) == "LNN"
-    assert store_name("LNN") == "LNN"
-    for gone in ("OLOGN", "O1", "O1F"):
-        with pytest.raises(ValueError):
-            store_name(gone)
+def test_the_store_type_option_is_gone(tmp_path):
+    x, y = _data(10, 2)
+    with pytest.raises(TypeError):
+        EpistemicNearestNeighbors(x, y, work_dir=tmp_path / "w", store="LNN")
+    assert not hasattr(EpistemicNearestNeighbors, "store")
 
 
 @pytest.mark.parametrize("weighting", [False, True])
@@ -30,7 +27,6 @@ def test_lnn_store_honors_weighting_and_predicts(weighting):
         x[:3500], y[:3500], work_dir=fresh_work_dir(), weighting=weighting
     )
     model.add(x[3500:], y[3500:])
-    assert model.store == ENNStore.LNN
     assert model.weighting == weighting
     params = ENNParams(
         k_num_neighbors=5, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1

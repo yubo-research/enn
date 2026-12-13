@@ -47,7 +47,7 @@ pub(crate) fn flush_bucket_writeback(
     for (_, w) in buckets.iter_mut() {
         w.flush().map_err(io_err)?;
         let len = w.get_ref().metadata().map_err(io_err)?.len();
-        let whole_pages = len - len % run::WRITEBACK_PAGE;
+        let whole_pages = len - len % crate::page::os_page_bytes() as u64;
         run::advise_writeback_range(w.get_ref(), whole_pages);
         run::fadvise_dontneed(w.get_ref(), 0, whole_pages);
     }

@@ -96,12 +96,12 @@ impl MmapColumnStore {
     }
 
     pub(crate) fn pretouch(&mut self) {
-        const PAGE: usize = 4096;
+        let page = crate::page::os_page_bytes();
         let len = self.mmap.len();
         let mut i = 0;
         while i < len {
             unsafe { std::ptr::write_volatile(self.mmap.as_mut_ptr().add(i), 0) };
-            i += PAGE;
+            i += page;
         }
     }
 
@@ -189,15 +189,15 @@ impl MmapColumnStore {
     }
 
     pub fn prefetch_rows(&self, rows: &mut Vec<u32>) {
-        const PAGE: usize = 4096;
+        let page = crate::page::os_page_bytes();
         const MAX_SPAN: usize = 128 << 10;
         rows.sort_unstable();
         rows.dedup();
         let rb = self.row_bytes();
         let mut span: Option<(usize, usize)> = None;
         for &r in rows.iter().filter(|&&r| (r as usize) < self.nrows) {
-            let start = r as usize * rb / PAGE * PAGE;
-            let end = ((r as usize + 1) * rb).div_ceil(PAGE) * PAGE;
+            let start = r as usize * rb / page * page;
+            let end = ((r as usize + 1) * rb).div_ceil(page) * page;
             span = match span {
                 Some((s, e)) if start <= e && end - s <= MAX_SPAN => Some((s, e.max(end))),
                 Some((s, e)) => {

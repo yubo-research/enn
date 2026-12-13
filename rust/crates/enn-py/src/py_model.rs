@@ -56,7 +56,7 @@ pub struct PyEpistemicNearestNeighbors {
 impl PyEpistemicNearestNeighbors {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, y_bounds=None, tied_dims=None, store="LNN"))]
+    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, y_bounds=None, tied_dims=None))]
     fn new(
         train_x: PyReadonlyArrayDyn<f64>,
         train_y: PyReadonlyArrayDyn<f64>,
@@ -65,15 +65,11 @@ impl PyEpistemicNearestNeighbors {
         weighting: bool,
         y_bounds: Option<PyReadonlyArray2<f64>>,
         tied_dims: Option<Vec<Vec<usize>>>,
-        store: &str,
     ) -> PyResult<Self> {
         let train_x = matrix_view("train_x", &train_x)?.to_owned();
         let train_y = matrix_view("train_y", &train_y)?.to_owned();
-        let store = ennbo::StoreType::parse(store)
-            .ok_or_else(|| PyValueError::new_err(format!("store must be LNN, got {store:?}")))?;
         let layout = ennbo::EnnLayout::new(work_dir, weighting)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .with_store(store);
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let y_bounds = y_bounds.map(|v| v.as_array().to_owned());
         let train_yvar = train_yvar
             .as_ref()
@@ -357,11 +353,6 @@ impl PyEpistemicNearestNeighbors {
     #[getter]
     fn weighting(&self) -> bool {
         self.inner.weighting()
-    }
-
-    #[getter]
-    fn store(&self) -> &'static str {
-        self.inner.layout().store().name()
     }
 
     #[getter]

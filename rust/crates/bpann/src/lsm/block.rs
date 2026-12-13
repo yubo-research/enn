@@ -1,5 +1,5 @@
 pub const BLOCK_MAX_BYTES: usize = 8192;
-pub const BLOCK_IO_PAGE: usize = 4096;
+pub const BLOCK_IO_PAGE: usize = crate::page::FORMAT_PAGE_BYTES;
 const WIDE_BIT: u32 = 1 << 26;
 pub const BLOCK_ALIGN: usize = 8;
 const FIXED_HEADER_BYTES: usize = 8;

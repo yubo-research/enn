@@ -100,6 +100,7 @@ pub mod reservoir;
 #[allow(missing_docs)]
 pub mod stats;
 
+pub(crate) mod store_files;
 pub(crate) mod store_identity;
 #[allow(missing_docs)]
 pub mod strategy;
@@ -178,7 +179,7 @@ pub use hash::normal_hash_batch_multi_seed;
 pub use hash::normal_hash_batch_multi_seed_fast;
 pub use hypervolume::hypervolume_2d_max;
 pub use incumbent_tracker::IncrementalIncumbentTracker;
-pub use layout::{EnnLayout, StoreType};
+pub use layout::EnnLayout;
 pub use model::EnnIndexAccess;
 pub use model::EnnRowAccess;
 pub use model::EpistemicNearestNeighbors;

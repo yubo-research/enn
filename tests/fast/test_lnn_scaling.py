@@ -251,20 +251,18 @@ def test_run_lnn_scaling_reports_io_and_finite_times(tmp_path, weighting) -> Non
         assert math.isfinite(rows[-1][key])
 
 
-def test_lnn_store_reopens_with_same_store_type(tmp_path) -> None:
+def test_lnn_store_reopens_with_all_rows(tmp_path) -> None:
     from enn.enn.enn_class import EpistemicNearestNeighbors
-    from enn.enn.enn_store import ENNStore
 
     rng = np.random.default_rng(7)
     x = rng.random((200, 4))
     y = (np.sin(2 * np.pi * x[:, :1])).reshape(-1, 1)
     model_dir = tmp_path / "lnn_reopen"
     model_dir.mkdir()
-    model = EpistemicNearestNeighbors(x, y, work_dir=model_dir, store=ENNStore.LNN)
+    model = EpistemicNearestNeighbors(x, y, work_dir=model_dir)
     model.persist_index_to_disk()
     del model
     reopened = EpistemicNearestNeighbors.open(model_dir)
-    assert reopened.store == ENNStore.LNN
     assert len(reopened) == 200
 
 

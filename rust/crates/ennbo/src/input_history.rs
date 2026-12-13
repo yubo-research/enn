@@ -3,7 +3,8 @@ use crate::input_history_disk::DiskInputs;
 use ndarray::{Array2, ArrayView2};
 use std::path::Path;
 
-pub(crate) use crate::store_identity::{remove_store, ORIGINAL_OUTPUTS_FILE};
+pub(crate) use crate::store_files::remove_store;
+pub(crate) use crate::store_files::ORIGINAL_OUTPUTS_FILE;
 
 pub struct InputHistory {
     disk: DiskInputs,

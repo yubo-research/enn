@@ -8,6 +8,7 @@ pub mod metric;
 pub mod mmap_store;
 pub mod observation;
 pub mod ordered;
+pub mod page;
 pub mod store_file;
 pub mod tuning;
 pub mod io_pacer;
