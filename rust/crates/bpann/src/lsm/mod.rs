@@ -226,10 +226,6 @@ impl LsmKdIndex {
             for rm in lvl {
                 let pn = self.index_dir.join(&rm.nodes_name);
                 let pl = self.index_dir.join(&rm.leaves_name);
-                let blocks_missing = rm.block_bytes > 0 && !run::blocks_path(&pn).exists();
-                if !pl.exists() || !coords::coords_path(&pl).exists() || (rm.num_nodes > 0 && !pn.exists()) || blocks_missing {
-                    return Ok(false);
-                }
                 let shape = RunShape {
                     num_rows: rm.num_rows,
                     num_nodes: rm.num_nodes,
@@ -239,6 +235,9 @@ impl LsmKdIndex {
                     bbox_min: rm.bbox_min,
                     bbox_max: rm.bbox_max,
                 };
+                if !LsmRun::files_complete(&pn, &pl, &self.layout, &shape) {
+                    return Ok(false);
+                }
                 let has_cells = rm.has_cells && run::cells_path(&pn).exists();
                 let mut run = LsmRun::open_shape(pn, pl, self.layout, shape)?;
                 run.has_cells = has_cells;

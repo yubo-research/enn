@@ -6,7 +6,7 @@ use memmap2::Mmap;
 
 use crate::error::BpannError;
 use crate::lsm::block::{BlockSpan, BlockView, BLOCK_IO_PAGE};
-use crate::lsm::coords::{coords_path, Coords};
+use crate::lsm::coords::{coords_path, holds_leaves, Coords};
 use crate::lsm::pinned_index::{scale_to_batch, PinnedIndex};
 use crate::lsm::leaf::LeafLayout;
 pub use crate::lsm::page_range::{PageRange, RunFile, MAX_COALESCED_BYTES, NODE_PAGE_BYTES};
@@ -112,6 +112,16 @@ pub struct RunShape {
 impl LsmRun {
     fn has_nodes(shape: &RunShape) -> bool {
         shape.num_nodes > 0 && shape.root & LEAF_BIT == 0 && !is_block_id(shape.root)
+    }
+
+    pub(crate) fn files_complete(path_nodes: &Path, path_leaves: &Path, layout: &LeafLayout, shape: &RunShape) -> bool {
+        let len = |p: &Path| fs::metadata(p).map(|m| m.len()).ok();
+        let at_least = |p: &Path, want: usize| len(p).is_some_and(|have| have >= want as u64);
+        let nodes = !Self::has_nodes(shape) || at_least(path_nodes, shape.num_nodes * NODE_BYTES);
+        let blocks = shape.block_bytes == 0 || at_least(&blocks_path(path_nodes), shape.block_bytes);
+        let leaves = at_least(path_leaves, shape.num_leaves * layout.page_bytes);
+        let coords = len(&coords_path(path_leaves)).is_some_and(|have| holds_leaves(layout, shape.num_leaves, have));
+        nodes && blocks && leaves && coords
     }
 
     pub fn open_shape(

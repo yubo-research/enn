@@ -244,4 +244,44 @@ mod tests {
         let recall = recall_under_learned_metric(&model, &x);
         assert!(recall > 0.8, "recall@5 {recall}");
     }
+
+    fn largest_leaves_file(index_dir: &std::path::Path) -> (String, u64) {
+        std::fs::read_dir(index_dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".leaves"))
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().unwrap().len()))
+            .max_by_key(|(_, len)| *len)
+            .expect("precondition: a run on disk")
+    }
+
+    #[test]
+    fn a_learned_metric_change_does_not_rewrite_the_largest_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("s");
+        let sine_of_dim_0 = |x: &Array2<f64>| x.column(0).mapv(|v| (6.0 * v).sin()).insert_axis(ndarray::Axis(1));
+        let x = uniform_rows(40_000, 4, 9);
+        let mut model = EpistemicNearestNeighbors::new_empty(4, 1, EnnLayout::new(&work, true).unwrap(), None).unwrap();
+        model.metric_configure(None, None, Some(1_000)).unwrap();
+        model.add(&x.view(), &sine_of_dim_0(&x).view(), None).unwrap();
+        model.metric_set_weights(&[1e-4, 1.0, 1e2, 1.0]).unwrap();
+        model.persist_index_to_disk().unwrap();
+        let (before, rows_bytes) = largest_leaves_file(&work.join("index"));
+        let scale_before = model.metric_scale().unwrap().to_vec();
+        let refits_before = model.metric_snapshot().unwrap().counters.num_refits;
+        model.metric_configure(Some(1.001), None, None).unwrap();
+        let x_new = uniform_rows(100, 4, 10);
+        model.add(&x_new.view(), &sine_of_dim_0(&x_new).view(), None).unwrap();
+        let scale_after = model.metric_scale().unwrap().to_vec();
+        let moved = scale_before.iter().zip(&scale_after).map(|(a, b)| (a / b).ln().abs()).fold(0.0, f64::max);
+        let refits_after = model.metric_snapshot().unwrap().counters.num_refits;
+        assert!(refits_after > refits_before, "precondition: the add triggers a refit");
+        assert!(moved > 1.0, "precondition: the refit moves the scale, {scale_before:?} -> {scale_after:?}");
+        model.persist_index_to_disk().unwrap();
+        assert!(
+            work.join("index").join(&before).exists(),
+            "an automatic refit rewrote the largest run ({before}, {rows_bytes} bytes) during an add of 100 rows; \
+             learned metric changes must defer the rebuild to later adds"
+        );
+    }
 }

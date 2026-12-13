@@ -14,6 +14,16 @@ pub(crate) const fn block_bytes(layout: &LeafLayout) -> usize {
     layout.capacity * layout.num_dim * 8
 }
 
+pub(crate) fn holds_leaves(layout: &LeafLayout, num_leaves: usize, len: u64) -> bool {
+    let row = (layout.num_dim * 8) as u64;
+    let block = block_bytes(layout) as u64;
+    if num_leaves == 0 || row == 0 {
+        return len == 0;
+    }
+    let full = (num_leaves as u64 - 1) * block;
+    len > full && len <= full + block && (len - full).is_multiple_of(row)
+}
+
 pub(crate) fn fill_block(layout: &LeafLayout, batch: &RowBatch, indices: &[usize], block: &mut [u8]) {
     let d = layout.num_dim;
     block[..block_bytes(layout)].fill(0);

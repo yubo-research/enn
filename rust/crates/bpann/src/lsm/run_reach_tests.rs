@@ -305,3 +305,72 @@ fn a_grid_index_grown_by_adds_returns_an_exact_copy_of_every_stored_point() {
         }
     }
 }
+
+/// Each query sits 0.3 grid steps from a stored grid point in every coordinate, so that point is its unique 1-NN.
+fn queries_between_grid_values(levels: u64, d: usize) -> Array2<f64> {
+    let side = levels as usize;
+    let cells = side.pow(d as u32);
+    Array2::from_shape_fn((2 * cells, d), |(i, j)| {
+        let g = ((i / 2) / side.pow(j as u32)) % side;
+        let off = if i % 2 == 0 { 0.3 } else { -0.3 };
+        g as f64 + off
+    })
+}
+
+fn assert_off_grid_queries_get_their_nearest_grid_point(cases: &[(usize, usize)]) {
+    assert_off_grid_queries_on_a_shifted_grid_get_their_nearest_grid_point(cases, 0.0, 1.0);
+}
+
+/// Grid values are `offset + g * step` for integer `g`; queries sit 0.3 steps off a grid point in every coordinate.
+fn assert_off_grid_queries_on_a_shifted_grid_get_their_nearest_grid_point(cases: &[(usize, usize)], offset: f64, step: f64) {
+    let levels = 8;
+    let at = |g: f64| offset + g * step;
+    let q_grid = queries_between_grid_values(levels, 2);
+    let q = q_grid.mapv(at);
+    for &(n, batch) in cases {
+        let x = grid_rows(n, 2, levels, 17).mapv(at);
+        let dir = TempDir::new().unwrap();
+        let (train_x, train_y, idx) = grown_index(&dir, &x, batch);
+        let res = idx.search(&train_x, &train_y, &q.view(), 1, false, &ScaledMetric::unscaled(2)).unwrap();
+        let wrong: Vec<(Vec<f64>, Vec<f64>)> = (0..q.nrows())
+            .filter_map(|i| {
+                let got = x.row(res.indices[[i, 0]] as usize).to_vec();
+                let want: Vec<f64> = q_grid.row(i).iter().map(|v| at(v.round())).collect();
+                (got != want).then(|| (q.row(i).to_vec(), got))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "n={n}, adds of {batch}, grid {offset} + g * {step}: {} of {} off-grid queries got a 1-NN that is not the \
+             nearest grid point (query, returned): {:?}",
+            wrong.len(),
+            q.nrows(),
+            &wrong[..wrong.len().min(3)]
+        );
+    }
+}
+
+// bugs.md Bug 1 (QA 2026-12-13): splits that keep ties on the right were placed at the smallest right value, a grid
+// value, so the whole gap between grid values belonged to the left leaf. A query just below a grid value then read
+// only the left leaf (one leaf per run) and returned a farther grid point. Splits now sit mid-gap.
+#[test]
+fn a_query_between_grid_values_gets_its_nearest_grid_point_from_a_bulk_built_index() {
+    assert_off_grid_queries_get_their_nearest_grid_point(&[(40_000, 40_000), (100_000, 100_000)]);
+}
+
+// bugs.md Bug 2 (open): compaction partitions on a fixed dyadic lattice whose splits fall on integer grid values, so
+// the same miss returns in indexes grown by adds.
+#[test]
+#[ignore = "bugs.md Bug 2: dyadic compaction splits land on grid values"]
+fn a_query_between_grid_values_gets_its_nearest_grid_point_from_a_grown_index() {
+    assert_off_grid_queries_get_their_nearest_grid_point(&[(40_000, 5_000), (40_000, 500)]);
+}
+
+// bugs.md Bug 3 (QA 2026-12-13): the Bug 1 fix fell back to the old split (a grid value) whenever the gap between
+// grid values was below 1e-4 of the coordinate magnitude, so a grid of step 0.1 near 1000 missed as before.
+#[test]
+fn a_query_between_grid_values_far_from_the_origin_gets_its_nearest_grid_point_from_a_bulk_built_index() {
+    for (offset, step) in [(1e3, 0.1), (1e5, 1.0), (-1e4, 0.03)] {
+        assert_off_grid_queries_on_a_shifted_grid_get_their_nearest_grid_point(&[(40_000, 40_000)], offset, step);
+    }
+}

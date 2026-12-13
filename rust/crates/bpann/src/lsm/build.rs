@@ -53,7 +53,8 @@ fn keep_ties_right(batch: &RowBatch, indices: &mut [usize], dim: usize, mid: usi
         }
     }
     if lt > 0 {
-        return (lt, split);
+        let below = left[..lt].iter().map(|&i| x(i)).fold(f64::NEG_INFINITY, f64::max);
+        return (lt, mid_gap(below, split));
     }
     let mut le = 0;
     for k in 0..right.len() {
@@ -63,8 +64,20 @@ fn keep_ties_right(batch: &RowBatch, indices: &mut [usize], dim: usize, mid: usi
         }
     }
     match right[le..].iter().map(|&i| x(i)).min_by(f64::total_cmp) {
-        Some(next) => (mid + le, next),
+        Some(next) => (mid + le, mid_gap(split, next)),
         None => (mid, split),
+    }
+}
+
+const MID_GAP_MIN_REL: f64 = 8.0 * f32::EPSILON as f64;
+
+fn mid_gap(below: f64, above: f64) -> f64 {
+    let m = below + 0.5 * (above - below);
+    let wide = above - below > MID_GAP_MIN_REL * below.abs().max(above.abs());
+    if wide && below < m && m < above {
+        m
+    } else {
+        above
     }
 }
 

@@ -225,4 +225,31 @@ mod tests {
         assert_eq!(sample_cap_for(64, 10, 1), 4_096);
         assert_eq!(sample_cap_for(1024, 10, 1), 16_384);
     }
+
+    #[test]
+    #[ignore = "bugs.md Bug 4: memory_run_rows ignores the f64 coords copy"]
+    fn a_full_memory_run_stays_within_its_byte_budget() {
+        use crate::lsm::build::build_run;
+        use crate::lsm::leaf::{LeafLayout, RowBatch};
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut state = 7u64;
+        let mut next = move || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for (gen_id, (d, m)) in [(10, 1), (30, 1), (100, 1), (200, 1), (1_000, 1), (100, 8)].into_iter().enumerate() {
+            let rows = memory_run_rows(d, m);
+            assert_eq!(run_medium(rows, d, m), RunMedium::Memory);
+            let layout = LeafLayout::new(d, m);
+            let mut batch = RowBatch::with_capacity(d, m, rows);
+            for i in 0..rows {
+                let x: Vec<f64> = (0..d).map(|_| next()).collect();
+                batch.push(i as u32, &x, &vec![0.0; m]);
+            }
+            let run = build_run(dir.path(), gen_id as u64, layout, &batch, &[], &vec![1.0; d], RunMedium::Memory).unwrap();
+            let bytes = run.memory_page_bytes();
+            eprintln!("D={d} M={m} rows={rows} memory_page_bytes={bytes} ({:.2}x budget)", bytes as f64 / MEMORY_RUN_BYTES as f64);
+            assert!(bytes <= MEMORY_RUN_BYTES + MEMORY_RUN_BYTES / 4, "D={d} M={m}: a memory run of {rows} rows holds {bytes} bytes, budget {MEMORY_RUN_BYTES}");
+        }
+    }
 }
