@@ -5,7 +5,7 @@ use crate::error::BpannError;
 use crate::lsm::bucket_io::{create_bucket_files, flush_buckets, sample_sources, IO_BUF_BYTES, SAMPLE_CAP};
 use crate::lsm::temp_rows::{read_batch, sample_rows, Groups, SegmentReader};
 use crate::lsm::output::OutputWriter;
-use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
+use crate::lsm::leaf::{LeafLayout, RowBatch};
 use crate::lsm::sample_tree::{pick_split_dim, SampleTree};
 use crate::lsm::run::{io_err, run_paths, KdNode, LsmRun};
 use crate::lsm::profile::in_mem_build_rows;
@@ -28,7 +28,7 @@ pub(crate) fn build_in_mem_rec(
     indices.select_nth_unstable_by(mid, |&a, &b| {
         batch.x_row(a)[dim].total_cmp(&batch.x_row(b)[dim])
     });
-    let split_val = batch.x_row(indices[mid])[dim];
+    let (mid, split_val) = keep_ties_right(batch, indices, dim, mid);
     let (left_slice, right_slice) = indices.split_at_mut(mid);
     let left = build_in_mem_rec(batch, left_slice, inv_scale, out)?;
     let right = build_in_mem_rec(batch, right_slice, inv_scale, out)?;
@@ -39,6 +39,33 @@ pub(crate) fn build_in_mem_rec(
         dim: dim as u16,
         _pad: 0,
     })
+}
+
+fn keep_ties_right(batch: &RowBatch, indices: &mut [usize], dim: usize, mid: usize) -> (usize, f64) {
+    let x = |i: usize| batch.x_row(i)[dim];
+    let split = x(indices[mid]);
+    let (left, right) = indices.split_at_mut(mid);
+    let mut lt = 0;
+    for k in 0..left.len() {
+        if x(left[k]) < split {
+            left.swap(lt, k);
+            lt += 1;
+        }
+    }
+    if lt > 0 {
+        return (lt, split);
+    }
+    let mut le = 0;
+    for k in 0..right.len() {
+        if x(right[k]) <= split {
+            right.swap(le, k);
+            le += 1;
+        }
+    }
+    match right[le..].iter().map(|&i| x(i)).min_by(f64::total_cmp) {
+        Some(next) => (mid + le, next),
+        None => (mid, split),
+    }
 }
 
 fn build_from_temp_chunks(
@@ -173,16 +200,15 @@ fn build_external(
         dest.extend((start..end).map(|i| stree.route(l0.x_row(i), l0.ids[i])));
         groups.write_batch(&mut buckets, &mut counts, l0, start, &dest)?;
     }
-    let mut buf = vec![0u8; layout.page_bytes];
+    let (mut page, mut block) = (vec![0u8; layout.page_bytes], Vec::new());
     let mut tmp = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, layout.capacity);
     for run in runs {
         for leaf_id in 0..run.num_leaves {
-            run.read_leaf(leaf_id as u32, &mut buf)?;
             tmp.clear();
-            unpack_leaf(&run.layout, &buf, &mut tmp);
+            run.read_leaf_rows(leaf_id as u32, &mut page, &mut block, &mut tmp)?;
             dest.clear();
             dest.extend((0..tmp.len()).map(|i| stree.route(tmp.x_row(i), tmp.ids[i])));
-            groups.write_leaf(&mut buckets, &mut counts, &run.layout, &buf, &tmp, &dest)?;
+            groups.write_batch(&mut buckets, &mut counts, &tmp, 0, &dest)?;
         }
         run.release_leaves_cache();
     }
@@ -217,13 +243,8 @@ pub(crate) fn build_run(
         for i in 0..l0.len() {
             batch.push(l0.ids[i], l0.x_row(i), l0.y_row(i));
         }
-        let mut buf = vec![0u8; layout.page_bytes];
         for run in runs {
-            for leaf_id in 0..run.num_leaves {
-                run.read_leaf(leaf_id as u32, &mut buf)?;
-                unpack_leaf(&run.layout, &buf, &mut batch);
-            }
-            run.release_leaves_cache();
+            run.read_all_rows(&mut batch)?;
         }
         let mut idx: Vec<usize> = (0..batch.len()).collect();
         build_in_mem_rec(&batch, &mut idx, inv_scale, &mut out)?
@@ -238,6 +259,7 @@ pub(crate) fn build_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lsm::leaf::unpack_leaf;
     use tempfile::TempDir;
 
     #[test]

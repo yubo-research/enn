@@ -20,6 +20,7 @@ pub(crate) fn remove_unreferenced_run_files(index_dir: &Path, runs: &[&LsmRun]) 
                 blocks_path(&r.path_nodes),
                 cells_path(&r.path_nodes),
                 r.path_leaves.clone(),
+                crate::lsm::coords::coords_path(&r.path_leaves),
             ]
         })
         .filter_map(|p| p.file_name().map(|n| n.to_owned()))

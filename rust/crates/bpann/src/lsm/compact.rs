@@ -7,7 +7,9 @@ use crate::lsm::build_stack::{advance_build_stack, BuildFrame};
 use crate::lsm::cell_dir::DirWriter;
 use crate::lsm::cell_merge::{CellMerge, CellOutcome};
 use crate::lsm::cell_plan;
-use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
+use crate::lsm::coords::coords_path;
+use crate::lsm::row_stream::RowStream;
+use crate::lsm::leaf::{LeafLayout, RowBatch};
 use crate::lsm::output::OutputWriter;
 use crate::lsm::profile::{self, STEP_ROWS};
 use crate::lsm::run::{self, LsmRun};
@@ -36,7 +38,7 @@ enum JobPhase {
         part_depth: usize,
         run_idx: usize,
         leaf_idx: usize,
-        reader: Option<run::LeafStream>,
+        reader: Option<Box<RowStream>>,
     },
     Build {
         stack: Vec<BuildFrame>,
@@ -134,13 +136,8 @@ impl CompactionJob {
         let d = self.layout.num_dim;
         let m = self.layout.num_metrics;
         let mut batch = RowBatch::with_capacity(d, m, self.total_rows);
-        let mut buf = vec![0u8; self.layout.page_bytes];
         for run in &self.in_runs {
-            for leaf_id in 0..run.num_leaves {
-                run.read_leaf(leaf_id as u32, &mut buf)?;
-                unpack_leaf(&run.layout, &buf, &mut batch);
-            }
-            run.release_leaves_cache();
+            run.read_all_rows(&mut batch)?;
         }
         let out = self.out.as_mut().expect("output writer");
         let cells = match &self.phase {
@@ -199,7 +196,6 @@ impl CompactionJob {
         else {
             return Ok((StepOutcome::Progressed, 0));
         };
-        let mut buf = vec![0u8; self.layout.page_bytes];
         let mut tmp =
             RowBatch::with_capacity(self.layout.num_dim, self.layout.num_metrics, self.layout.capacity);
         let mut dest = Vec::with_capacity(self.layout.capacity);
@@ -215,14 +211,13 @@ impl CompactionJob {
                 continue;
             }
             if reader.is_none() {
-                *reader = Some(run.leaf_stream()?);
+                *reader = Some(Box::new(RowStream::open(run)?));
             }
-            reader.as_mut().unwrap().next_leaf(run, &mut buf)?;
             tmp.clear();
-            unpack_leaf(&run.layout, &buf, &mut tmp);
+            reader.as_mut().unwrap().next_rows(run, &mut tmp)?;
             dest.clear();
             dest.extend((0..tmp.len()).map(|i| stree.route(tmp.x_row(i), tmp.ids[i])));
-            groups.write_leaf(buckets, counts, &run.layout, &buf, &tmp, &dest)?;
+            groups.write_batch(buckets, counts, &tmp, 0, &dest)?;
             done_rows += tmp.len();
             *leaf_idx += 1;
             if (*leaf_idx).is_multiple_of(2048) {
@@ -303,6 +298,7 @@ impl CompactionJob {
         self.cells_out.take();
         run::remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
+        let _ = fs::remove_file(coords_path(&self.path_leaves));
     }
 }
 

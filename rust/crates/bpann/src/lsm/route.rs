@@ -189,6 +189,7 @@ impl Route {
             let dim = split.dim;
             let [(near, _), (far, far_lb)] =
                 split.children(ctx.queries[[self.q_idx as usize, dim]], ctx.inv_scale[dim], lb.0);
+            let far_lb = if far_lb > lb.0 { far_lb } else { far_lb.next_up() };
             if far_lb <= dist_limit {
                 self.heap.push(Reverse((OrderedFloat(far_lb), rank, r_idx, far)));
             }

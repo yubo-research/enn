@@ -4,8 +4,9 @@ use crate::lsm::build::build_in_mem_rec;
 use crate::lsm::sample_tree::SampleTree;
 use crate::lsm::cell_dir::DirWriter;
 use crate::lsm::cell_emit::{emit, Emit};
-use crate::lsm::leaf::{unpack_leaf, LeafLayout, RowBatch};
-use crate::lsm::run::{LeafStream, LsmRun};
+use crate::lsm::row_stream::RowStream;
+use crate::lsm::leaf::{LeafLayout, RowBatch};
+use crate::lsm::run::LsmRun;
 
 pub(crate) enum ScanOutcome {
     Progressed(usize),
@@ -21,7 +22,7 @@ pub(crate) struct ScanMerge {
     run_idx: usize,
     leaf_idx: usize,
     leaf_seq: usize,
-    reader: Option<LeafStream>,
+    reader: Option<RowStream>,
     leaf_masks: Vec<u64>,
     group_rows: Vec<RowBatch>,
     roots: Vec<Option<u32>>,
@@ -42,12 +43,6 @@ pub(crate) fn scan_beats_temp_files(in_runs: &[LsmRun], n_buckets: usize) -> boo
 fn bucket_mask(g0: usize, g1: usize) -> u64 {
     let below = |b: usize| if b >= 64 { u64::MAX } else { (1u64 << b) - 1 };
     below(g1) & !below(g0)
-}
-
-fn temp_row_x(x: &[f64], out: &mut [f64]) {
-    for (o, &v) in out.iter_mut().zip(x) {
-        *o = f64::from(v as f32);
-    }
 }
 
 fn group_buckets(counts: &[usize], max_rows: usize) -> Vec<(usize, usize)> {
@@ -89,7 +84,7 @@ impl ScanMerge {
         self.stree
     }
 
-    fn next_leaf(&mut self, in_runs: &[LsmRun], buf: &mut [u8]) -> Result<Option<usize>, BpannError> {
+    fn next_leaf(&mut self, in_runs: &[LsmRun], scratch: &mut (Vec<u8>, Vec<u8>), tmp: &mut RowBatch) -> Result<Option<usize>, BpannError> {
         while self.run_idx < in_runs.len() {
             let run = &in_runs[self.run_idx];
             if self.leaf_idx >= run.num_leaves {
@@ -103,14 +98,14 @@ impl ScanMerge {
             self.leaf_idx += 1;
             if self.pass == 0 {
                 if self.reader.is_none() {
-                    self.reader = Some(run.leaf_stream()?);
+                    self.reader = Some(RowStream::open(run)?);
                 }
-                self.reader.as_mut().unwrap().next_leaf(run, buf)?;
+                self.reader.as_mut().unwrap().next_rows(run, tmp)?;
                 return Ok(Some(self.run_idx));
             }
             let (g0, g1) = self.groups[self.pass - 1];
             if self.leaf_masks[seq] & bucket_mask(g0, g1) != 0 {
-                run.read_leaf((self.leaf_idx - 1) as u32, buf)?;
+                run.read_leaf_rows((self.leaf_idx - 1) as u32, &mut scratch.0, &mut scratch.1, tmp)?;
                 return Ok(Some(self.run_idx));
             }
         }
@@ -118,17 +113,15 @@ impl ScanMerge {
     }
 
     fn scan_rows(&mut self, in_runs: &[LsmRun], layout: &LeafLayout, step_rows: usize) -> Result<usize, BpannError> {
-        let mut buf = vec![0u8; layout.page_bytes];
+        let mut scratch = (vec![0u8; layout.page_bytes], Vec::new());
         let mut tmp = RowBatch::with_capacity(layout.num_dim, layout.num_metrics, layout.capacity);
-        let mut x = vec![0.0f64; layout.num_dim];
         let (g0, g1) = if self.pass == 0 { (0, 0) } else { self.groups[self.pass - 1] };
         let mut done = 0usize;
         while done < step_rows {
-            let Some(r) = self.next_leaf(in_runs, &mut buf)? else {
-                break;
-            };
             tmp.clear();
-            unpack_leaf(&in_runs[r].layout, &buf, &mut tmp);
+            if self.next_leaf(in_runs, &mut scratch, &mut tmp)?.is_none() {
+                break;
+            }
             let mut mask = 0u64;
             for i in 0..tmp.len() {
                 let b = self.stree.route(tmp.x_row(i), tmp.ids[i]);
@@ -136,8 +129,7 @@ impl ScanMerge {
                     self.counts[b] += 1;
                     mask |= 1u64 << b;
                 } else if (g0..g1).contains(&b) {
-                    temp_row_x(tmp.x_row(i), &mut x);
-                    self.group_rows[b - g0].push(tmp.ids[i], &x, tmp.y_row(i));
+                    self.group_rows[b - g0].push(tmp.ids[i], tmp.x_row(i), tmp.y_row(i));
                 }
             }
             if self.pass == 0 {

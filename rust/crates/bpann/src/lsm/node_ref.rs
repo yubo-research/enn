@@ -27,7 +27,7 @@ pub(crate) struct Split {
 impl Split {
     pub(crate) fn children(&self, value: f64, inv: f64, lb: f64) -> [(NodeRef, f64); 2] {
         let diff = (value - self.value) * inv;
-        let (near, far) = if diff < 0.0 {
+        let (near, far) = if diff < -self.slack * inv {
             (self.left, self.right)
         } else {
             (self.right, self.left)

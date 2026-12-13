@@ -25,6 +25,8 @@ mod gram_cols;
 mod index_cache;
 mod pinned_index;
 pub mod compact;
+pub mod coords;
+pub mod row_stream;
 pub mod dyadic;
 #[cfg(test)]
 mod merge_probe;
@@ -73,9 +75,8 @@ const BULK_CHUNK: usize = 16_384;
 pub const MANIFEST_FILE: &str = "lnn_manifest.json";
 const LEGACY_MANIFEST_FILE: &str = "pages.bin";
 const MANIFEST_FORMAT: &str = "lnn";
-const MANIFEST_VERSION: u32 = 4;
-const LEGACY_MULTI_PAGE_VERSION: u32 = 2;
-const LEGACY_F64_HALF_VERSION: u32 = 3;
+const MANIFEST_VERSION: u32 = 5;
+const LEGACY_NO_COORDS_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct RunMeta {
@@ -216,11 +217,7 @@ impl LsmKdIndex {
         if m.page_bytes > 0 && m.page_bytes != self.layout.page_bytes {
             return Ok(false);
         }
-        let single_page = self.layout.page_bytes == leaf::PAGE_SIZE || self.layout.num_metrics == 0;
-        if m.version <= LEGACY_MULTI_PAGE_VERSION && !single_page {
-            return Ok(false);
-        }
-        if m.version <= LEGACY_F64_HALF_VERSION && self.layout.f32_half {
+        if m.version <= LEGACY_NO_COORDS_VERSION {
             return Ok(false);
         }
         let mut levels = Vec::with_capacity(m.levels.len());
@@ -230,7 +227,7 @@ impl LsmKdIndex {
                 let pn = self.index_dir.join(&rm.nodes_name);
                 let pl = self.index_dir.join(&rm.leaves_name);
                 let blocks_missing = rm.block_bytes > 0 && !run::blocks_path(&pn).exists();
-                if !pl.exists() || (rm.num_nodes > 0 && !pn.exists()) || blocks_missing {
+                if !pl.exists() || !coords::coords_path(&pl).exists() || (rm.num_nodes > 0 && !pn.exists()) || blocks_missing {
                     return Ok(false);
                 }
                 let shape = RunShape {

@@ -54,8 +54,9 @@ def _manifest_files(index_dir):
     manifest = json.loads((index_dir / "lnn_manifest.json").read_text())
     names = set()
     for run in (r for level in manifest["levels"] for r in level):
-        nodes = run["nodes_name"]
-        names |= {run["leaves_name"], nodes, nodes + ".blk", nodes + ".cells"}
+        nodes, leaves = run["nodes_name"], run["leaves_name"]
+        coords = leaves.rsplit(".", 1)[0] + ".coords"
+        names |= {leaves, coords, nodes, nodes + ".blk", nodes + ".cells"}
     return names
 
 

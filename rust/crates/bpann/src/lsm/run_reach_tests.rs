@@ -114,7 +114,6 @@ fn assert_every_point_finds_a_copy(label: &str, x: &Array2<f64>, batch: Option<u
 // at distance 0 even under the budgeted (approximate) search (`bugs.md`, Bug 2).
 
 #[test]
-#[ignore = "bugs.md Bug 2 (open): 27 of 660 grid points across these 16 builds miss their copies"]
 fn a_bulk_built_index_over_grid_data_returns_an_exact_copy_of_every_stored_point() {
     for (d, n, levels) in [(3, 20_000, 3), (4, 30_000, 3), (2, 40_000, 5), (5, 30_000, 2)] {
         for seed in [11, 12, 13, 14] {
@@ -124,8 +123,8 @@ fn a_bulk_built_index_over_grid_data_returns_an_exact_copy_of_every_stored_point
     }
 }
 
-// Passes today. Guards a fix for Bug 2: tie-keeping splits plus near-first routing fixed the grid test above but made
-// 11 to 99 of these 384 one-hot points miss their copies, because compaction rebuilds from int16-quantised rows.
+// Guard for the Bug 2 fix: before compaction kept exact coordinates, tie-keeping splits plus near-first routing fixed
+// the grid test above but made 11 to 99 of these 384 one-hot points miss their copies.
 #[test]
 fn one_hot_points_with_split_values_f32_cannot_hold_find_their_copies_in_bulk_and_grown_indexes() {
     for seed in [5, 6] {
@@ -181,10 +180,9 @@ fn decode_error_per_run(x: &Array2<f64>, batch: usize) -> Vec<(usize, usize, usi
 }
 
 // The search bounds a row's true distance by its decoded coordinate plus half a quantisation step of its leaf
-// (`quant::leaf_dist_err`). Compaction re-encodes rows that were already decoded, so the error inherited from the
-// coarser input leaves is not covered (`bugs.md`, Bug 5; same cause as Bug 2 cause 4).
+// (`quant::leaf_dist_err`). Compaction used to re-encode rows that were already decoded, so the error inherited from
+// the coarser input leaves was not covered (`bugs.md`, Bug 5). Runs now keep exact coordinates (`coords.rs`).
 #[test]
-#[ignore = "bugs.md Bug 5 (open): compacted runs hold rows decoded several quantisation steps from their coordinates"]
 fn every_stored_row_decodes_within_half_a_step_of_its_exact_coordinate_after_compaction() {
     let mut next = lcg(21);
     let x = Array2::from_shape_fn((20_000, 1), |_| next(1 << 30) as f64 / f64::from(1u32 << 30));
@@ -223,4 +221,87 @@ fn shrinking_every_coordinate_by_1e40_leaves_each_stored_point_its_own_nearest_n
         grown_tiny.len(),
         grown_plain.len()
     );
+}
+
+/// Indexes `x` in adds of `batch` rows and returns the store with its index.
+fn grown_index(dir: &TempDir, x: &Array2<f64>, batch: usize) -> (MmapColumnStore, MmapColumnStore, LsmKdIndex) {
+    let (n, d) = x.dim();
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), 1, None).unwrap();
+    let metric = ScaledMetric::unscaled(d);
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, 1);
+    for start in (0..n).step_by(batch) {
+        let end = (start + batch).min(n);
+        train_x.mmap_append(&x.slice(ndarray::s![start..end, ..])).unwrap();
+        train_y.mmap_append(&Array2::zeros((end - start, 1)).view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, end).unwrap();
+    }
+    (train_x, train_y, idx)
+}
+
+fn sq_dist(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(p, q)| (p - q) * (p - q)).sum()
+}
+
+// User-visible symptom of Bug 5: in one dimension a leaf spans many points, so the error inherited through compaction
+// is larger than the spacing between points and the search returns a neighbouring row instead of the row itself.
+#[test]
+fn a_one_dimensional_index_grown_by_small_adds_returns_every_stored_row_as_its_own_nearest_neighbour() {
+    let x = uniform_rows(60_000, 1, 23);
+    let dir = TempDir::new().unwrap();
+    let (train_x, train_y, idx) = grown_index(&dir, &x, 300);
+    let probes: Vec<usize> = (0..x.nrows()).step_by(7).collect();
+    let q = Array2::from_shape_fn((probes.len(), 1), |(i, j)| x[[probes[i], j]]);
+    let res = idx.search(&train_x, &train_y, &q.view(), 1, false, &ScaledMetric::unscaled(1)).unwrap();
+    // Rows drawn twice (about two among 60,000 draws from 2^30 values) may return their twin.
+    let missed: Vec<(usize, i64)> = probes
+        .iter()
+        .enumerate()
+        .filter(|&(i, &row)| x[[res.indices[[i, 0]] as usize, 0]] != x[[row, 0]])
+        .map(|(i, &row)| (row, res.indices[[i, 0]]))
+        .collect();
+    assert!(
+        missed.is_empty(),
+        "{} of {} stored rows got a 1-NN at a different point (row, returned): {:?}",
+        missed.len(),
+        probes.len(),
+        &missed[..missed.len().min(5)]
+    );
+}
+
+// Bug 5, second symptom: neighbours whose quantised bounds look disjoint are not rescored exactly, so wrongly narrow
+// bounds leave a long neighbour list in quantised order rather than in exact distance order.
+#[test]
+fn long_neighbour_lists_from_a_grown_index_come_back_in_exact_distance_order() {
+    let x = uniform_rows(60_000, 1, 29);
+    let dir = TempDir::new().unwrap();
+    let (train_x, train_y, idx) = grown_index(&dir, &x, 300);
+    let q = uniform_rows(20, 1, 31);
+    let k = 300;
+    let res = idx.search(&train_x, &train_y, &q.view(), k, false, &ScaledMetric::unscaled(1)).unwrap();
+    let mut inversions = Vec::new();
+    for i in 0..q.nrows() {
+        let qi = q.row(i).to_vec();
+        let dists: Vec<f64> = (0..k).map(|c| sq_dist(&qi, x.row(res.indices[[i, c]] as usize).as_slice().unwrap())).collect();
+        inversions.extend(dists.windows(2).enumerate().filter(|(_, w)| w[1] < w[0]).map(|(c, w)| (i, c, w[0] - w[1])));
+    }
+    assert!(
+        inversions.is_empty(),
+        "{} adjacent pairs out of exact distance order in {} lists of {k} (query, rank, excess): {:?}",
+        inversions.len(),
+        q.nrows(),
+        &inversions[..inversions.len().min(5)]
+    );
+}
+
+// Guard for the Bug 2 fix: grid points stored through many small adds (and therefore through compaction) must also
+// find an exact copy.
+#[test]
+fn a_grid_index_grown_by_adds_returns_an_exact_copy_of_every_stored_point() {
+    for (d, n, levels) in [(3, 20_000, 3), (4, 30_000, 3)] {
+        for seed in [11, 12] {
+            let label = format!("grown grid d={d} levels={levels} seed={seed}");
+            assert_every_point_finds_a_copy(&label, &grid_rows(n, d, levels, seed), Some(1_000));
+        }
+    }
 }

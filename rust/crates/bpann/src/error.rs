@@ -16,3 +16,7 @@ impl From<ndarray::ShapeError> for BpannError {
         BpannError::InvalidParameter(e.to_string())
     }
 }
+
+pub fn io_err(e: std::io::Error) -> BpannError {
+    BpannError::InvalidParameter(e.to_string())
+}

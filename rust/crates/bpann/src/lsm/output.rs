@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
 use crate::lsm::block_build::{self, BlockWriter};
+use crate::lsm::coords::{self, coords_path};
 use crate::lsm::leaf::{pack_leaf_into_bbox, LeafLayout, RowBatch};
 use crate::lsm::page_sink::{PageSink, RunMedium};
 use crate::lsm::run::{self, io_err, KdNode, LsmRun, LEAF_BIT};
@@ -18,8 +19,11 @@ pub(crate) struct OutputWriter {
     num_nodes: u32,
     blocks: BlockWriter,
     leaves_writer: PageSink,
+    coords_writer: PageSink,
     num_leaves: u32,
     leaf_buf: Vec<u8>,
+    block_buf: Vec<u8>,
+    last_block_rows: usize,
     bbox_min: Vec<f64>,
     bbox_max: Vec<f64>,
 }
@@ -49,8 +53,11 @@ impl OutputWriter {
             num_nodes: 0,
             blocks: BlockWriter::create(path_nodes, medium, layout.num_dim)?,
             leaves_writer: PageSink::create(path_leaves, medium, 32 * 1024)?,
+            coords_writer: PageSink::create(&coords_path(path_leaves), medium, 64 * 1024)?,
             num_leaves: 0,
             leaf_buf: vec![0u8; layout.page_bytes],
+            block_buf: vec![0u8; coords::block_bytes(&layout)],
+            last_block_rows: 0,
             bbox_min: vec![f64::INFINITY; layout.num_dim],
             bbox_max: vec![f64::NEG_INFINITY; layout.num_dim],
         })
@@ -75,22 +82,16 @@ impl OutputWriter {
     pub(crate) fn emit_leaf(&mut self, batch: &RowBatch, indices: &[usize]) -> Result<u32, BpannError> {
         pack_leaf_into_bbox(&self.layout, batch, indices, &mut self.leaf_buf, &mut self.bbox_min, &mut self.bbox_max);
         self.leaves_writer.write_all(&self.leaf_buf)?;
+        coords::fill_block(&self.layout, batch, indices, &mut self.block_buf);
+        self.coords_writer.write_all(&self.block_buf)?;
+        self.last_block_rows = indices.len();
         let id = self.num_leaves;
         self.num_leaves += 1;
-        let page_bytes = self.layout.page_bytes;
-        let stride = (LEAF_RELEASE_BYTES / page_bytes).max(1) as u32;
+        let stride = (LEAF_RELEASE_BYTES / self.layout.page_bytes).max(1) as u32;
         if self.num_leaves.is_multiple_of(stride) {
-            let num_leaves = self.num_leaves;
-            if let Some(w) = self.leaves_writer.file_mut() {
-                w.flush().map_err(io_err)?;
-                let f = w.get_ref();
-                run::advise_writeback(f);
-                let written = (num_leaves as usize) * page_bytes;
-                if written > run::COLD_RUN_BYTES {
-                    let release_end = ((num_leaves - stride) as u64) * (page_bytes as u64);
-                    run::fadvise_dontneed(f, 0, release_end);
-                }
-            }
+            let leaves = self.num_leaves as usize;
+            release_written(&mut self.leaves_writer, leaves, stride as usize, self.layout.page_bytes)?;
+            release_written(&mut self.coords_writer, leaves, stride as usize, self.block_buf.len())?;
         }
         Ok(id | LEAF_BIT)
     }
@@ -119,19 +120,10 @@ impl OutputWriter {
         debug_assert!(bw.pending.is_empty() && bw.flushed.is_empty());
         let (block_bytes, blocks) = (bw.len, bw.sink.into_bytes()?);
         let leaves_bytes = (self.num_leaves as usize) * self.layout.page_bytes;
-        let leaves = match self.leaves_writer {
-            PageSink::File(mut w) => {
-                w.flush().map_err(io_err)?;
-                if leaves_bytes > run::COLD_RUN_BYTES {
-                    if let Ok(f) = w.into_inner() {
-                        run::advise_writeback(&f);
-                        run::fadvise_dontneed(&f, 0, 0);
-                    }
-                }
-                Vec::new()
-            }
-            PageSink::Memory(v) => v,
-        };
+        let leaves = finish_sink(self.leaves_writer, leaves_bytes)?;
+        let pad = (self.layout.capacity - self.last_block_rows) * self.layout.num_dim * 8;
+        let coords_bytes = (self.num_leaves as usize * self.block_buf.len()).saturating_sub(pad);
+        let coords = finish_sink(trim_sink(self.coords_writer, coords_bytes)?, leaves_bytes)?;
         let nodes = self.nodes_writer.into_bytes()?;
         let shape = run::RunShape {
             num_rows,
@@ -149,10 +141,51 @@ impl OutputWriter {
                 self.path_leaves,
                 self.layout,
                 shape,
-                nodes,
-                blocks,
-                leaves,
+                run::MemoryRunBytes { nodes, blocks, leaves, coords },
             )),
         }
+    }
+}
+
+fn release_written(sink: &mut PageSink, items: usize, stride: usize, item_bytes: usize) -> Result<(), BpannError> {
+    if let Some(w) = sink.file_mut() {
+        w.flush().map_err(io_err)?;
+        let f = w.get_ref();
+        run::advise_writeback(f);
+        if items * item_bytes > run::COLD_RUN_BYTES {
+            run::fadvise_dontneed(f, 0, ((items - stride) * item_bytes) as u64);
+        }
+    }
+    Ok(())
+}
+
+fn trim_sink(sink: PageSink, bytes: usize) -> Result<PageSink, BpannError> {
+    Ok(match sink {
+        PageSink::File(mut w) => {
+            w.flush().map_err(io_err)?;
+            w.get_ref().set_len(bytes as u64).map_err(io_err)?;
+            PageSink::File(w)
+        }
+        PageSink::Memory(mut v) => {
+            v.truncate(bytes);
+            v.shrink_to_fit();
+            PageSink::Memory(v)
+        }
+    })
+}
+
+fn finish_sink(sink: PageSink, leaves_bytes: usize) -> Result<Vec<u8>, BpannError> {
+    match sink {
+        PageSink::File(mut w) => {
+            w.flush().map_err(io_err)?;
+            if leaves_bytes > run::COLD_RUN_BYTES {
+                if let Ok(f) = w.into_inner() {
+                    run::advise_writeback(&f);
+                    run::fadvise_dontneed(&f, 0, 0);
+                }
+            }
+            Ok(Vec::new())
+        }
+        PageSink::Memory(v) => Ok(v),
     }
 }

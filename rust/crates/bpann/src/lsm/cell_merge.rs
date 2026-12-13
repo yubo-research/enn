@@ -5,7 +5,8 @@ use crate::error::BpannError;
 use crate::lsm::cell_dir::{DirEntry, DirReader, DirWriter};
 use crate::lsm::cell_emit::{cell_unit_rows, emit, join, split_rows, Emit, HELD_UNITS};
 use crate::lsm::dyadic::{Cell, Grid};
-use crate::lsm::leaf::{unpack_leaf, RowBatch};
+use crate::lsm::coords;
+use crate::lsm::leaf::RowBatch;
 use crate::lsm::node_id::cells_path;
 use crate::lsm::output::OutputWriter;
 use crate::lsm::run::{self, LsmRun, Readahead};
@@ -52,6 +53,7 @@ pub(crate) struct CellMerge {
     rows_out: usize,
     buf: Vec<u8>,
     span: Vec<u8>,
+    block_span: Vec<u8>,
     unit_rows: usize,
     lookahead: usize,
     emitted_since_trim: usize,
@@ -143,6 +145,7 @@ impl CellMerge {
             rows_out: 0,
             buf: vec![0u8; out.layout.page_bytes],
             span: Vec::new(),
+            block_span: Vec::new(),
             unit_rows,
             lookahead,
             emitted_since_trim: 0,
@@ -334,16 +337,10 @@ impl CellMerge {
                 let span = (e.leaves * page) as usize;
                 self.span.resize(span, 0);
                 f.read_exact_at(&mut self.span, e.leaf_start * page).map_err(run::io_err)?;
-                for leaf in self.span.chunks_exact(page as usize) {
-                    unpack_leaf(&run.layout, leaf, batch);
-                }
+                run.coords.read_span(&run.layout, e.leaf_start, e.leaves, &mut self.block_span)?;
+                coords::unpack_span(&run.layout, &self.span, &self.block_span, batch);
             }
-            None => {
-                for leaf in e.leaf_start..e.leaf_start + e.leaves {
-                    run.read_leaf(leaf as u32, &mut self.buf)?;
-                    unpack_leaf(&run.layout, &self.buf, batch);
-                }
-            }
+            None => run.read_span_rows(e.leaf_start, e.leaves, &mut self.buf, batch)?,
         }
         input.consumed = (e.leaf_start + e.leaves) * page;
         Ok(())
@@ -365,6 +362,8 @@ impl CellMerge {
                 let input = &mut self.inputs[i];
                 if input.consumed.saturating_sub(input.evicted) >= EVICT_STRIDE {
                     run::fadvise_dontneed(f, input.evicted, input.consumed - input.evicted);
+                    let page = run.layout.page_bytes as u64;
+                    run.coords.release_leaves(&run.layout, input.evicted / page, input.consumed / page);
                     input.evicted = input.consumed;
                 }
             }
@@ -375,8 +374,8 @@ impl CellMerge {
         let n = batch.len();
         let row_bytes = crate::lsm::profile::mem_row_bytes(batch.num_dim, batch.num_metrics);
         drop(batch);
-        if self.span.capacity() > SPAN_KEEP_MAX {
-            self.span = Vec::new();
+        if self.span.capacity().max(self.block_span.capacity()) > SPAN_KEEP_MAX {
+            (self.span, self.block_span) = (Vec::new(), Vec::new());
         }
         self.rows_out += n;
         self.emitted_since_trim += n * row_bytes;

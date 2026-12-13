@@ -389,10 +389,20 @@ fn manifest_adoption_follows_name_version_and_staging_rules() {
     std::fs::write(idx_dir.join("lnn_manifest.json.tmp"), b"{").unwrap();
     assert!(adopts(), "a half-written staged manifest is ignored");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    std::fs::write(&manifest, text.replace("\"version\":4", "\"version\":5")).unwrap();
+    std::fs::write(&manifest, text.replace("\"version\":5", "\"version\":6")).unwrap();
     assert!(!adopts(), "a newer format version is not misread");
-    std::fs::write(&manifest, text.replace("\"version\":4", "\"version\":1")).unwrap();
-    assert!(adopts(), "a version-1 single-page layout is unchanged and still read");
+    for old_ver in 1..=4 {
+        std::fs::write(&manifest, text.replace("\"version\":5", &format!("\"version\":{old_ver}"))).unwrap();
+        assert!(!adopts(), "version-{old_ver} runs have no exact coordinates, so the index is rebuilt");
+    }
+    std::fs::write(&manifest, &text).unwrap();
+    let coords = std::fs::read_dir(&idx_dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "coords"));
+    let coords = coords.expect("premise: a persisted run has an exact-coordinate file");
+    let saved = std::fs::read(&coords).unwrap();
+    std::fs::remove_file(&coords).unwrap();
+    assert!(!adopts(), "a run without its exact-coordinate file is rebuilt, not adopted");
+    std::fs::write(&coords, saved).unwrap();
+    assert!(adopts());
     std::fs::remove_file(&manifest).unwrap();
     std::fs::write(idx_dir.join("pages.bin"), &text).unwrap();
     assert!(adopts(), "a manifest under the pre-v1 name is still read");
@@ -421,12 +431,12 @@ fn version_one_manifest_with_multi_page_leaves_is_rebuilt_not_misread() {
     let adopts = || LsmKdIndex::new(idx_dir.clone(), d, m).adopt_persisted().unwrap();
     assert!(adopts());
     let text = std::fs::read_to_string(&manifest).unwrap();
-    for old_ver in [1, 2] {
-        std::fs::write(&manifest, text.replace("\"version\":4", &format!("\"version\":{old_ver}"))).unwrap();
-        assert!(!adopts(), "version-{old_ver} multi-page leaves use a different page size");
+    for old_ver in [1, 2, 3, 4] {
+        std::fs::write(&manifest, text.replace("\"version\":5", &format!("\"version\":{old_ver}"))).unwrap();
+        assert!(!adopts(), "version-{old_ver} leaves use a different page size or lack exact coordinates");
     }
-    std::fs::write(&manifest, text.replace("\"version\":4", "\"version\":3")).unwrap();
-    assert!(adopts(), "version-3 D<=256 layout is unchanged and still read");
+    std::fs::write(&manifest, &text).unwrap();
+    assert!(adopts(), "the current D<=256 layout is read");
     let bad_page = text.replace(
         &format!("\"page_bytes\":{}", LeafLayout::new(d, m).page_bytes),
         "\"page_bytes\":8192",

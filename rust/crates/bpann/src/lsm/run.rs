@@ -6,6 +6,7 @@ use memmap2::Mmap;
 
 use crate::error::BpannError;
 use crate::lsm::block::{BlockSpan, BlockView, BLOCK_IO_PAGE};
+use crate::lsm::coords::{coords_path, Coords};
 use crate::lsm::pinned_index::{scale_to_batch, PinnedIndex};
 use crate::lsm::leaf::LeafLayout;
 pub use crate::lsm::page_range::{PageRange, RunFile, MAX_COALESCED_BYTES, NODE_PAGE_BYTES};
@@ -53,9 +54,7 @@ const PAGE_KEY_SHIFT: u32 = 40;
 
 
 
-pub fn io_err(e: std::io::Error) -> BpannError {
-    BpannError::InvalidParameter(e.to_string())
-}
+pub use crate::error::io_err;
 
 enum RunPages {
     Disk {
@@ -84,6 +83,7 @@ pub struct LsmRun {
     pub has_cells: bool,
     pub built_inv_scale: Option<Vec<f64>>,
     pages: RunPages,
+    pub(crate) coords: Coords,
     pub(crate) node_pages_requested: std::sync::atomic::AtomicUsize,
     pub(crate) last_batch_queries: std::sync::atomic::AtomicUsize,
     pub(crate) pinned: std::sync::OnceLock<PinnedIndex>,
@@ -91,6 +91,13 @@ pub struct LsmRun {
 
 pub const COLD_RUN_BYTES: usize = 4 << 20;
 const BLOCK_WARM_BYTES: usize = 32 << 20;
+
+pub(crate) struct MemoryRunBytes {
+    pub(crate) nodes: Vec<u8>,
+    pub(crate) blocks: Vec<u8>,
+    pub(crate) leaves: Vec<u8>,
+    pub(crate) coords: Vec<u8>,
+}
 
 pub struct RunShape {
     pub num_rows: usize,
@@ -135,6 +142,7 @@ impl LsmRun {
         };
         let leaves_file = File::open(&path_leaves).map_err(io_err)?;
         fadvise_random(&leaves_file);
+        let coords = Coords::open(&path_leaves)?;
         Ok(Self::assemble(
             path_nodes,
             path_leaves,
@@ -145,6 +153,7 @@ impl LsmRun {
                 blocks_mmap,
                 leaves_file,
             },
+            coords,
         ))
     }
 
@@ -153,10 +162,9 @@ impl LsmRun {
         path_leaves: PathBuf,
         layout: LeafLayout,
         shape: RunShape,
-        mut nodes: Vec<u8>,
-        blocks: Vec<u8>,
-        leaves: Vec<u8>,
+        bytes: MemoryRunBytes,
     ) -> Self {
+        let MemoryRunBytes { mut nodes, blocks, leaves, coords } = bytes;
         if !Self::has_nodes(&shape) {
             nodes.clear();
         }
@@ -170,6 +178,7 @@ impl LsmRun {
                 blocks,
                 leaves,
             },
+            Coords::Memory(coords),
         )
     }
 
@@ -179,6 +188,7 @@ impl LsmRun {
         layout: LeafLayout,
         shape: RunShape,
         pages: RunPages,
+        coords: Coords,
     ) -> Self {
         Self {
             path_nodes,
@@ -194,6 +204,7 @@ impl LsmRun {
             has_cells: false,
             built_inv_scale: None,
             pages,
+            coords,
             node_pages_requested: std::sync::atomic::AtomicUsize::new(0),
             last_batch_queries: std::sync::atomic::AtomicUsize::new(0),
             pinned: std::sync::OnceLock::new(),
@@ -218,7 +229,7 @@ impl LsmRun {
                 nodes,
                 blocks,
                 leaves,
-            } => leaves.len() + blocks.len() + nodes.len(),
+            } => leaves.len() + blocks.len() + nodes.len() + self.coords.memory_bytes(),
         }
     }
 
@@ -234,6 +245,9 @@ impl LsmRun {
         fs::write(&self.path_nodes, nodes).map_err(io_err)?;
         if !blocks.is_empty() {
             fs::write(blocks_path(&self.path_nodes), blocks).map_err(io_err)?;
+        }
+        if let Coords::Memory(coords) = &self.coords {
+            fs::write(coords_path(&self.path_leaves), coords).map_err(io_err)?;
         }
         fs::write(&self.path_leaves, leaves).map_err(io_err)?;
         Ok(())
@@ -262,6 +276,7 @@ impl LsmRun {
             shape,
         )?;
         self.pages = reopened.pages;
+        self.coords = reopened.coords;
         Ok(())
     }
 
@@ -413,6 +428,7 @@ impl LsmRun {
                 (self.num_leaves * self.layout.page_bytes) as u64,
             );
         }
+        self.coords.release_all();
     }
 
     pub(crate) fn leaves_file(&self) -> Option<&File> {
@@ -431,6 +447,7 @@ impl LsmRun {
         }
         remove_node_files(&self.path_nodes);
         let _ = fs::remove_file(&self.path_leaves);
+        let _ = fs::remove_file(coords_path(&self.path_leaves));
     }
 
     pub fn nodes_bytes(&self) -> usize {
