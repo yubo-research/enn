@@ -4,7 +4,6 @@ use ennbo_bpann::bpann_backend::open_rejects_record_stride;
 use ennbo_bpann::mmap_store::MmapColumnStore;
 use ennbo_bpann::BpannBackend;
 use ndarray::array;
-use std::sync::Mutex;
 use tempfile::TempDir;
 
 #[test]
@@ -35,8 +34,6 @@ fn observation_helpers_called() {
         Some(&array![[0.2]].view()),
     )
     .unwrap();
-    let dirty = Mutex::new(false);
-    ennbo_bpann::observation::bpann_mark_index_dirty(&dirty);
     ennbo_bpann::observation::bpann_load_index_backend(dir.path());
     ennbo_bpann::observation::bpann_parse_json_string_field(
         r#"{"index_backend":"bpann_disk"}"#,
@@ -69,7 +66,6 @@ fn train_rows_at_returns_the_appended_row() {
 fn backend_scale_and_row_accessors() {
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
-    assert!(b.defer_append_indexing());
     b.append_rows(
         &array![[0.0, 0.0], [1.0, 0.0]].view(),
         &array![[0.0], [1.0]].view(),
@@ -123,9 +119,7 @@ fn lnn_search_on_a_line_finds_nearest() {
 fn incremental_batch_compact_keeps_every_row_through_reopen() {
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 4, 1)
-        .unwrap()
-        .with_pending_flush_threshold(2)
-        .with_defer_append_indexing(false);
+        .unwrap();
     for i in 0..20 {
         b.append_row(&array![i as f64, 0.0, 0.0, 0.0], &array![i as f64], None)
             .unwrap();
@@ -149,9 +143,7 @@ fn multi_fragment_persist_to_disk_reopen_matches_row_count() {
     let dim = 4usize;
     {
         let mut b = BpannBackend::new_empty(path.clone(), dim, 1)
-            .unwrap()
-            .with_pending_flush_threshold(1000)
-            .with_defer_append_indexing(true);
+            .unwrap();
         for (start, count) in [(0, 1000usize), (1000, 1000usize), (2000, 500usize)] {
             let x = ndarray::Array2::from_shape_fn((count, dim), |(i, j)| (start + i + j) as f64);
             let y = ndarray::Array2::from_shape_fn((count, 1), |(i, _)| (start + i) as f64);
@@ -177,7 +169,7 @@ fn multi_fragment_persist_to_disk_reopen_matches_row_count() {
 }
 
 #[test]
-fn ensure_index_sync_noop_and_soft_sync_skips_hard_persist() {
+fn ensure_index_sync_noop_and_skips_persist() {
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
     b.ensure_index_sync().unwrap();
@@ -199,9 +191,7 @@ fn ensure_index_sync_noop_and_soft_sync_skips_hard_persist() {
 fn multi_batch_compact_above_medium_threshold() {
     let dir = TempDir::new().unwrap();
     let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 4, 1)
-        .unwrap()
-        .with_pending_flush_threshold(400)
-        .with_defer_append_indexing(false);
+        .unwrap();
     let x0 = ndarray::Array2::from_shape_fn((700, 4), |(i, j)| (i + j) as f64);
     let y0 = ndarray::Array2::from_shape_fn((700, 1), |(i, _)| i as f64);
     b.append_rows(&x0.view(), &y0.view(), None).unwrap();

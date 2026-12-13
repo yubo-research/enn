@@ -1,7 +1,5 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::Mutex;
 
 use ndarray::Array2;
 
@@ -11,7 +9,6 @@ use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, INDEX_BACKEND};
-use crate::tuning::{DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD};
 
 impl BpannBackend {
     pub fn new(
@@ -44,7 +41,7 @@ impl BpannBackend {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
         crate::heap::bound_heap_retention();
         crate::fd_limit::raise_open_file_limit();
-        fs::create_dir_all(&work_dir).map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+        fs::create_dir_all(&work_dir).map_err(|e| crate::error::io_err_at(&work_dir, e))?;
         let store_lock = crate::store_file::bpann_lock_store(&work_dir)?;
         obs::bpann_validate_index_backend(&work_dir, INDEX_BACKEND)?;
         let num_obs_counter = obs::NumObsCounter::open(&work_dir)?;
@@ -95,12 +92,8 @@ impl BpannBackend {
             num_metrics,
             metric: ScaledMetric::unscaled(num_dim),
             lsm,
-            pending_flush_threshold: DEFAULT_PENDING_FLUSH_THRESHOLD,
-            pending_hard_flush_threshold: DEFAULT_PENDING_HARD_FLUSH_THRESHOLD,
-            defer_append_indexing: true,
-            pending_unindexed: AtomicUsize::new(n.saturating_sub(indexed_rows)),
             rows_since_release: 0,
-            index_dirty: Mutex::new(indexed_rows < n),
+            unpersisted_changes: indexed_rows < n,
             num_obs_counter,
             store_lock,
             io_pacer: None,

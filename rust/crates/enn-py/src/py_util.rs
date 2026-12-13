@@ -72,10 +72,8 @@ pub fn sobol_sequence_py<'py>(
     num_points: usize,
     seed: u64,
 ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
-    use pyo3::exceptions::PyValueError;
-
     let out = ennbo::sobol_sequence(dimension, num_points, seed)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(crate::py_args::enn_err)?;
     Ok(out.into_dyn().into_pyarray(py))
 }
 
@@ -120,7 +118,7 @@ pub fn arms_from_pareto_fronts_py<'py>(
                 seed,
             )
         })
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(crate::py_args::enn_err)?;
     if indices.is_empty() {
         let empty = ndarray::Array2::<f64>::zeros((0, x_arr.ncols()));
         return Ok(empty.into_pyarray(py));

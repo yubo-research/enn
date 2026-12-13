@@ -55,7 +55,7 @@ pub fn metric_set_weights(
     model
         .inner
         .metric_set_weights(&flat)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(crate::py_args::enn_err)
 }
 
 fn flat_xy(x: &Array2<f64>, y: &Array2<f64>) -> (Vec<f64>, Vec<f64>, usize, usize, usize) {
@@ -90,7 +90,7 @@ pub fn dependence_weights<'py>(
         &tied.unwrap_or_default(),
         floor,
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
     Ok(PyArray1::from_vec(py, w))
 }
 
@@ -108,7 +108,7 @@ pub fn auto_weights<'py>(
     let (xf, yf, n, d, m) = flat_xy(&x, &y);
     let (w, gain) =
         ennbo::metric_auto::auto_weights(&xf, n, d, &yf, m, k, &tied.unwrap_or_default())
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
     Ok((PyArray1::from_vec(py, w), gain))
 }
 
@@ -133,7 +133,7 @@ pub fn auto_weights_with_se<'py>(
         k,
         &tied.unwrap_or_default(),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
     Ok((PyArray1::from_vec(py, w), gain, se))
 }
 
@@ -200,7 +200,7 @@ pub fn metric_configure(
     model
         .inner
         .metric_configure(refit_growth, seed, reservoir_capacity)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(crate::py_args::enn_err)
 }
 
 #[pyfunction]
@@ -238,7 +238,7 @@ pub fn loo_loglik(
 pub fn validate_tied_dims(tied: Vec<Vec<i64>>, num_dim: Option<usize>) -> PyResult<()> {
     let num_dim = num_dim.unwrap_or_else(|| ennbo::metric_weights::smallest_tied_dim_count(&tied));
     ennbo::metric_weights::validate_tied_dims_signed(&tied, num_dim)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(crate::py_args::enn_err)
 }
 
 #[pyclass]
@@ -251,14 +251,14 @@ impl PyReservoir {
     #[new]
     fn new(capacity: usize, num_dim: usize, seed: u64, num_outputs: usize) -> PyResult<Self> {
         let inner = ennbo::reservoir::RowReservoir::new(capacity, num_dim, num_outputs, seed)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(Self { inner })
     }
 
     fn add(&mut self, x: PyReadonlyArray2<f64>, y: PyReadonlyArray2<f64>) -> PyResult<()> {
         self.inner
             .push_rows(&x.as_array(), &y.as_array())
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     #[getter]
@@ -278,7 +278,7 @@ impl PyReservoir {
     fn x<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let len = self.__len__();
         let dim = self.inner.num_dim();
-        let rows = self.inner.x().map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let rows = self.inner.x().map_err(crate::py_args::enn_err)?;
         Ok(Array2::from_shape_vec((len, dim), rows)
             .expect("shape")
             .into_pyarray(py))

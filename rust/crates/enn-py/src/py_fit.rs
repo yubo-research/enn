@@ -1,5 +1,4 @@
 use numpy::{PyReadonlyArray1, PyReadonlyArrayDyn};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -38,7 +37,7 @@ pub fn subsample_loglik_py(
         &mut rng,
         y_std_arr.as_ref(),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
 
     Ok(result)
 }

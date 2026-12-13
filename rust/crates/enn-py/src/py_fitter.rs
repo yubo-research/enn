@@ -1,5 +1,4 @@
 use numpy::{IntoPyArray, PyArray1};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -46,7 +45,7 @@ impl PyENNStatefulFitter {
             infer_prior_precision: self.infer_prior_precision,
             affine_calibrate,
             ..ennbo::ScaleSearch::from_counts(num_fit_samples, num_fit_candidates)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?
+                .map_err(crate::py_args::enn_err)?
         };
         let result = self
             .inner
@@ -56,7 +55,7 @@ impl PyENNStatefulFitter {
                 params_warm_start.as_ref().map(|p| &p.inner),
                 &mut self.rng,
             )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(PyENNParams { inner: result })
     }
 }
@@ -88,9 +87,9 @@ pub fn fit_model_affine<'py>(
         num_fit_samples,
         &mut rng,
         kind.map_or(Ok(ennbo::Uncertainty::default()), ennbo::Uncertainty::from_name)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            .map_err(crate::py_args::enn_err)?,
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
     Ok((
         cal.a.into_pyarray(py),
         cal.b.into_pyarray(py),

@@ -1,82 +1,31 @@
-mod flush_controller;
+mod open;
 
-pub use crate::disk_bpann::enn_backend::TrainRowsAtResult;
-pub use crate::disk_bpann::DiskBpannEnnBackend;
-pub(crate) use flush_controller::DiskBackendHandle;
 pub use ennbo_bpann::mmap_store::MmapColumnStore;
 
-use ndarray::{Array1, Array2, ArrayView2};
-use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use ennbo_bpann::lsm::query::SearchWithYResult;
+use ennbo_bpann::BpannBackend;
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::error::ENNError;
 
+pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
+
 pub struct EnnBackend {
-    handle: DiskBackendHandle,
+    store: RwLock<BpannBackend>,
 }
 
-fn disk_read<'a>(
-    b: &'a Arc<RwLock<DiskBpannEnnBackend>>,
-) -> Result<std::sync::RwLockReadGuard<'a, DiskBpannEnnBackend>, ENNError> {
-    b.read()
-        .map_err(|_| ENNError::InvalidParameter("disk backend lock poisoned".to_string()))
-}
-
-fn disk_write<'a>(
-    b: &'a Arc<RwLock<DiskBpannEnnBackend>>,
-) -> Result<std::sync::RwLockWriteGuard<'a, DiskBpannEnnBackend>, ENNError> {
-    b.write()
-        .map_err(|_| ENNError::InvalidParameter("disk backend lock poisoned".to_string()))
+fn lock_poisoned() -> ENNError {
+    ENNError::Internal("disk backend lock poisoned".to_string())
 }
 
 impl EnnBackend {
-    pub fn new_disk(
-        work_dir: PathBuf,
-        train_x: Array2<f64>,
-        train_y: Array2<f64>,
-        train_yvar: Option<Array2<f64>>,
-    ) -> Result<Self, ENNError> {
-        let inner = DiskBpannEnnBackend::new(work_dir, train_x, train_y, train_yvar)?;
-        Ok(Self {
-            handle: DiskBackendHandle::new(inner),
-        })
+    fn read(&self) -> Result<RwLockReadGuard<'_, BpannBackend>, ENNError> {
+        self.store.read().map_err(|_| lock_poisoned())
     }
 
-    pub fn new_empty_disk(
-        work_dir: PathBuf,
-        num_dim: usize,
-        num_metrics: usize,
-        pending_flush_threshold: Option<usize>,
-    ) -> Result<Self, ENNError> {
-        let inner = DiskBpannEnnBackend::new_empty_with_threshold(
-            work_dir,
-            num_dim,
-            num_metrics,
-            pending_flush_threshold,
-        )?;
-        Ok(Self {
-            handle: DiskBackendHandle::new(inner),
-        })
-    }
-
-    pub(crate) fn handle(&self) -> &DiskBackendHandle {
-        &self.handle
-    }
-
-    fn read(&self) -> Result<std::sync::RwLockReadGuard<'_, DiskBpannEnnBackend>, ENNError> {
-        disk_read(self.handle.data())
-    }
-
-    fn write(&self) -> Result<std::sync::RwLockWriteGuard<'_, DiskBpannEnnBackend>, ENNError> {
-        disk_write(self.handle.data())
-    }
-
-    pub fn wait_for_flush(&self) -> Result<(), ENNError> {
-        self.handle.wait_for_flush()
-    }
-
-    pub fn schedule_background_flush(&self) -> Result<(), ENNError> {
-        self.handle.schedule_background_flush()
+    fn write(&self) -> Result<RwLockWriteGuard<'_, BpannBackend>, ENNError> {
+        self.store.write().map_err(|_| lock_poisoned())
     }
 
     pub fn len(&self) -> usize {
@@ -101,24 +50,34 @@ impl EnnBackend {
         self.shape().1
     }
 
-    pub fn mark_index_stale(&self) {
-        if let Ok(mut g) = self.write() {
-            g.mark_index_stale();
-        }
+    pub fn mark_index_stale(&self) -> Result<(), ENNError> {
+        self.write()?.mark_index_stale();
+        Ok(())
+    }
+
+    pub fn has_yvar(&self) -> bool {
+        self.read().map(|g| g.has_yvar()).unwrap_or(false)
+    }
+
+    pub fn append_layout(&self) -> Result<ennbo_bpann::observation::AppendLayout, ENNError> {
+        Ok(self.read()?.append_layout())
+    }
+
+    pub fn pending_rows(&self) -> Result<usize, ENNError> {
+        Ok(self.read()?.pending_rows())
     }
 
     pub fn append_rows(
-        &mut self,
+        &self,
         x: &ArrayView2<f64>,
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        self.write()?.append_rows(x, y, yvar)
+        Ok(self.write()?.append_rows(x, y, yvar)?)
     }
 
     pub fn ensure_index_sync(&self) -> Result<(), ENNError> {
-        self.handle.wait_for_flush()?;
-        self.write()?.ensure_index_sync()
+        Ok(self.write()?.ensure_index_sync()?)
     }
 
     pub fn indexed_rows(&self) -> Result<usize, ENNError> {
@@ -126,21 +85,19 @@ impl EnnBackend {
     }
 
     pub fn metric_scale(&self) -> Result<Option<Array1<f64>>, ENNError> {
-        Ok(self.read()?.metric_scale())
+        Ok(self.read()?.metric_scale().map(|s| Array1::from(s.to_vec())))
     }
 
     pub fn set_metric_scale(&self, x_scale: &Array1<f64>) -> Result<(), ENNError> {
-        self.handle.wait_for_flush()?;
-        self.write()?.set_metric_scale(x_scale)
+        Ok(self.write()?.rescale_metric(x_scale)?)
     }
 
     pub fn rebuild_stale_index(&self) -> Result<(), ENNError> {
-        self.handle.wait_for_flush()?;
-        self.write()?.rebuild_stale_index()
+        Ok(self.write()?.rebuild_stale_index()?)
     }
 
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
-        self.read()?.train_rows_at(indices)
+        Ok(self.read()?.train_rows_at(indices)?)
     }
 
     pub fn scattered_rows(
@@ -151,27 +108,32 @@ impl EnnBackend {
     }
 
     pub fn y_rows(&self, start: usize, end: usize) -> Result<Array2<f64>, ENNError> {
-        self.read()?.y_rows(start, end)
+        let g = self.read()?;
+        let mut out = Array2::zeros((end.saturating_sub(start), g.num_metrics()));
+        for (r, i) in (start..end).enumerate() {
+            out.row_mut(r)
+                .assign(&ArrayView1::from(g.mmap_row_y_and_yvar(i)?.0));
+        }
+        Ok(out)
     }
 
     pub fn row_x(&self, i: usize) -> Result<Array1<f64>, ENNError> {
-        self.read()?.row_x(i)
+        Ok(Array1::from(self.read()?.mmap_row_slice(i)?.to_vec()))
     }
 
     pub fn row_y(&self, i: usize) -> Result<Array1<f64>, ENNError> {
-        self.read()?.row_y(i)
+        let g = self.read()?;
+        let (y, _) = g.mmap_row_y_and_yvar(i)?;
+        Ok(Array1::from(y.to_vec()))
     }
 
     pub fn row_yvar(&self, i: usize) -> Result<Option<Array1<f64>>, ENNError> {
-        self.read()?.row_yvar(i)
+        let g = self.read()?;
+        let (_, yvar) = g.mmap_row_y_and_yvar(i)?;
+        Ok(yvar.map(|row| Array1::from(row.to_vec())))
     }
 
-    pub fn search(
-        &self,
-        x: &ArrayView2<f64>,
-        search_k: i32,
-        exclude_nearest: bool,
-    ) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
+    fn check_query(&self, x: &ArrayView2<f64>, search_k: i32) -> Result<(), ENNError> {
         if search_k <= 0 {
             return Err(ENNError::InvalidParameter(format!(
                 "search_k must be > 0, got {search_k}"
@@ -184,11 +146,32 @@ impl EnnBackend {
                 got: x.shape().to_vec(),
             });
         }
-        self.read()?.search(x, search_k, exclude_nearest)
+        Ok(())
+    }
+
+    pub fn search(
+        &self,
+        x: &ArrayView2<f64>,
+        search_k: i32,
+        exclude_nearest: bool,
+    ) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
+        self.check_query(x, search_k)?;
+        Ok(self.read()?.search(x, search_k as usize, exclude_nearest)?)
+    }
+
+    pub(crate) fn search_with_y(
+        &self,
+        x: &ArrayView2<f64>,
+        search_k: i32,
+        exclude_nearest: bool,
+    ) -> Result<SearchWithYResult, ENNError> {
+        Ok(self
+            .read()?
+            .search_with_y(x, search_k as usize, exclude_nearest)?)
     }
 
     pub fn index_memory_bytes(&self) -> Result<usize, ENNError> {
-        self.read()?.index_memory_bytes()
+        Ok(self.read()?.index_memory_bytes())
     }
 
     pub fn index_len(&self) -> usize {
@@ -196,11 +179,11 @@ impl EnnBackend {
     }
 
     pub(crate) fn persist_index_to_disk(&self) -> Result<(), ENNError> {
-        self.handle.persist_index_to_disk()
+        Ok(self.write()?.persist_index_to_disk()?)
     }
 
     pub(crate) fn release_observation_pages(&self) -> Result<(), ENNError> {
-        self.write()?.release_observation_pages()
+        Ok(self.write()?.release_observation_pages()?)
     }
 }
 
@@ -241,22 +224,50 @@ mod backend_tests {
         assert_eq!(idx[[0, 0]], 0);
         assert!(backend.search(&array![[0.1]].view(), 1, false).is_err());
         assert!(backend.search(&array![[0.1, 0.2]].view(), 0, false).is_err());
+        let (_, near, _) = backend
+            .search_with_y(&array![[0.9, 0.0]].view(), 1, false)
+            .unwrap();
+        assert_eq!(near[[0, 0]], 1);
         assert_eq!(backend.y_rows(0, 2).unwrap(), array![[0.0], [1.0]]);
         assert_eq!(backend.scattered_rows(&[1]).unwrap().1, array![[1.0]]);
+        assert_eq!(backend.row_x(1).unwrap(), array![1.0, 0.0]);
         assert_eq!(backend.row_y(1).unwrap()[0], 1.0);
         assert!(backend.row_yvar(1).unwrap().is_none());
         assert!(backend.index_memory_bytes().is_ok());
-        backend.mark_index_stale();
-        backend.schedule_background_flush().unwrap();
-        backend.wait_for_flush().unwrap();
         backend.release_observation_pages().unwrap();
+    }
+
+    #[test]
+    fn appended_rows_are_indexed_at_once_until_marked_stale() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = EnnBackend::new_empty_disk(dir.path().to_path_buf(), 2, 1).unwrap();
+        backend
+            .append_rows(&array![[0.0, 0.0], [1.0, 1.0]].view(), &array![[1.0], [2.0]].view(), None)
+            .unwrap();
+        assert_eq!(backend.pending_rows().unwrap(), 0);
+        assert_eq!(backend.indexed_rows().unwrap(), 2);
+        backend.mark_index_stale().unwrap();
+        assert_eq!(backend.pending_rows().unwrap(), 2);
+        backend.ensure_index_sync().unwrap();
+        assert_eq!(backend.pending_rows().unwrap(), 0);
+    }
+
+    #[test]
+    fn append_rows_shape_error_maps_invalid_shape() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let backend = EnnBackend::new_empty_disk(dir.path().to_path_buf(), 2, 1).unwrap();
+        let err = backend
+            .append_rows(&array![[0.0, 0.0, 0.0]].view(), &array![[0.0]].view(), None)
+            .unwrap_err();
+        assert!(matches!(err, ENNError::InvalidShape { .. }));
     }
 
     #[test]
     fn empty_disk_backend_is_empty() {
         let dir = tempfile::TempDir::new().unwrap();
-        let backend = EnnBackend::new_empty_disk(dir.path().to_path_buf(), 2, 1, None).unwrap();
+        let backend = EnnBackend::new_empty_disk(dir.path().to_path_buf(), 2, 1).unwrap();
         assert!(backend.is_empty());
-        assert_eq!(disk_read(backend.handle().data()).unwrap().len(), 0);
+        assert_eq!(backend.read().unwrap().len(), 0);
+        assert!(backend.write().is_ok());
     }
 }

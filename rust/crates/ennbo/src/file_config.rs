@@ -46,14 +46,13 @@ const RETIRED_BPANN_KEYS: &[&str] = &[
     "search_beam_width",
     "exhaustive_search_row_limit",
     "skip_refinement_row_limit",
+    "pending_flush_threshold",
+    "pending_hard_flush_threshold",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BpannConfig {
-    pub pending_flush_threshold: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_hard_flush_threshold: Option<usize>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub io_pace_bytes_per_s: u64,
 }
@@ -62,40 +61,9 @@ fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 
-impl Default for BpannConfig {
-    fn default() -> Self {
-        ennbo_bpann::BpannTuning::default().into()
-    }
-}
-
-impl From<ennbo_bpann::BpannTuning> for BpannConfig {
-    fn from(t: ennbo_bpann::BpannTuning) -> Self {
-        Self {
-            pending_flush_threshold: t.pending_flush_threshold,
-            pending_hard_flush_threshold: Some(t.pending_hard_flush_threshold),
-            io_pace_bytes_per_s: t.io_pace_bytes_per_s,
-        }
-    }
-}
-
 impl BpannConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        self.to_tuning().validate()
-    }
-
-    pub fn resolved_pending_hard_flush_threshold(&self) -> usize {
-        self.pending_hard_flush_threshold.unwrap_or_else(|| {
-            std::cmp::max(
-                ennbo_bpann::DEFAULT_PENDING_HARD_FLUSH_THRESHOLD,
-                self.pending_flush_threshold,
-            )
-        })
-    }
-
     fn to_tuning(&self) -> ennbo_bpann::BpannTuning {
         ennbo_bpann::BpannTuning {
-            pending_flush_threshold: self.pending_flush_threshold,
-            pending_hard_flush_threshold: self.resolved_pending_hard_flush_threshold(),
             io_pace_bytes_per_s: self.io_pace_bytes_per_s,
         }
     }
@@ -150,13 +118,10 @@ impl Config {
                 bpann.remove(*key);
             }
         }
-        let file = ConfigFile::deserialize(table).map_err(|e| e.to_string())?;
-        file.bpann.validate()?;
-        Ok(file)
+        ConfigFile::deserialize(table).map_err(|e| e.to_string())
     }
 
     pub fn save(&self, file: &ConfigFile) -> Result<(), String> {
-        file.bpann.validate()?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -179,12 +144,8 @@ impl Config {
         Ok(self.load()?.bpann)
     }
 
-    pub fn pending_flush_threshold(&self) -> Result<usize, String> {
-        Ok(self.bpann()?.pending_flush_threshold)
-    }
-
-    pub fn pending_hard_flush_threshold(&self) -> Result<usize, String> {
-        Ok(self.bpann()?.resolved_pending_hard_flush_threshold())
+    pub fn io_pace_bytes_per_s(&self) -> Result<u64, String> {
+        Ok(self.bpann()?.io_pace_bytes_per_s)
     }
 }
 
@@ -199,172 +160,89 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn write_config(dir: &TempDir, text: &str) -> Config {
+        let path = dir.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        Config::with_path(&path)
+    }
+
     #[test]
     fn creates_default_file_when_missing() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("config.toml");
         assert!(!path.exists());
         let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 250);
-        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3000);
+        assert_eq!(cfg.io_pace_bytes_per_s().unwrap(), 0);
         assert!(path.exists());
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("pending_flush_threshold = 250"));
-        assert!(text.contains("pending_hard_flush_threshold = 3000"));
+        assert!(!text.contains("flush_threshold"), "{text}");
     }
 
     #[test]
     fn accessors_reread_updated_file() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 250);
-        let mut file = ConfigFile::default();
-        file.bpann.pending_flush_threshold = 2_000;
-        file.bpann.pending_hard_flush_threshold = Some(4_000);
+        let cfg = Config::with_path(dir.path().join("config.toml"));
+        assert_eq!(cfg.io_pace_bytes_per_s().unwrap(), 0);
+        let file = ConfigFile {
+            bpann: BpannConfig {
+                io_pace_bytes_per_s: 1_000,
+            },
+        };
         cfg.save(&file).unwrap();
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 2_000);
-        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 4_000);
+        assert_eq!(cfg.io_pace_bytes_per_s().unwrap(), 1_000);
+        assert!(fs::read_to_string(cfg.path()).unwrap().contains("io_pace_bytes_per_s = 1000"));
     }
 
     #[test]
-    fn missing_hard_key_with_soft_above_default_preserves_soft() {
+    fn retired_flush_threshold_keys_in_an_existing_file_are_ignored() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "[bpann]\npending_flush_threshold = 2000\n",
-        )
-        .unwrap();
-        let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 2_000);
-        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3_000);
-    }
-
-    #[test]
-    fn missing_hard_key_with_soft_above_default_hard_uses_soft() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "[bpann]\npending_flush_threshold = 5000\n",
-        )
-        .unwrap();
-        let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 5_000);
-        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 5_000);
-    }
-
-    #[test]
-    fn missing_hard_key_with_default_soft_uses_default_hard() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "[bpann]\npending_flush_threshold = 250\n",
-        )
-        .unwrap();
-        let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 250);
-        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3000);
-    }
-
-    #[test]
-    fn explicit_hard_below_soft_is_rejected() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "[bpann]\npending_flush_threshold = 2000\npending_hard_flush_threshold = 1000\n",
-        )
-        .unwrap();
-        let err = Config::with_path(&path).load().unwrap_err();
-        assert!(err.contains("pending_hard_flush_threshold"), "{err}");
-    }
-
-    #[test]
-    fn save_rejects_hard_below_soft() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        let cfg = Config::with_path(&path);
-        let mut file = ConfigFile::default();
-        file.bpann.pending_flush_threshold = 500;
-        file.bpann.pending_hard_flush_threshold = Some(100);
-        let err = cfg.save(&file).unwrap_err();
-        assert!(err.contains("pending_hard_flush_threshold"));
-    }
-
-    #[test]
-    fn save_rejects_invalid_parameters() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        let cfg = Config::with_path(&path);
-        let mut file = ConfigFile::default();
-        file.bpann.pending_flush_threshold = 0;
-        let err = cfg.save(&file).unwrap_err();
-        assert!(err.contains("pending_flush_threshold"));
-    }
-
-    fn load_error(text: &str) -> String {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(&path, text).unwrap();
-        let cfg = Config::with_path(&path);
-        let err = cfg.load().unwrap_err();
-        assert!(cfg.pending_flush_threshold().is_err());
-        assert!(err.contains(path.to_str().unwrap()), "{err}");
-        err
-    }
-
-    #[test]
-    fn load_rejects_out_of_range_value() {
-        let err = load_error("[bpann]\npending_flush_threshold = 0\n");
-        assert!(err.contains("pending_flush_threshold"), "{err}");
-    }
-
-    #[test]
-    fn load_rejects_unknown_key() {
-        let err = load_error("[bpann]\npending_flush_treshold = 10\n");
-        assert!(err.contains("pending_flush_treshold"), "{err}");
-    }
-
-    #[test]
-    fn load_rejects_unknown_section() {
-        let err = load_error("[bpan]\npending_flush_threshold = 10\n");
-        assert!(err.contains("bpan"), "{err}");
-    }
-
-    #[test]
-    fn load_rejects_bad_type() {
-        let err = load_error("[bpann]\npending_flush_threshold = \"wide\"\n");
-        assert!(err.contains("pending_flush_threshold"), "{err}");
-    }
-
-    #[test]
-    fn load_rejects_unparseable_file() {
-        load_error("[bpann\npending_flush_threshold = 10\n");
-    }
-
-    #[test]
-    fn load_accepts_valid_override() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(&path, "[bpann]\npending_flush_threshold = 10\n").unwrap();
-        assert_eq!(Config::with_path(&path).pending_flush_threshold().unwrap(), 10);
+        let cfg = write_config(
+            &dir,
+            "[bpann]\npending_flush_threshold = 2000\npending_hard_flush_threshold = 1000\nio_pace_bytes_per_s = 30\n",
+        );
+        assert_eq!(cfg.load().unwrap().bpann.io_pace_bytes_per_s, 30);
     }
 
     #[test]
     fn retired_keys_in_an_existing_file_are_ignored() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        fs::write(
-            &path,
-            "[bpann]\npending_flush_threshold = 400\nsearch_beam_width = 4\nindex_compact_fragment_max = 32\n",
-        )
-        .unwrap();
-        let cfg = Config::with_path(&path);
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 400);
-        assert_eq!(cfg.pending_hard_flush_threshold().unwrap(), 3000);
+        let cfg = write_config(
+            &dir,
+            "[bpann]\nsearch_beam_width = 4\nindex_compact_fragment_max = 32\n",
+        );
+        assert_eq!(cfg.load().unwrap(), ConfigFile::default());
+    }
+
+    fn load_error(text: &str) -> String {
+        let dir = TempDir::new().unwrap();
+        let cfg = write_config(&dir, text);
+        let err = cfg.load().unwrap_err();
+        assert!(cfg.io_pace_bytes_per_s().is_err());
+        assert!(err.contains(cfg.path().to_str().unwrap()), "{err}");
+        err
+    }
+
+    #[test]
+    fn load_rejects_unknown_key() {
+        let err = load_error("[bpann]\nio_pace_byte_per_s = 10\n");
+        assert!(err.contains("io_pace_byte_per_s"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_unknown_section() {
+        let err = load_error("[bpan]\nio_pace_bytes_per_s = 10\n");
+        assert!(err.contains("bpan"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_bad_type() {
+        let err = load_error("[bpann]\nio_pace_bytes_per_s = \"wide\"\n");
+        assert!(err.contains("io_pace_bytes_per_s"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_unparseable_file() {
+        load_error("[bpann\nio_pace_bytes_per_s = 10\n");
     }
 
     #[test]
@@ -374,13 +252,8 @@ mod tests {
         set_config_path(Some(path.clone())).unwrap();
         let cfg = Config::new();
         assert_eq!(cfg.path(), path.as_path());
-        assert_eq!(cfg.pending_flush_threshold().unwrap(), 250);
+        assert_eq!(cfg.io_pace_bytes_per_s().unwrap(), 0);
         let _ = set_config_path(None);
-    }
-
-    #[test]
-    fn default_bpann_config_is_valid() {
-        assert!(BpannConfig::default().validate().is_ok());
     }
 
     #[test]
@@ -402,15 +275,10 @@ mod tests {
     }
 
     #[test]
-    fn install_tuning_picks_up_threshold_overrides() {
+    fn install_tuning_picks_up_io_pace() {
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
-        let cfg = Config::with_path(&path);
-        let mut file = ConfigFile::default();
-        file.bpann.pending_flush_threshold = 700;
-        file.bpann.pending_hard_flush_threshold = Some(9_000);
-        cfg.save(&file).unwrap();
+        let cfg = write_config(&dir, "[bpann]\nio_pace_bytes_per_s = 300\n");
         let t = cfg.load().unwrap().bpann.to_tuning();
-        assert_eq!((t.pending_flush_threshold, t.pending_hard_flush_threshold), (700, 9_000));
+        assert_eq!(t.io_pace_bytes_per_s, 300);
     }
 }

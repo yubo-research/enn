@@ -135,7 +135,7 @@ impl RunStore {
         self.observations = None;
         match std::fs::remove_file(self.work_dir.join(OBSERVATIONS_FILE)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(ENNError::InvalidParameter(e.to_string()))
+                Err(ENNError::from(e))
             }
             _ => Ok(()),
         }
@@ -166,7 +166,7 @@ impl RunStore {
         let Some(parent) = self.work_dir.parent().filter(|p| !p.as_os_str().is_empty()) else {
             return Ok(());
         };
-        sync_dir(parent).map_err(|e| ENNError::InvalidParameter(e.to_string()))
+        sync_dir(parent).map_err(|e| ENNError::io(parent.display(), e))
     }
 }
 
@@ -183,7 +183,7 @@ pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Opt
         crate::store_identity::claim_store_dir(&work_dir)?;
     }
     let mut optimizer = recipe.build(&work_dir, seed)?;
-    std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+    std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::io(work_dir.display(), e))?;
     bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(ENNError::from)?;
     optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
     optimizer.write_snapshot(false)?;

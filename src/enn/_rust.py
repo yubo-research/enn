@@ -16,7 +16,7 @@ except ImportError as exc:
 
 
 hypervolume_2d_max = _ext.hypervolume.hypervolume_2d_max
-normal_hash_batch_multi_seed_fast = _ext.hash.normal_hash_batch_multi_seed_fast
+normal_hash_splitmix = _ext.hash.normal_hash_splitmix
 standardize_y = _ext.util.standardize_y
 pareto_front_2d_maximize = _ext.util.pareto_front_2d_maximize
 calculate_sobol_indices = _ext.util.calculate_sobol_indices
@@ -46,7 +46,7 @@ AUTO_REFIT_GROWTH = _ext.model.AUTO_REFIT_GROWTH
 AUTO_RESCALE_TOL = _ext.model.AUTO_RESCALE_TOL
 DEPENDENCE_FLOOR = _ext.model.DEPENDENCE_FLOOR
 fit_model_affine = _ext.fit.fit_model_affine
-normal_hash_batch_multi_seed = _ext.hash.normal_hash_batch_multi_seed
+normal_hash_philox = _ext.hash.normal_hash_philox
 fit_affine = _ext.util.fit_affine
 affine_map_mu = _ext.util.affine_map_mu
 affine_map_draws = _ext.util.affine_map_draws
@@ -84,7 +84,7 @@ __all__ = [
     "create_optimizer_zero",
     "ensure_config_file",
     "hypervolume_2d_max",
-    "normal_hash_batch_multi_seed_fast",
+    "normal_hash_splitmix",
     "pareto_front_2d_maximize",
     "set_config_path",
     "sobol_sequence",

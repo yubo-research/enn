@@ -19,7 +19,7 @@ fn philox_normal(seed: u64, index: i64, metric: usize) -> f64 {
     ndtri(u)
 }
 
-pub fn philox_normal_hash(
+pub fn normal_hash_philox(
     function_seeds: &[i64],
     data_indices: &[i64],
     num_metrics: i64,
@@ -50,28 +50,20 @@ pub fn philox_normal_hash(
     .expect("shape"))
 }
 
-pub fn normal_hash_batch_multi_seed(
-    function_seeds: &[i64],
-    data_indices: &[i64],
-    num_metrics: i64,
-) -> Result<ArrayD<f64>, HashError> {
-    philox_normal_hash(function_seeds, data_indices, num_metrics)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hash::normal_hash_batch_multi_seed_fast;
+    use crate::hash::normal_hash_splitmix;
 
     #[test]
-    fn test_reference_wrapper_matches_fast() {
+    fn philox_and_splitmix_hashes_share_shape_but_differ_in_value() {
         let seeds = vec![7i64, 11i64];
         let indices = vec![3i64, 3i64, 9i64];
         let num_metrics = 2;
 
-        let fast = normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics).unwrap();
-        let wrapped = normal_hash_batch_multi_seed(&seeds, &indices, num_metrics).unwrap();
-        assert_eq!(wrapped.shape(), fast.shape());
-        assert_ne!(wrapped, fast);
+        let splitmix = normal_hash_splitmix(&seeds, &indices, num_metrics).unwrap();
+        let philox = normal_hash_philox(&seeds, &indices, num_metrics).unwrap();
+        assert_eq!(philox.shape(), splitmix.shape());
+        assert_ne!(philox, splitmix);
     }
 }

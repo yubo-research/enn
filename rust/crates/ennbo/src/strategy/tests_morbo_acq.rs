@@ -89,12 +89,6 @@ impl Surrogate for TieSurrogate {
     fn observations_x(&self) -> Result<Option<Array2<f64>>, ENNError> {
         Ok(None)
     }
-    fn schedule_background_flush(&self) -> Result<(), ENNError> {
-        Ok(())
-    }
-    fn wait_for_background_flush(&self) -> Result<(), ENNError> {
-        Ok(())
-    }
     fn release_observation_pages(&self) -> Result<(), ENNError> {
         Ok(())
     }

@@ -15,9 +15,9 @@ def _assert_default_config_written(cfg: Path) -> None:
     assert cfg.is_file()
     text = cfg.read_text(encoding="utf-8")
     assert "[bpann]" in text
-    assert "pending_flush_threshold = 250" in text
-    assert "pending_hard_flush_threshold = 3000" in text
     for retired in (
+        "pending_flush_threshold",
+        "pending_hard_flush_threshold",
         "search_beam_width",
         "index_compact_rows_per_fragment",
         "exhaustive_search_row_limit",
@@ -35,8 +35,8 @@ def test_ensure_config_file_creates_defaults(tmp_path: Path) -> None:
         set_config_path(None)
 
 
-def test_missing_hard_key_with_elevated_soft_preserves_soft(tmp_path: Path) -> None:
-    """Absent hard must not wipe soft>1000 via full-default-fallback (Q5)."""
+def test_retired_flush_threshold_keys_still_load(tmp_path: Path) -> None:
+    """Config files written before deferral was removed must keep loading unchanged."""
     cfg = tmp_path / "config.toml"
     cfg.write_text(
         "[bpann]\npending_flush_threshold = 2000\nsearch_beam_width = 1\n",
@@ -50,23 +50,22 @@ def test_missing_hard_key_with_elevated_soft_preserves_soft(tmp_path: Path) -> N
     assert Path(path) == cfg
     text = cfg.read_text(encoding="utf-8")
     assert "pending_flush_threshold = 2000" in text
-    assert "pending_hard_flush_threshold" not in text
 
 
 def test_invalid_config_aborts_with_named_key(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
-    cfg.write_text("[bpann]\npending_flush_treshold = 10\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="pending_flush_treshold"):
+    cfg.write_text("[bpann]\nio_pace_byte_per_s = 10\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="io_pace_byte_per_s"):
         set_config_path(str(cfg))
     set_config_path(None)
 
 
 def test_invalid_config_aborts_model_construction(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
-    cfg.write_text("[bpann]\npending_flush_threshold = 10\n", encoding="utf-8")
+    cfg.write_text("[bpann]\nio_pace_bytes_per_s = 10\n", encoding="utf-8")
     set_config_path(str(cfg))
     try:
-        cfg.write_text("[bpan]\npending_flush_threshold = 10\n", encoding="utf-8")
+        cfg.write_text("[bpan]\nio_pace_bytes_per_s = 10\n", encoding="utf-8")
         rng = np.random.default_rng(0)
         with pytest.raises(ValueError, match="bpan"):
             EpistemicNearestNeighbors(

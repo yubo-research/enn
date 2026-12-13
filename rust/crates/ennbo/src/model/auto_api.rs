@@ -108,7 +108,7 @@ impl EpistemicNearestNeighbors {
         }
         validate_tied_dims(&tied, self.num_dim)?;
         let mut metric = AutoMetric::new(self.num_dim, self.num_metrics, tied, 0)?;
-        if self.num_dim > 256 {
+        if self.num_dim > crate::metric_auto::DISK_RESERVOIR_ABOVE_NUM_DIM {
             metric.attach_disk_reservoir(self.layout.work_dir())?;
         }
         self.auto_metric = Some(metric);
@@ -261,7 +261,7 @@ mod tests {
         let work = dir.path().join("s");
         let sine_of_dim_0 = |x: &Array2<f64>| x.column(0).mapv(|v| (6.0 * v).sin()).insert_axis(ndarray::Axis(1));
         let x = uniform_rows(40_000, 4, 9);
-        let mut model = EpistemicNearestNeighbors::new_empty(4, 1, EnnLayout::new(&work, true).unwrap(), None).unwrap();
+        let mut model = EpistemicNearestNeighbors::new_empty(4, 1, EnnLayout::new(&work, true).unwrap()).unwrap();
         model.metric_configure(None, None, Some(1_000)).unwrap();
         model.add(&x.view(), &sine_of_dim_0(&x).view(), None).unwrap();
         model.metric_set_weights(&[1e-4, 1.0, 1e2, 1.0]).unwrap();

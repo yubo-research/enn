@@ -261,22 +261,6 @@ impl Surrogate for ENNSurrogate {
         model.prepare_new_rows(x_new, y_new, yvar_new).map(|_| ())
     }
 
-    fn schedule_background_flush(&self) -> Result<(), ENNError> {
-        if let Some(model) = self.state.model() {
-            model.backend.schedule_background_flush()
-        } else {
-            Ok(())
-        }
-    }
-
-    fn wait_for_background_flush(&self) -> Result<(), ENNError> {
-        if let Some(model) = self.state.model() {
-            model.backend.wait_for_flush()
-        } else {
-            Ok(())
-        }
-    }
-
     fn release_observation_pages(&self) -> Result<(), ENNError> {
         if let Some(model) = self.state.model() {
             model.index_access().release_observation_pages()
@@ -286,13 +270,7 @@ impl Surrogate for ENNSurrogate {
     }
 
     fn clear_observations(&mut self) -> Result<(), ENNError> {
-        let had_model = match self.state.model() {
-            Some(model) => {
-                model.backend.wait_for_flush()?;
-                true
-            }
-            None => false,
-        };
+        let had_model = self.state.model().is_some();
         self.state = FitState::Unfitted;
         if had_model {
             crate::store_files::remove_store(self.config.layout.work_dir())?;
@@ -395,10 +373,7 @@ impl Surrogate for ENNSurrogate {
 
     fn flush_rows(&self) -> Result<(), ENNError> {
         match self.state.model() {
-            Some(model) => {
-                model.backend.wait_for_flush()?;
-                model.persist_index_to_disk()
-            }
+            Some(model) => model.persist_index_to_disk(),
             None => Ok(()),
         }
     }
@@ -736,12 +711,10 @@ mod tests {
         let y = Array2::from_shape_fn((4_096, 1), |(i, _)| (i as f64) * 0.01);
         sur.fit_append(&x.view(), &y.view(), None, &mut rng)
             .unwrap();
-        sur.wait_for_background_flush().unwrap();
         let n = sur.model().expect("model").len();
         assert_eq!(indexed_rows(&sur), n, "first bulk disk tell must index every row");
         sur.fit_append(&x.view(), &y.view(), None, &mut rng)
             .unwrap();
-        sur.wait_for_background_flush().unwrap();
         assert_eq!(indexed_rows(&sur), sur.model().expect("model").len());
     }
 
@@ -772,7 +745,6 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(sur.model().expect("model").len(), 23);
-        sur.wait_for_background_flush().unwrap();
         let after = indexed_rows(&sur);
         assert!(after >= before && after <= 23, "before={before} after={after}");
     }

@@ -107,7 +107,7 @@ impl StoreIdentity {
     }
 
     pub(crate) fn record(&self, work_dir: &Path) -> Result<(), ENNError> {
-        std::fs::create_dir_all(work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+        std::fs::create_dir_all(work_dir).map_err(|e| ENNError::io(work_dir.display(), e))?;
         bpann_write_json(&work_dir.join(STORE_IDENTITY_FILE), self).map_err(ENNError::from)
     }
 

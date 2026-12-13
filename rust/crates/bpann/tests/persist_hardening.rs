@@ -12,9 +12,7 @@ fn multi_fragment_persist_preserves_in_session_neighbors() {
     let dim = 4usize;
     let query = ndarray::Array2::from_shape_fn((1, dim), |(_, j)| j as f64 * 0.01);
     let mut b = BpannBackend::new_empty(path.clone(), dim, 1)
-        .unwrap()
-        .with_pending_flush_threshold(1000)
-        .with_defer_append_indexing(true);
+        .unwrap();
     for (start, count) in [(0, 1000usize), (1000, 1000usize), (2000, 500usize)] {
         let x = ndarray::Array2::from_shape_fn((count, dim), |(i, j)| (start + i + j) as f64);
         let y = ndarray::Array2::from_shape_fn((count, 1), |(i, _)| (start + i) as f64);
@@ -132,61 +130,52 @@ fn a_manifest_under_the_pre_v1_name_is_adopted_and_migrated() {
 }
 
 #[test]
-fn soft_sync_search_metamorphic_matches_hard_persist() {
+fn index_sync_search_metamorphic_matches_persist() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_path_buf();
-    let mut soft = BpannBackend::new_empty(path.clone(), 3, 1)
-        .unwrap()
-        .with_pending_flush_threshold(10)
-        .with_defer_append_indexing(true);
-    let mut hard = BpannBackend::new_empty(path.join("hard"), 3, 1)
-        .unwrap()
-        .with_pending_flush_threshold(10)
-        .with_defer_append_indexing(true);
+    let mut synced = BpannBackend::new_empty(path.clone(), 3, 1)
+        .unwrap();
+    let mut persisted = BpannBackend::new_empty(path.join("persisted"), 3, 1)
+        .unwrap();
     let x = ndarray::Array2::from_shape_fn((40, 3), |(i, j)| (i * 3 + j) as f64 * 0.1);
     let y = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| i as f64);
-    soft.append_rows(&x.view(), &y.view(), None).unwrap();
-    hard.append_rows(&x.view(), &y.view(), None).unwrap();
-    soft.ensure_index_sync().unwrap();
-    hard.ensure_index_sync().unwrap();
-    hard.persist_index_to_disk().unwrap();
+    synced.append_rows(&x.view(), &y.view(), None).unwrap();
+    persisted.append_rows(&x.view(), &y.view(), None).unwrap();
+    synced.ensure_index_sync().unwrap();
+    persisted.ensure_index_sync().unwrap();
+    persisted.persist_index_to_disk().unwrap();
     let query = ndarray::Array2::from_shape_fn((2, 3), |(i, j)| (i + j) as f64 * 0.07);
-    let (d_soft, i_soft) = soft.search(&query.view(), 5, false).unwrap();
-    let (d_hard, i_hard) = hard.search(&query.view(), 5, false).unwrap();
-    assert_eq!(i_soft, i_hard);
-    for (a, b) in d_soft.iter().zip(d_hard.iter()) {
+    let (d_synced, i_synced) = synced.search(&query.view(), 5, false).unwrap();
+    let (d_persisted, i_persisted) = persisted.search(&query.view(), 5, false).unwrap();
+    assert_eq!(i_synced, i_persisted);
+    for (a, b) in d_synced.iter().zip(d_persisted.iter()) {
         assert!((a - b).abs() < 1e-9, "{a} vs {b}");
     }
 }
 
 #[test]
-fn soft_sync_fuzz_pending_drain_all_seeds() {
+fn append_fuzz_leaves_nothing_pending_all_seeds() {
     use rand::{RngExt, SeedableRng};
     use rand::rngs::ChaCha8Rng;
     let seed: u64 = 0x5EED_F1A5;
-    println!("soft_sync_fuzz seed={seed}");
+    println!("append_fuzz seed={seed}");
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     for trial in 0..8 {
         let dir = TempDir::new().unwrap();
-        let threshold = rng.random_range(1usize..=7);
+        let half_batch = rng.random_range(1usize..=7);
         let batches = rng.random_range(1usize..=5);
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap()
-            .with_pending_flush_threshold(threshold)
-            .with_defer_append_indexing(true);
+            .unwrap();
         let mut total = 0usize;
         for _ in 0..batches {
-            let n = rng.random_range(1usize..=threshold.saturating_mul(2).max(2));
+            let n = rng.random_range(1usize..=half_batch.saturating_mul(2).max(2));
             let x = ndarray::Array2::from_shape_fn((n, 2), |(i, j)| {
                 rng.random::<f64>() + (total + i + j) as f64 * 0.01
             });
             let y = ndarray::Array2::from_shape_fn((n, 1), |(i, _)| (total + i) as f64);
             b.append_rows(&x.view(), &y.view(), None).unwrap();
             total += n;
-            if b.pending_rows() >= threshold {
-                b.ensure_index_sync().unwrap();
-                assert_eq!(b.pending_rows(), 0, "trial={trial}");
-            }
+            assert_eq!(b.pending_rows(), 0, "trial={trial}");
         }
         b.ensure_index_sync().unwrap();
         assert_eq!(b.indexed_rows(), total, "trial={trial}");
@@ -197,15 +186,13 @@ fn soft_sync_fuzz_pending_drain_all_seeds() {
 }
 
 #[test]
-fn soft_sync_advances_index_without_rewriting_pages() {
+fn index_sync_advances_index_without_rewriting_pages() {
     use std::fs;
     use std::hash::{Hash, Hasher};
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_path_buf();
     let mut b = BpannBackend::new_empty(path.clone(), 4, 1)
-        .unwrap()
-        .with_pending_flush_threshold(100)
-        .with_defer_append_indexing(true);
+        .unwrap();
     let pages_path = path.join("index/lnn_manifest.json");
     assert!(!pages_path.exists());
 
@@ -216,7 +203,7 @@ fn soft_sync_advances_index_without_rewriting_pages() {
         b.ensure_index_sync().unwrap();
     }
     assert_eq!(b.indexed_rows(), 300);
-    assert!(!pages_path.exists(), "soft_sync must not create the manifest");
+    assert!(!pages_path.exists(), "index sync must not create the manifest");
 
     let query = ndarray::Array2::from_shape_fn((1, 4), |(_, j)| j as f64 * 0.01);
     let (pre_dist, pre_idx) = b.search(&query.view(), 5, false).unwrap();
@@ -236,7 +223,7 @@ fn soft_sync_advances_index_without_rewriting_pages() {
     assert_eq!(
         checksum,
         hasher2.finish(),
-        "soft_sync must not rewrite the manifest after hard persist"
+        "index sync must not rewrite the manifest after persist"
     );
     let (post_dist, post_idx) = b.search(&query.view(), 5, false).unwrap();
     assert_eq!(pre_idx, post_idx);
@@ -244,13 +231,11 @@ fn soft_sync_advances_index_without_rewriting_pages() {
 }
 
 #[test]
-fn soft_sync_keeps_disk_dirty_until_hard_persist() {
+fn index_sync_keeps_disk_dirty_until_persist() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_path_buf();
     let mut b = BpannBackend::new_empty(path.clone(), 2, 1)
-        .unwrap()
-        .with_pending_flush_threshold(10)
-        .with_defer_append_indexing(true);
+        .unwrap();
     let x = ndarray::Array2::from_shape_fn((20, 2), |(i, j)| (i + j) as f64);
     let y = ndarray::Array2::from_shape_fn((20, 1), |(i, _)| i as f64);
     b.append_rows(&x.view(), &y.view(), None).unwrap();
@@ -271,9 +256,7 @@ fn persist_idempotent_skips_pages_rewrite() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().to_path_buf();
     let mut b = BpannBackend::new_empty(path.clone(), 4, 1)
-        .unwrap()
-        .with_pending_flush_threshold(1000)
-        .with_defer_append_indexing(true);
+        .unwrap();
     let x = ndarray::Array2::from_shape_fn((500, 4), |(i, j)| (i + j) as f64);
     let y = ndarray::Array2::from_shape_fn((500, 1), |(i, _)| i as f64);
     b.append_rows(&x.view(), &y.view(), None).unwrap();

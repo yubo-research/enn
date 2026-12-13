@@ -266,7 +266,6 @@ fn empty_count_model_returns_the_prior() {
         1,
         1,
         crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-        None,
         Some(vec![Likelihood::bernoulli()]),
     )
     .unwrap();

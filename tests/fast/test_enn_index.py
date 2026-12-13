@@ -10,8 +10,8 @@ from enn.enn.enn_class_support import (
     enn_neighbor_distances_and_indices,
 )
 from enn.enn.enn_hash import (
-    normal_hash_batch_multi_seed,
-    normal_hash_batch_multi_seed_fast,
+    normal_hash_philox,
+    normal_hash_splitmix,
 )
 from evals.harness.work_dirs import fresh_work_dir
 
@@ -211,10 +211,10 @@ def test_enn_neighbor_search_invalid_inputs(query_shape, search_k):
         )
 
 
-def test_normal_hash_batch_multi_seed_matches_numpy_philox():
+def test_normal_hash_philox_matches_numpy_philox():
     seeds = np.array([1, 7], dtype=np.int64)
     indices = np.array([0, 4, 4])
-    got = normal_hash_batch_multi_seed(seeds, indices, num_metrics=2)
+    got = normal_hash_philox(seeds, indices, num_metrics=2)
 
     def one(seed, idx, metric):
         seed_u = np.uint64(seed)
@@ -236,51 +236,47 @@ def test_normal_hash_batch_multi_seed_matches_numpy_philox():
     np.testing.assert_array_max_ulp(got, expect, maxulp=1)
 
 
-def test_normal_hash_batch_multi_seed_shape():
+def test_normal_hash_philox_shape():
     function_seeds = np.array([1, 2, 3], dtype=np.int64)
     data_indices = np.array([[0, 1, 2], [3, 4, 5]], dtype=int)
-    result = normal_hash_batch_multi_seed(function_seeds, data_indices, num_metrics=2)
+    result = normal_hash_philox(function_seeds, data_indices, num_metrics=2)
     assert result.shape == (3, 2, 3, 2)
 
 
-def test_normal_hash_batch_multi_seed_deterministic():
+def test_normal_hash_philox_deterministic():
     function_seeds = np.array([42], dtype=np.int64)
     data_indices = np.array([[0, 1]], dtype=int)
-    result1 = normal_hash_batch_multi_seed(function_seeds, data_indices, num_metrics=1)
-    result2 = normal_hash_batch_multi_seed(function_seeds, data_indices, num_metrics=1)
+    result1 = normal_hash_philox(function_seeds, data_indices, num_metrics=1)
+    result2 = normal_hash_philox(function_seeds, data_indices, num_metrics=1)
     assert np.allclose(result1, result2)
 
 
-def test_normal_hash_batch_multi_seed_different_seeds():
+def test_normal_hash_philox_different_seeds():
     data_indices = np.array([[0, 1]], dtype=int)
-    result1 = normal_hash_batch_multi_seed(
+    result1 = normal_hash_philox(
         np.array([1], dtype=np.int64), data_indices, num_metrics=1
     )
-    result2 = normal_hash_batch_multi_seed(
+    result2 = normal_hash_philox(
         np.array([2], dtype=np.int64), data_indices, num_metrics=1
     )
     assert not np.allclose(result1, result2)
 
 
-def test_normal_hash_batch_multi_seed_fast_shape_and_deterministic():
+def test_normal_hash_splitmix_shape_and_deterministic():
     function_seeds = np.array([1, 2, 3], dtype=np.int64)
     data_indices = np.array([[0, 1, 2], [3, 4, 5]], dtype=int)
-    out1 = normal_hash_batch_multi_seed_fast(
-        function_seeds, data_indices, num_metrics=2
-    )
-    out2 = normal_hash_batch_multi_seed_fast(
-        function_seeds, data_indices, num_metrics=2
-    )
+    out1 = normal_hash_splitmix(function_seeds, data_indices, num_metrics=2)
+    out2 = normal_hash_splitmix(function_seeds, data_indices, num_metrics=2)
     assert out1.shape == (3, 2, 3, 2)
     assert np.allclose(out1, out2)
 
 
-def test_normal_hash_batch_multi_seed_fast_different_seeds():
+def test_normal_hash_splitmix_different_seeds():
     data_indices = np.array([[0, 1]], dtype=int)
-    out1 = normal_hash_batch_multi_seed_fast(
+    out1 = normal_hash_splitmix(
         np.array([1], dtype=np.int64), data_indices, num_metrics=3
     )
-    out2 = normal_hash_batch_multi_seed_fast(
+    out2 = normal_hash_splitmix(
         np.array([2], dtype=np.int64), data_indices, num_metrics=3
     )
     assert not np.allclose(out1, out2)

@@ -8,8 +8,10 @@ use crate::error::BpannError;
 
 const STORE_LOCK_FILE: &str = "store.lock";
 
-fn invalid(context: &Path, e: impl std::fmt::Display) -> BpannError {
-    BpannError::InvalidParameter(format!("{}: {e}", context.display()))
+use crate::error::io_err_at;
+
+fn unparsable(path: &Path, e: serde_json::Error) -> BpannError {
+    BpannError::InvalidParameter(format!("{}: {e}", path.display()))
 }
 
 pub fn bpann_lock_store(work_dir: &Path) -> Result<File, BpannError> {
@@ -19,14 +21,14 @@ pub fn bpann_lock_store(work_dir: &Path) -> Result<File, BpannError> {
         .truncate(false)
         .write(true)
         .open(&path)
-        .map_err(|e| invalid(&path, e))?;
+        .map_err(|e| io_err_at(&path, e))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(BpannError::InvalidParameter(format!(
             "work_dir {} is already open by another model; release that model or use a different work_dir",
             work_dir.display()
         ))),
-        Err(TryLockError::Error(e)) => Err(invalid(&path, e)),
+        Err(TryLockError::Error(e)) => Err(io_err_at(&path, e)),
     }
 }
 
@@ -39,23 +41,23 @@ pub fn bpann_store_still_present(work_dir: &Path, held: &File) -> bool {
 }
 
 pub fn bpann_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), BpannError> {
-    let body = serde_json::to_string(value).map_err(|e| invalid(path, e))?;
+    let body = serde_json::to_string(value).map_err(|e| unparsable(path, e))?;
     bpann_replace_json_text(path, &body)
 }
 
 pub fn bpann_replace_json_text(path: &Path, body: &str) -> Result<(), BpannError> {
     let staged = path.with_extension("json.tmp");
-    fs::write(&staged, body).map_err(|e| invalid(&staged, e))?;
-    fs::rename(&staged, path).map_err(|e| invalid(path, e))
+    fs::write(&staged, body).map_err(|e| io_err_at(&staged, e))?;
+    fs::rename(&staged, path).map_err(|e| io_err_at(path, e))
 }
 
 pub fn bpann_read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, BpannError> {
     match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
             .map(Some)
-            .map_err(|e| invalid(path, e)),
+            .map_err(|e| unparsable(path, e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(invalid(path, e)),
+        Err(e) => Err(io_err_at(path, e)),
     }
 }
 

@@ -146,7 +146,6 @@ def run_disk_rss_stress(
     ):
         model.add(x_batch, y_batch)
         rows_added += x_batch.shape[0]
-        model.schedule_background_flush()
     assert rows_added == num_obs
 
     model.ensure_index_sync()
@@ -425,7 +424,6 @@ def run_enn_add_stress(
                 n += 1
                 t_add = time.perf_counter()
                 model.add(x_row, y_row)
-                model.schedule_background_flush()
                 segment_lib_s += time.perf_counter() - t_add
                 if cfg.progress_every and (n % cfg.progress_every == 0):
                     click.echo(format_kv("progress n", n), err=True)
@@ -445,7 +443,6 @@ def run_enn_add_stress(
             ):
                 t_add = time.perf_counter()
                 model.add(x_batch, y_batch)
-                model.schedule_background_flush()
                 segment_lib_s += time.perf_counter() - t_add
                 n += x_batch.shape[0]
                 if cfg.progress_every and (n % cfg.progress_every == 0):

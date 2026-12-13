@@ -15,7 +15,7 @@ fn encoding(name: &str) -> PyResult<CatEncoding> {
 #[pyfunction]
 pub fn cat_column_plan(card: usize, name: &str, cap: usize) -> PyResult<(usize, &'static str)> {
     ennbo::categorical_plan::column_plan(card, encoding(name)?, cap)
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(crate::py_args::enn_err)
 }
 
 #[pyclass(name = "CatEncoder")]
@@ -55,7 +55,7 @@ impl PyCatEncoder {
                 num_dim: inner.num_dim(),
                 inner,
             })
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
     #[getter]
     fn styles(&self) -> Vec<&'static str> {
@@ -93,7 +93,7 @@ impl PyCatEncoder {
         };
         encoded
             .map(|v| v.into_pyarray(py))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
     fn snap<'py>(
         &self,
@@ -104,13 +104,13 @@ impl PyCatEncoder {
         self.inner
             .snap(&x.as_array(), &domains)
             .map(|v| v.into_pyarray(py))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 }
 
 #[pyfunction]
 pub fn cat_log_width(card: usize, cap: usize) -> PyResult<usize> {
-    ennbo::categorical::log_code_width(card, cap).map_err(|e| PyValueError::new_err(e.to_string()))
+    ennbo::categorical::log_code_width(card, cap).map_err(crate::py_args::enn_err)
 }
 
 fn mixed_inputs(
@@ -138,5 +138,5 @@ fn mixed_inputs(
             cells.push(cell);
         }
     }
-    ndarray::Array2::from_shape_vec(shape, cells).map_err(|e| PyValueError::new_err(e.to_string()))
+    ndarray::Array2::from_shape_vec(shape, cells).map_err(crate::py_args::value_error)
 }

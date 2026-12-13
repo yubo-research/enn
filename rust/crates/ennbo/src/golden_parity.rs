@@ -10,7 +10,7 @@ use crate::candidates_fast::generate_tr_candidates_fast;
 use crate::metric_auto::auto_weights;
 use crate::distribution::ENNDistribution;
 use crate::likelihood::{Likelihood, Uncertainty};
-use crate::philox_hash::philox_normal_hash;
+use crate::philox_hash::normal_hash_philox;
 
 fn close(got: f64, expect: f64) {
     assert!(
@@ -23,7 +23,7 @@ fn close(got: f64, expect: f64) {
 fn philox_hash_matches_numpy_grid() {
     let seeds = [1_i64, 7];
     let idx = [0_i64, 4, 4];
-    let got = philox_normal_hash(&seeds, &idx, 2).expect("hash");
+    let got = normal_hash_philox(&seeds, &idx, 2).expect("hash");
     let expect = [
         0.194_295_646_584_818_88,
         0.749_421_628_383_337_5,

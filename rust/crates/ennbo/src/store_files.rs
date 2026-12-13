@@ -25,12 +25,11 @@ const ENNBO_STORE_FILES: &[&str] = &[
 ];
 
 pub(crate) fn remove_store(work_dir: &Path) -> Result<(), ENNError> {
-    ennbo_bpann::bpann_remove_store(work_dir)
-        .map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+    ennbo_bpann::bpann_remove_store(work_dir)?;
     for name in ENNBO_STORE_FILES {
         match std::fs::remove_file(work_dir.join(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(ENNError::InvalidParameter(format!("remove {name}: {e}")));
+                return Err(ENNError::io(format!("remove {name}"), e));
             }
             _ => {}
         }
@@ -63,7 +62,7 @@ struct Stamped<T> {
 }
 
 fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
+    ENNError::from(e)
 }
 
 pub(crate) fn write_sidecar<T: Serialize>(work_dir: &Path, name: &str, body: &T) -> Result<(), ENNError> {
@@ -151,7 +150,7 @@ mod tests {
         drop(build_full_store(dir.path(), 300, 2, 100.0));
         remove_store(dir.path()).unwrap();
         let layout = EnnLayout::new(dir.path(), false).unwrap();
-        let mut b = EpistemicNearestNeighbors::new_empty(2, 1, layout, None).unwrap();
+        let mut b = EpistemicNearestNeighbors::new_empty(2, 1, layout).unwrap();
         let (x, y) = rows(500, 2, 0.0);
         b.add(&x.view(), &y.view(), None).unwrap();
         let live = b.y_scale().clone();
@@ -167,7 +166,7 @@ mod tests {
         let stale = std::fs::read(dir.path().join(Y_MOMENTS_FILE)).unwrap();
         remove_store(dir.path()).unwrap();
         let layout = EnnLayout::new(dir.path(), false).unwrap();
-        let mut b = EpistemicNearestNeighbors::new_empty(2, 1, layout, None).unwrap();
+        let mut b = EpistemicNearestNeighbors::new_empty(2, 1, layout).unwrap();
         let (x, y) = rows(500, 2, 0.0);
         b.add(&x.view(), &y.view(), None).unwrap();
         let live = b.y_scale().clone();

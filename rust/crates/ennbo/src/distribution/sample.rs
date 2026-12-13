@@ -14,9 +14,7 @@ fn normals(len: usize, seed: u64, clip: Option<f64>) -> Vec<f64> {
     let mut rng = StdRng::seed_from_u64(seed);
     (0..len)
         .map(|_| {
-            let u1 = rng.random::<f64>().clamp(1e-12, 1.0 - 1e-12);
-            let u2 = rng.random::<f64>();
-            let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+            let z = crate::hash::standard_normal(&mut rng);
             match clip {
                 Some(c) => z.clamp(-c, c),
                 None => z,

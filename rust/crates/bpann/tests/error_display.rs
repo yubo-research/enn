@@ -20,3 +20,22 @@ fn from_shape_error_maps_to_invalid_parameter() {
     let mapped = BpannError::from(shape_err);
     assert!(matches!(mapped, BpannError::InvalidParameter(_)));
 }
+
+#[test]
+fn filesystem_failure_is_an_io_error_naming_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let ro = dir.path().join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let work_dir = ro.join("store");
+    let result = ennbo_bpann::BpannBackend::new_empty(work_dir.clone(), 2, 1);
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+    match result {
+        Err(BpannError::Io(msg)) => assert!(msg.contains(work_dir.to_str().unwrap()), "{msg}"),
+        Err(other) => panic!("expected Io, got {other}"),
+        Ok(_) => panic!("expected Io error under a read-only directory"),
+    }
+    let io = ennbo_bpann::error::io_err(std::io::Error::other("disk full"));
+    assert_eq!(io.to_string(), "I/O error: disk full");
+}

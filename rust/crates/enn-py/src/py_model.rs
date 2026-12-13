@@ -65,7 +65,7 @@ impl PyEpistemicNearestNeighbors {
         let train_x = owned_matrix("train_x", &train_x)?;
         let train_y = owned_matrix("train_y", &train_y)?;
         let layout = ennbo::EnnLayout::new(work_dir, weighting)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         let families = families_from_specs(families)?;
         let train_yvar = train_yvar
             .as_ref()
@@ -79,21 +79,21 @@ impl PyEpistemicNearestNeighbors {
             families,
             tied_dims.unwrap_or_default(),
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(crate::py_args::enn_err)?;
         Ok(Self { inner })
     }
 
     #[staticmethod]
     fn open(work_dir: &str) -> PyResult<Self> {
         let inner = ennbo::EpistemicNearestNeighbors::open(work_dir)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(Self { inner })
     }
 
     fn set_metric_scale(&mut self, x_scale: PyReadonlyArray1<f64>) -> PyResult<()> {
         self.inner
             .set_metric_scale(x_scale.as_array().to_owned())
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     #[pyo3(signature = (train_x, train_y, train_yvar=None))]
@@ -113,33 +113,27 @@ impl PyEpistemicNearestNeighbors {
                 &matrix_view("train_y", &train_y)?,
                 train_yvar.as_ref(),
             )
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     fn ensure_index_sync(&self) -> PyResult<()> {
         self.inner
             .index_access()
             .ensure_sync()
-            .map_err(|e| PyValueError::new_err(e.to_string()))
-    }
-
-    fn schedule_background_flush(&self) -> PyResult<()> {
-        self.inner
-            .schedule_background_flush()
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     fn persist_index_to_disk(&self) -> PyResult<()> {
         self.inner
             .persist_index_to_disk()
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     fn index_memory_bytes(&self) -> PyResult<usize> {
         self.inner
             .index_access()
             .memory_bytes()
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -154,7 +148,7 @@ impl PyEpistemicNearestNeighbors {
         let out = self
             .inner
             .posterior(&matrix_view("x", &x)?, &params.inner, &flags)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(PyENNDistribution::wrap(out))
     }
 
@@ -173,7 +167,7 @@ impl PyEpistemicNearestNeighbors {
         let out = self
             .inner
             .batch_posterior(&matrix_view("x", &x)?, &paramss, &flags)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(PyENNDistribution::wrap(out))
     }
 
@@ -196,7 +190,7 @@ impl PyEpistemicNearestNeighbors {
                 &function_seeds,
                 &flags,
             )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok((
             draws.into_dyn().into_pyarray(py),
             ennbo::idx_nested_to_array2(&idx).into_dyn().into_pyarray(py),
@@ -226,7 +220,7 @@ impl PyEpistemicNearestNeighbors {
                 &params.inner,
                 &flags,
             )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(PyENNDistribution::wrap(out))
     }
 
@@ -256,7 +250,7 @@ impl PyEpistemicNearestNeighbors {
                 &function_seeds,
                 &flags,
             )
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok((
             draws.into_dyn().into_pyarray(py),
             ennbo::idx_nested_to_array2(&idx).into_dyn().into_pyarray(py),
@@ -274,7 +268,7 @@ impl PyEpistemicNearestNeighbors {
         let result = self
             .inner
             .neighbors(&matrix_view("x", &x)?, k, exclude_nearest)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(result.into_dyn().into_pyarray(py))
     }
 
@@ -291,7 +285,7 @@ impl PyEpistemicNearestNeighbors {
             .inner
             .index_access()
             .neighbor_distances_and_indices(&matrix_view("x", &x)?, search_k, exclude_nearest)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok((
             dist2s.into_dyn().into_pyarray(py),
             idx.into_dyn().into_pyarray(py),
@@ -311,7 +305,7 @@ impl PyEpistemicNearestNeighbors {
             .inner
             .index_access()
             .index_neighbor_distances_and_indices(&matrix_view("x", &x)?, search_k, exclude_nearest)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok((
             dist2s.into_dyn().into_pyarray(py),
             idx.into_dyn().into_pyarray(py),
@@ -354,7 +348,7 @@ impl PyEpistemicNearestNeighbors {
         let (x, y, yvar) = self
             .inner
             .train_rows_at(&indices)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok((
             x.into_pyarray(py),
             y.into_pyarray(py),
@@ -367,7 +361,7 @@ impl PyEpistemicNearestNeighbors {
             .inner
             .rows()
             .row_x(i)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(row.insert_axis(ndarray::Axis(0)).into_pyarray(py))
     }
 
@@ -376,7 +370,7 @@ impl PyEpistemicNearestNeighbors {
             .inner
             .rows()
             .row_y(i)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(row.insert_axis(ndarray::Axis(0)).into_pyarray(py))
     }
 
@@ -411,7 +405,6 @@ mod kiss_coverage_tests {
             PyEpistemicNearestNeighbors::add,
             PyEpistemicNearestNeighbors::set_metric_scale,
             PyEpistemicNearestNeighbors::ensure_index_sync,
-            PyEpistemicNearestNeighbors::schedule_background_flush,
             PyEpistemicNearestNeighbors::persist_index_to_disk,
             PyEpistemicNearestNeighbors::index_memory_bytes,
             PyEpistemicNearestNeighbors::posterior,

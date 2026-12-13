@@ -149,7 +149,7 @@ pub fn parse_config_overrides_from_dict(
         let name: String = v.extract()?;
         overrides.trust_region_kind = Some(
             ennbo::TrustRegionKind::parse(&name)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?,
+                .map_err(crate::py_args::enn_err)?,
         );
     }
     overrides.morbo = parse_morbo_override(dict, overrides.trust_region_kind)?;
@@ -173,7 +173,7 @@ impl PyOptimizer {
         let result = self
             .inner
             .ask(num_arms)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(result.into_dyn().into_pyarray(py))
     }
 
@@ -194,7 +194,7 @@ impl PyOptimizer {
                 &matrix_view("train_y", &train_y)?,
                 train_yvar.as_ref(),
             )
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
     }
 
     fn posterior_mu<'py>(
@@ -205,7 +205,7 @@ impl PyOptimizer {
         let mu = self
             .inner
             .posterior_mu(&matrix_view("x", &x)?)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(mu.into_dyn().into_pyarray(py))
     }
 
@@ -304,8 +304,8 @@ pub fn require_num_fit_samples_py(
 ) -> PyResult<()> {
     let acq = acquisition_from_name(acquisition)?;
     let fit_samples = ennbo::FitSamples::from_count(num_fit_samples)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    ennbo::require_fit_samples(&acq, fit_samples).map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(crate::py_args::enn_err)?;
+    ennbo::require_fit_samples(&acq, fit_samples).map_err(crate::py_args::enn_err)
 }
 
 fn optimizer_flag(dict: &Bound<'_, pyo3::types::PyDict>, key: &str) -> PyResult<bool> {
@@ -325,7 +325,7 @@ pub fn validate_optimizer_rules_py(
         has_trust_region: optimizer_flag(flags, "has_trust_region")?,
     };
     let kind = acquisition_from_name(acquisition)?;
-    ennbo::validate_optimizer_rules(&rules, &kind).map_err(|e| PyValueError::new_err(e.to_string()))
+    ennbo::validate_optimizer_rules(&rules, &kind).map_err(crate::py_args::enn_err)
 }
 
 #[pyfunction(name = "create_optimizer_run")]
@@ -351,14 +351,14 @@ pub fn create_optimizer_run_py(
     };
     let recipe = ennbo::RunRecipe::new(kind, bounds.as_array().to_owned(), k, num_init, overrides);
     let inner = ennbo::create_run(recipe, seed, work_dir.into())
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(crate::py_args::enn_err)?;
     Ok(PyOptimizer { inner })
 }
 
 #[pyfunction(name = "open_optimizer")]
 pub fn open_optimizer_py(work_dir: &str) -> PyResult<PyOptimizer> {
     let inner =
-        ennbo::Optimizer::open(work_dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        ennbo::Optimizer::open(work_dir).map_err(crate::py_args::enn_err)?;
     Ok(PyOptimizer { inner })
 }
 
@@ -380,7 +380,7 @@ pub fn create_optimizer_enn_py(
         .transpose()?;
 
     let layout =
-        ennbo::EnnLayout::new(work_dir, false).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        ennbo::EnnLayout::new(work_dir, false).map_err(crate::py_args::enn_err)?;
     let optimizer = create_optimizer_enn_with_overrides(
         bounds.as_array().to_owned(),
         layout,
@@ -389,7 +389,7 @@ pub fn create_optimizer_enn_py(
         seed,
         overrides.as_ref(),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
 
     Ok(PyOptimizer { inner: optimizer })
 }
@@ -415,7 +415,7 @@ pub fn create_optimizer_zero_py(
         seed,
         overrides.as_ref(),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
 
     Ok(PyOptimizer { inner: optimizer })
 }
@@ -441,7 +441,7 @@ pub fn create_optimizer_lhd_py(
         seed,
         overrides.as_ref(),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
 
     Ok(PyOptimizer { inner: optimizer })
 }

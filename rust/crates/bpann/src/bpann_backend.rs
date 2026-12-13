@@ -1,7 +1,5 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use ndarray::{Array1, Array2, ArrayView2};
 
@@ -12,12 +10,15 @@ use crate::mmap_store::MmapColumnStore;
 use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 use crate::io_pacer::IoPacer;
 
-mod flush_thresholds;
 mod open;
 
 pub const PAPER_TEX_PATH: &str = "papers/bpann_2511.15557v1.tex";
 
-pub use crate::tuning::{DEFAULT_PENDING_FLUSH_THRESHOLD, DEFAULT_PENDING_HARD_FLUSH_THRESHOLD};
+pub const RELEASE_AFTER_APPENDED_BYTES: usize = 4 << 20;
+
+pub const RELEASE_AFTER_APPENDED_ROWS: usize = 3000;
+
+pub const RELEASE_ON_SYNC_MIN_STORE_BYTES: usize = 8 << 20;
 
 pub struct BpannBackend {
     pub(crate) work_dir: PathBuf,
@@ -28,20 +29,16 @@ pub struct BpannBackend {
     num_metrics: usize,
     pub(crate) metric: ScaledMetric,
     pub(crate) lsm: LsmKdIndex,
-    pending_flush_threshold: usize,
-    pending_hard_flush_threshold: usize,
-    defer_append_indexing: bool,
-    pending_unindexed: AtomicUsize,
     rows_since_release: usize,
-    index_dirty: Mutex<bool>,
+    unpersisted_changes: bool,
     num_obs_counter: obs::NumObsCounter,
     store_lock: fs::File,
     io_pacer: Option<IoPacer>,
 }
 
 impl BpannBackend {
-    pub fn with_defer_append_indexing(mut self, defer: bool) -> Self {
-        self.defer_append_indexing = defer;
+    pub fn with_io_pace(mut self, bytes_per_s: u64) -> Self {
+        self.io_pacer = IoPacer::open(bytes_per_s, &self.work_dir);
         self
     }
 
@@ -50,12 +47,8 @@ impl BpannBackend {
         self
     }
 
-    pub fn defer_append_indexing(&self) -> bool {
-        self.defer_append_indexing
-    }
-
     pub fn pending_rows(&self) -> usize {
-        self.pending_unindexed.load(Ordering::Relaxed)
+        self.len().saturating_sub(self.indexed_rows())
     }
 
     #[allow(clippy::len_without_is_empty)]
@@ -71,14 +64,26 @@ impl BpannBackend {
         self.num_metrics
     }
 
+    pub fn has_yvar(&self) -> bool {
+        self.train_yvar.is_some()
+    }
+
+    pub fn append_layout(&self) -> obs::AppendLayout {
+        obs::AppendLayout {
+            num_dim: self.num_dim,
+            num_metrics: self.num_metrics,
+            stored_rows: self.len(),
+            has_yvar: self.has_yvar(),
+        }
+    }
+
     pub fn mark_index_stale(&mut self) {
         self.reset_index();
     }
 
     fn reset_index(&mut self) {
         self.lsm.reset();
-        self.pending_unindexed.store(self.len(), Ordering::Relaxed);
-        *self.index_dirty.lock().expect("index_dirty") = true;
+        self.unpersisted_changes = true;
     }
 
     pub fn indexed_rows(&self) -> usize {
@@ -110,12 +115,7 @@ impl BpannBackend {
         if x.nrows() == 0 {
             return Ok(());
         }
-        if x.ncols() != self.num_dim || y.ncols() != self.num_metrics || x.nrows() != y.nrows() {
-            return Err(BpannError::InvalidShape {
-                expected: vec![x.nrows(), self.num_dim],
-                got: vec![x.nrows(), x.ncols()],
-            });
-        }
+        obs::bpann_check_append(self.append_layout(), x, y, yvar)?;
         obs::bpann_check_append_row_limit(self.len() + x.nrows())?;
         let window = self.io_pacer.as_ref().map(IoPacer::start);
         let mapped = x.nrows() * self.mapped_row_bytes();
@@ -127,7 +127,7 @@ impl BpannBackend {
             &mut self.train_yvar,
             yvar,
         )?;
-        *self.index_dirty.lock().expect("index_dirty") = true;
+        self.unpersisted_changes = true;
         self.num_obs_counter.set(self.len());
         let inserted = self.insert_unindexed_rows();
         if let (Some(pacer), Some(window)) = (self.io_pacer.as_ref(), window) {
@@ -142,7 +142,6 @@ impl BpannBackend {
     }
 
     fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
-        const RELEASE_OBS_BYTES: usize = 4 << 20;
         let end = self.len();
         let x_rows_inserted = end.saturating_sub(self.indexed_rows());
         self.lsm.sync_from_stores(
@@ -151,10 +150,9 @@ impl BpannBackend {
             &self.metric,
             end,
         )?;
-        self.pending_unindexed.store(0, Ordering::Relaxed);
         self.rows_since_release += x_rows_inserted;
-        let byte_rows = (RELEASE_OBS_BYTES / self.mapped_row_bytes().max(1)).max(1);
-        let release_rows = self.pending_hard_flush_threshold.min(byte_rows);
+        let byte_rows = (RELEASE_AFTER_APPENDED_BYTES / self.mapped_row_bytes().max(1)).max(1);
+        let release_rows = RELEASE_AFTER_APPENDED_ROWS.min(byte_rows);
         if self.rows_since_release >= release_rows {
             self.release_observation_pages()?;
         }
@@ -169,10 +167,11 @@ impl BpannBackend {
                 pacer.finish(window, 0);
             }
         }
-        if self.rows_since_release > 0 && self.train_x.bytes_for_rows(self.len()) > (8 << 20) {
+        if self.rows_since_release > 0
+            && self.train_x.bytes_for_rows(self.len()) > RELEASE_ON_SYNC_MIN_STORE_BYTES
+        {
             self.release_observation_pages()?;
         }
-        self.pending_unindexed.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -191,9 +190,7 @@ impl BpannBackend {
         if !crate::store_file::bpann_store_still_present(&self.work_dir, &self.store_lock) {
             return Ok(());
         }
-        let index_dirty = *self.index_dirty.lock().expect("index_dirty");
-        if !index_dirty && self.indexed_rows() == self.train_x.nrows {
-            self.pending_unindexed.store(0, Ordering::Relaxed);
+        if !self.unpersisted_changes && self.pending_rows() == 0 {
             return Ok(());
         }
         self.insert_unindexed_rows()?;
@@ -204,8 +201,7 @@ impl BpannBackend {
             self.num_dim,
             self.num_metrics,
         )?;
-        self.pending_unindexed.store(0, Ordering::Relaxed);
-        *self.index_dirty.lock().expect("index_dirty") = false;
+        self.unpersisted_changes = false;
         Ok(())
     }
 

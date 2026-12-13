@@ -62,7 +62,7 @@ fn kiss_call_witness_chunk_1() {
     fn neighbor_distances_and_indices() {}
     fn neighbors() {}
     fn new() {}
-    fn normal_hash_batch_multi_seed_fast_py() {}
+    fn normal_hash_splitmix_py() {}
     fn num_dim() {}
     ensure_index_sync();
     epistemic_variance_scale();
@@ -81,7 +81,7 @@ fn kiss_call_witness_chunk_1() {
     neighbor_distances_and_indices();
     neighbors();
     new();
-    normal_hash_batch_multi_seed_fast_py();
+    normal_hash_splitmix_py();
     num_dim();
 }
 
@@ -142,7 +142,6 @@ fn kiss_call_witness_chunk_3() {
     fn row_y() {}
     fn sample() {}
     fn scale_x() {}
-    fn schedule_background_flush() {}
     fn SearchPendingArgs() {}
     fn set_config_path_py() {}
     fn sobol_sequence_py() {}
@@ -160,7 +159,6 @@ fn kiss_call_witness_chunk_3() {
     row_y();
     sample();
     scale_x();
-    schedule_background_flush();
     SearchPendingArgs();
     set_config_path_py();
     sobol_sequence_py();

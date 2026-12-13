@@ -13,10 +13,7 @@ pub mod store_file;
 pub mod tuning;
 pub mod io_pacer;
 
-pub use bpann_backend::{
-    BpannBackend, DEFAULT_PENDING_FLUSH_THRESHOLD,
-    DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, PAPER_TEX_PATH,
-};
+pub use bpann_backend::{BpannBackend, PAPER_TEX_PATH};
 pub use error::BpannError;
 pub use observation::{bpann_remove_store, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 pub use ordered::OrderedF32;
@@ -324,9 +321,6 @@ mod acceptance_tests {
         let (x, y) = synthetic_train(n, d, DATA_SEED);
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), d, 1)
             .unwrap()
-            .with_pending_flush_threshold(n)
-            .with_pending_hard_flush_threshold(n)
-            .with_defer_append_indexing(true)
             .with_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
         let mut start = 0usize;
         while start < n {
@@ -360,8 +354,8 @@ mod acceptance_tests {
     }
 
     #[test]
-    fn test_large_scale_batched_recall_default_flush() {
-        let n = 16_384 + DEFAULT_PENDING_HARD_FLUSH_THRESHOLD;
+    fn test_large_scale_batched_recall_past_page_release() {
+        let n = 16_384 + crate::bpann_backend::RELEASE_AFTER_APPENDED_ROWS;
         let d = 10usize;
         let k = 9usize;
         let batch = 200usize;
@@ -370,7 +364,6 @@ mod acceptance_tests {
         let (x, y) = synthetic_train(n, d, DATA_SEED);
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), d, 1)
             .unwrap()
-            .with_defer_append_indexing(true)
             .with_search_scope(crate::lsm::profile::SearchScope::Exhaustive);
         let mut start = 0usize;
         while start < n {
@@ -397,7 +390,7 @@ mod acceptance_tests {
             total_recall += hits as f64 / k as f64;
         }
         let recall = total_recall / num_queries as f64;
-        assert!(recall >= 0.90, "recall@{k} with default flush = {recall}");
+        assert!(recall >= 0.90, "recall@{k} past page release = {recall}");
     }
 
     #[test]
@@ -546,61 +539,10 @@ mod acceptance_tests {
     }
 
     #[test]
-    fn test_flush_at_threshold_updates_indexed_rows() {
-        let dir = TempDir::new().unwrap();
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 4, 1)
-            .unwrap()
-            .with_pending_flush_threshold(3)
-            .with_defer_append_indexing(false);
-        for i in 0..3 {
-            b.append_row(&array![i as f64, 0.0, 0.0, 0.0], &array![i as f64], None)
-                .unwrap();
-        }
-        assert_eq!(b.indexed_rows(), 3);
-        assert_eq!(b.indexed_rows(), b.len());
-    }
-
-    #[test]
-    fn test_pending_flush_threshold_default_is_250() {
-        let dir = TempDir::new().unwrap();
-        let b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
-        assert_eq!(b.pending_flush_threshold(), DEFAULT_PENDING_FLUSH_THRESHOLD);
-        assert_eq!(DEFAULT_PENDING_FLUSH_THRESHOLD, 250);
-        assert_eq!(
-            crate::BpannTuning::default().pending_flush_threshold,
-            DEFAULT_PENDING_FLUSH_THRESHOLD
-        );
-    }
-
-    #[test]
-    fn test_pending_hard_flush_threshold_default_is_3000() {
-        let dir = TempDir::new().unwrap();
-        let b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
-        assert_eq!(
-            b.pending_hard_flush_threshold(),
-            DEFAULT_PENDING_HARD_FLUSH_THRESHOLD
-        );
-        assert_eq!(DEFAULT_PENDING_HARD_FLUSH_THRESHOLD, 3000);
-    }
-
-    #[test]
-    fn test_with_pending_flush_threshold_raises_hard() {
-        let dir = TempDir::new().unwrap();
-        let b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap()
-            .with_pending_flush_threshold(2000);
-        assert_eq!(b.pending_flush_threshold(), 2000);
-        assert!(b.pending_hard_flush_threshold() >= 2000);
-    }
-
-    #[test]
-    fn test_append_indexes_rows_below_hard_cap() {
+    fn test_append_indexes_every_row_immediately() {
         let dir = TempDir::new().unwrap();
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap()
-            .with_pending_flush_threshold(2)
-            .with_pending_hard_flush_threshold(5)
-            .with_defer_append_indexing(true);
+            .unwrap();
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
         let y = array![[0.0], [1.0], [2.0], [3.0]];
         b.append_rows(&x.view(), &y.view(), None).unwrap();
@@ -609,30 +551,10 @@ mod acceptance_tests {
     }
 
     #[test]
-    fn test_deferred_append_at_hard_soft_syncs_to_zero() {
-        let dir = TempDir::new().unwrap();
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap()
-            .with_pending_flush_threshold(2)
-            .with_pending_hard_flush_threshold(5)
-            .with_defer_append_indexing(true);
-        let x = Array2::from_shape_fn((5, 2), |(i, j)| (i + j) as f64);
-        let y = Array2::from_shape_fn((5, 1), |(i, _)| i as f64);
-        b.append_rows(&x.view(), &y.view(), None).unwrap();
-        assert_eq!(b.pending_rows(), 0);
-        assert_eq!(b.indexed_rows(), 5);
-
-        assert!(!dir.path().join("index/lnn_manifest.json").exists());
-    }
-
-    #[test]
     fn ensure_index_sync_in_place_drains_pending_and_is_idempotent() {
         let dir = TempDir::new().unwrap();
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap()
-            .with_pending_flush_threshold(100)
-            .with_pending_hard_flush_threshold(100)
-            .with_defer_append_indexing(true);
+            .unwrap();
         let x = Array2::from_shape_fn((6, 2), |(i, j)| (i + j) as f64);
         let y = Array2::from_shape_fn((6, 1), |(i, _)| i as f64);
         b.append_rows(&x.view(), &y.view(), None).unwrap();
@@ -650,65 +572,24 @@ mod acceptance_tests {
     }
 
     #[test]
-    fn test_deferred_append_cross_hard_in_two_batches() {
-        let dir = TempDir::new().unwrap();
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap()
-            .with_pending_flush_threshold(2)
-            .with_pending_hard_flush_threshold(5)
-            .with_defer_append_indexing(true);
-        let x4 = Array2::from_shape_fn((4, 2), |(i, j)| (i + j) as f64);
-        let y4 = Array2::from_shape_fn((4, 1), |(i, _)| i as f64);
-        b.append_rows(&x4.view(), &y4.view(), None).unwrap();
-        assert_eq!(b.pending_rows(), 0);
-        assert_eq!(b.indexed_rows(), 4);
-        let x1 = array![[4.0, 0.0]];
-        let y1 = array![[4.0]];
-        b.append_rows(&x1.view(), &y1.view(), None).unwrap();
-        assert_eq!(b.pending_rows(), 0);
-        assert_eq!(b.indexed_rows(), 5);
-    }
-
-    #[test]
-    fn metamorphic_hard_cap_clears_all_pending_not_trim() {
-        let dir = TempDir::new().unwrap();
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 3, 1)
-            .unwrap()
-            .with_pending_flush_threshold(3)
-            .with_pending_hard_flush_threshold(7)
-            .with_defer_append_indexing(true);
-        let n = 20usize;
-        let x = Array2::from_shape_fn((n, 3), |(i, j)| (i * 3 + j) as f64);
-        let y = Array2::from_shape_fn((n, 1), |(i, _)| i as f64);
-        b.append_rows(&x.view(), &y.view(), None).unwrap();
-        assert_eq!(b.pending_rows(), 0);
-        assert_eq!(b.indexed_rows(), n);
-    }
-
-    #[test]
-    fn fuzz_hard_cap_boundary_all_seeds() {
+    fn fuzz_append_batch_indexes_every_row_all_seeds() {
         use rand::{RngExt, SeedableRng};
         use rand::rngs::ChaCha8Rng;
         let seed = 0x4841_5244_u64;
-        println!("fuzz_hard_cap_boundary_all_seeds seed={seed}");
+        println!("fuzz_append_batch_indexes_every_row_all_seeds seed={seed}");
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         for trial in 0..16 {
-            let soft = rng.random_range(1usize..=4);
-            let hard = rng.random_range(soft..=soft + 6);
-            let batch = rng.random_range(1usize..=hard + 3);
+            let batch = rng.random_range(1usize..=13);
             let dir = TempDir::new().unwrap();
             let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-                .unwrap()
-                .with_pending_flush_threshold(soft)
-                .with_pending_hard_flush_threshold(hard)
-                .with_defer_append_indexing(true);
+                .unwrap();
             let x = Array2::from_shape_fn((batch, 2), |(i, j)| ((trial + i) + j) as f64);
             let y = Array2::from_shape_fn((batch, 1), |(i, _)| i as f64);
             b.append_rows(&x.view(), &y.view(), None).unwrap();
             assert_eq!(
                 b.pending_rows(),
                 0,
-                "trial={trial} soft={soft} hard={hard} batch={batch}"
+                "trial={trial} batch={batch}"
             );
             assert_eq!(b.indexed_rows(), batch, "trial={trial}");
         }
@@ -790,7 +671,7 @@ mod acceptance_tests {
     }
 
     #[test]
-    fn test_reopen_after_soft_syncs_past_hard_persist_indexes_every_row() {
+    fn test_reopen_after_unpersisted_appends_indexes_every_row() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().to_path_buf();
         let (x, y) = synthetic_train(124, 4, 5);

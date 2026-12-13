@@ -14,6 +14,8 @@ pub(crate) use state::AutoMetricState;
 pub const AUTO_MIN_HELDOUT_GAIN: f64 = 0.0;
 pub const AUTO_SWITCH_Z: f64 = 3.0;
 pub const AUTO_RESERVOIR_CAPACITY: usize = 10_000;
+
+pub const DISK_RESERVOIR_ABOVE_NUM_DIM: usize = 256;
 pub const AUTO_K: usize = 10;
 pub const AUTO_REFIT_GROWTH: f64 = 1.5;
 pub const AUTO_RESCALE_TOL: f64 = 0.01;

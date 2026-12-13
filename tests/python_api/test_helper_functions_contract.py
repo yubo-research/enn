@@ -84,79 +84,79 @@ class TestHypervolumeContract:
 class TestEnnHashContract:
     """API contract tests for enn_hash RNG functions."""
 
-    def test_normal_hash_batch_multi_seed_exists(self):
-        """normal_hash_batch_multi_seed function exists."""
-        from enn.enn.enn_hash import normal_hash_batch_multi_seed
+    def test_normal_hash_philox_exists(self):
+        """normal_hash_philox function exists."""
+        from enn.enn.enn_hash import normal_hash_philox
 
-        assert callable(normal_hash_batch_multi_seed)
+        assert callable(normal_hash_philox)
 
-    def test_normal_hash_batch_multi_seed_fast_exists(self):
-        """normal_hash_batch_multi_seed_fast function exists."""
-        from enn.enn.enn_hash import normal_hash_batch_multi_seed_fast
+    def test_normal_hash_splitmix_exists(self):
+        """normal_hash_splitmix function exists."""
+        from enn.enn.enn_hash import normal_hash_splitmix
 
-        assert callable(normal_hash_batch_multi_seed_fast)
+        assert callable(normal_hash_splitmix)
 
     def test_hash_signature_contract(self):
         """Hash functions have signature (seeds, indices, num_metrics) -> array."""
         from enn.enn.enn_hash import (
-            normal_hash_batch_multi_seed,
-            normal_hash_batch_multi_seed_fast,
+            normal_hash_philox,
+            normal_hash_splitmix,
         )
 
-        for fn in [normal_hash_batch_multi_seed, normal_hash_batch_multi_seed_fast]:
+        for fn in [normal_hash_philox, normal_hash_splitmix]:
             sig = inspect.signature(fn)
             params = list(sig.parameters.keys())
             assert params == ["function_seeds", "data_indices", "num_metrics"]
 
     def test_hash_determinism_contract(self):
         """Same inputs produce same outputs (determinism)."""
-        from enn.enn.enn_hash import normal_hash_batch_multi_seed_fast
+        from enn.enn.enn_hash import normal_hash_splitmix
 
         seeds = np.array([42], dtype=np.int64)
         indices = np.array([[0, 1]], dtype=int)
 
-        result1 = normal_hash_batch_multi_seed_fast(seeds, indices, num_metrics=2)
-        result2 = normal_hash_batch_multi_seed_fast(seeds, indices, num_metrics=2)
+        result1 = normal_hash_splitmix(seeds, indices, num_metrics=2)
+        result2 = normal_hash_splitmix(seeds, indices, num_metrics=2)
 
         assert np.allclose(result1, result2)
 
     def test_hash_output_shape_contract(self):
         """Output shape is (num_seeds, *data_indices.shape, num_metrics)."""
-        from enn.enn.enn_hash import normal_hash_batch_multi_seed_fast
+        from enn.enn.enn_hash import normal_hash_splitmix
 
         seeds = np.array([1, 2], dtype=np.int64)
         indices = np.array([[0, 1, 2], [3, 4, 5]])
         num_metrics = 4
 
-        result = normal_hash_batch_multi_seed_fast(seeds, indices, num_metrics)
+        result = normal_hash_splitmix(seeds, indices, num_metrics)
 
         assert result.shape == (2, 2, 3, 4)
 
     def test_hash_seed_sensitivity_contract(self):
         """Different seeds produce different outputs."""
-        from enn.enn.enn_hash import normal_hash_batch_multi_seed_fast
+        from enn.enn.enn_hash import normal_hash_splitmix
 
         seeds1 = np.array([42], dtype=np.int64)
         seeds2 = np.array([99], dtype=np.int64)
         indices = np.array([[0, 1]], dtype=int)
 
-        result1 = normal_hash_batch_multi_seed_fast(seeds1, indices, num_metrics=2)
-        result2 = normal_hash_batch_multi_seed_fast(seeds2, indices, num_metrics=2)
+        result1 = normal_hash_splitmix(seeds1, indices, num_metrics=2)
+        result2 = normal_hash_splitmix(seeds2, indices, num_metrics=2)
 
         assert not np.allclose(result1, result2)
 
     def test_fast_hash_num_metrics_validation(self):
         """num_metrics <= 0 raises ValueError."""
-        from enn.enn.enn_hash import normal_hash_batch_multi_seed_fast
+        from enn.enn.enn_hash import normal_hash_splitmix
 
         seeds = np.array([42], dtype=np.int64)
         indices = np.array([[0, 1]], dtype=int)
 
         with pytest.raises(ValueError):
-            normal_hash_batch_multi_seed_fast(seeds, indices, num_metrics=0)
+            normal_hash_splitmix(seeds, indices, num_metrics=0)
 
         with pytest.raises(ValueError):
-            normal_hash_batch_multi_seed_fast(seeds, indices, num_metrics=-1)
+            normal_hash_splitmix(seeds, indices, num_metrics=-1)
 
 
 class TestEnnUtilContract:

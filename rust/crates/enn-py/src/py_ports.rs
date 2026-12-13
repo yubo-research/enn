@@ -24,7 +24,7 @@ pub fn fit_affine<'py>(
         y.as_array().view(),
         se_owned.as_ref().map(|v| v.view()),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
     Ok((
         cal.a.into_pyarray(py),
         cal.b.into_pyarray(py),
@@ -34,7 +34,7 @@ pub fn fit_affine<'py>(
 
 #[pyfunction]
 pub fn z_crit(level: f64) -> PyResult<f64> {
-    ennbo::distribution::z_crit(level).map_err(|e| PyValueError::new_err(e.to_string()))
+    ennbo::distribution::z_crit(level).map_err(crate::py_args::enn_err)
 }
 
 #[pyfunction]
@@ -61,7 +61,7 @@ pub fn affine_map_mu<'py>(
     mu: PyReadonlyArrayDyn<f64>,
 ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
     let out = ennbo::calibration_shapes::map_mu_any_rank(&vec_of(a), &vec_of(b), &mu.as_array())
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(crate::py_args::enn_err)?;
     Ok(out.into_pyarray(py))
 }
 
@@ -84,7 +84,7 @@ pub fn affine_map_draws<'py>(
         &draws.as_array(),
         &mu.as_array(),
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(crate::py_args::enn_err)?;
     Ok(out.into_pyarray(py))
 }
 
@@ -176,7 +176,7 @@ impl PyDoubleAckley {
         let out = self
             .inner
             .evaluate(x.as_array())
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(crate::py_args::enn_err)?;
         Ok(out.into_pyarray(py))
     }
 }

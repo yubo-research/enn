@@ -189,11 +189,6 @@ impl Optimizer {
         self.rng = rng;
 
         self.telemetry.dt_gen = start.elapsed().as_secs_f64();
-        if result.is_ok() {
-            if let Some(surrogate) = self.surrogate.as_ref() {
-                surrogate.schedule_background_flush()?;
-            }
-        }
         let unit = result?;
         self.write_snapshot(false)?;
         Ok(crate::candidates::from_unit(
@@ -247,7 +242,6 @@ impl Optimizer {
         }
         let num_metrics = train_y.ncols();
         if let Some(surrogate) = self.surrogate.as_ref() {
-            surrogate.wait_for_background_flush()?;
             if let Some(fitted) = surrogate.fitted_num_metrics() {
                 if fitted != num_metrics {
                     return Err(ENNError::InvalidParameter(format!(
@@ -282,10 +276,6 @@ impl Optimizer {
         let start = std::time::Instant::now();
         let mut rng = self.rng_snapshot();
 
-        if let Some(surrogate) = self.surrogate.as_ref() {
-            surrogate.wait_for_background_flush()?;
-        }
-
         let mut strategy = std::mem::replace(&mut self.strategy, Strategy::turbo());
         let mut telemetry = std::mem::take(&mut self.telemetry);
         let result = strategy.tell(self, x_unit, train_y, train_yvar, &mut telemetry, &mut rng);
@@ -296,11 +286,6 @@ impl Optimizer {
         }
 
         self.telemetry.dt_tell = start.elapsed().as_secs_f64();
-        if result.is_ok() && x_unit.nrows() < 64 {
-            if let Some(surrogate) = self.surrogate.as_ref() {
-                surrogate.schedule_background_flush()?;
-            }
-        }
         result
     }
 

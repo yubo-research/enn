@@ -13,11 +13,27 @@ pub enum ENNError {
     NotEnoughObservations(usize, usize),
     #[error("Shape error: {0}")]
     ShapeError(String),
+    #[error("I/O error: {0}")]
+    Io(String),
+    #[error("Internal error: {0}")]
+    Internal(String),
 }
 
 impl From<ndarray::ShapeError> for ENNError {
     fn from(e: ndarray::ShapeError) -> Self {
         ENNError::ShapeError(e.to_string())
+    }
+}
+
+impl From<std::io::Error> for ENNError {
+    fn from(e: std::io::Error) -> Self {
+        ENNError::Io(e.to_string())
+    }
+}
+
+impl ENNError {
+    pub fn io(context: impl std::fmt::Display, e: impl std::fmt::Display) -> Self {
+        ENNError::Io(format!("{context}: {e}"))
     }
 }
 
@@ -28,6 +44,7 @@ impl From<ennbo_bpann::BpannError> for ENNError {
                 ENNError::InvalidShape { expected, got }
             }
             ennbo_bpann::BpannError::InvalidParameter(s) => ENNError::InvalidParameter(s),
+            ennbo_bpann::BpannError::Io(s) => ENNError::Io(s),
         }
     }
 }
@@ -54,6 +71,13 @@ mod tests {
 
         let err = ENNError::ShapeError("bad shape".to_string());
         assert!(err.to_string().contains("Shape error"));
+    }
+
+    #[test]
+    fn bpann_io_errors_stay_io_errors() {
+        let io = ENNError::from(ennbo_bpann::BpannError::Io("disk full".into()));
+        assert_eq!(io, ENNError::Io("disk full".into()));
+        assert!(ENNError::Internal("lock".into()).to_string().starts_with("Internal error"));
     }
 
     #[test]

@@ -1,5 +1,4 @@
 use numpy::PyReadonlyArrayDyn;
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 #[pyfunction(name = "hypervolume_2d_max")]
@@ -14,5 +13,5 @@ pub fn hypervolume_2d_max_py<'py>(
     let result =
         py.detach(|| ennbo::hypervolume::hypervolume_2d_max_any_rank(&y_arr, &ref_arr));
 
-    result.map_err(|e| PyValueError::new_err(e.to_string()))
+    result.map_err(crate::py_args::value_error)
 }

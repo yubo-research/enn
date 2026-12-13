@@ -1,5 +1,4 @@
 use numpy::{PyArray1, PyReadonlyArray1, ToPyArray};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::sync::Arc;
 
@@ -26,7 +25,7 @@ fn calibrator_from_argument(
                 c.as_array(),
             )
             .map(Arc::new)
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(crate::py_args::enn_err)
         })
         .transpose()
 }
@@ -43,7 +42,7 @@ pub(crate) fn make_params(
         aleatoric_variance_scale,
     )
     .and_then(|p| p.with_tau(tau))
-    .map_err(|e| PyValueError::new_err(e.to_string()))
+    .map_err(crate::py_args::value_error)
 }
 
 #[pyclass(name = "ENNParams", from_py_object)]

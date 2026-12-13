@@ -1,10 +1,18 @@
 use ndarray::{Array2, ArrayView2, Ix2};
 use numpy::PyReadonlyArrayDyn;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 pub(crate) fn value_error(error: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(error.to_string())
+}
+
+pub(crate) fn enn_err(error: ennbo::ENNError) -> PyErr {
+    match error {
+        ennbo::ENNError::Io(_) => PyOSError::new_err(error.to_string()),
+        ennbo::ENNError::Internal(_) => PyRuntimeError::new_err(error.to_string()),
+        _ => PyValueError::new_err(error.to_string()),
+    }
 }
 
 pub(crate) fn matrix_view<'a>(

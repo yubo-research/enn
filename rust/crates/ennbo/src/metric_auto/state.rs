@@ -74,7 +74,7 @@ impl AutoMetric {
         let staged = rows_path.with_extension("bin.tmp");
         let count = self.rows.len() * (self.rows.num_dim() + self.rows.num_outputs());
         let io_err = |e: std::io::Error| {
-            ENNError::InvalidParameter(format!("{}: {e}", rows_path.display()))
+            ENNError::io(rows_path.display(), e)
         };
         let file = File::create(&staged).map_err(io_err)?;
         let mut w = BufWriter::with_capacity(64 * 1024, file);

@@ -1,6 +1,5 @@
 use ennbo_bpann::mmap_store::MmapColumnStore;
 use ndarray::array;
-use std::sync::Mutex;
 use tempfile::TempDir;
 
 #[test]
@@ -95,13 +94,6 @@ fn bpann_train_rows_at() {
     x.mmap_append(&array![[0.0, 0.0]].view()).unwrap();
     y.mmap_append(&array![[0.0]].view()).unwrap();
     ennbo_bpann::observation::bpann_train_rows_at(1, &x, &y, None, &[0]).unwrap();
-}
-
-#[test]
-fn bpann_mark_index_dirty() {
-    let dirty = Mutex::new(false);
-    ennbo_bpann::observation::bpann_mark_index_dirty(&dirty);
-    assert!(*dirty.lock().unwrap());
 }
 
 #[test]

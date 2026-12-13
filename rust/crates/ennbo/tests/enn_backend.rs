@@ -38,7 +38,6 @@ fn new_empty_store_accepts_incremental_add() {
         2,
         1,
         ennbo::EnnLayout::new(dir.path(), false).unwrap(),
-        None,
     )
     .unwrap();
     model
@@ -84,7 +83,7 @@ fn disk_backend_roundtrip_and_search() {
 
 #[test]
 fn kiss_disk_bpann_static_coverage_names() {
-    let _type_hint: Option<ennbo::DiskBpannEnnBackend> = None;
+    let _type_hint: Option<ennbo::EnnBackend> = None;
     let names: &[&str] = &[
         "MmapColumnStore",
         "mmap_open_or_create",

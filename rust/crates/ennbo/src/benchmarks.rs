@@ -1,16 +1,11 @@
 use ndarray::{Array1, Array2, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
+use rand::SeedableRng;
 
 use crate::error::ENNError;
+use crate::hash::standard_normal;
 
 const ACKLEY_BOUND: f64 = 32.768;
-
-fn standard_normal<R: RngExt + ?Sized>(rng: &mut R) -> f64 {
-    let u1 = rng.random::<f64>().clamp(1e-12, 1.0 - 1e-12);
-    let u2 = rng.random::<f64>();
-    (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
-}
 
 fn noise_rng(noise: f64, seed: u64) -> (f64, StdRng) {
     (noise, StdRng::seed_from_u64(seed))

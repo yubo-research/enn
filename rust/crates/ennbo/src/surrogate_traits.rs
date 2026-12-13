@@ -67,8 +67,6 @@ pub trait Surrogate: Send + Sync {
     fn observation_row_y(&self, idx: usize) -> Result<Array1<f64>, ENNError>;
     fn observations_y(&self) -> Result<Option<Array2<f64>>, ENNError>;
     fn observations_x(&self) -> Result<Option<Array2<f64>>, ENNError>;
-    fn schedule_background_flush(&self) -> Result<(), ENNError>;
-    fn wait_for_background_flush(&self) -> Result<(), ENNError>;
     fn release_observation_pages(&self) -> Result<(), ENNError>;
     fn clear_observations(&mut self) -> Result<(), ENNError>;
 }

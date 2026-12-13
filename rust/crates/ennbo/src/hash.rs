@@ -1,4 +1,4 @@
-pub use crate::normal_hash_batch_multi_seed;
+pub use crate::normal_hash_philox;
 use ndarray::{Array, ArrayD, IxDyn};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -21,9 +21,12 @@ const SEED_PRIME: u64 = 1_000_003;
 
 const INV_2P53: f64 = 1.0 / 9007199254740992.0;
 
-const CLIP_MIN: f64 = 1e-12;
+pub const UNIFORM_CLIP: f64 = 1e-12;
 
-const CLIP_MAX: f64 = 1.0 - 1e-12;
+#[inline(always)]
+pub fn clip_uniform(u: f64) -> f64 {
+    u.clamp(UNIFORM_CLIP, 1.0 - UNIFORM_CLIP)
+}
 
 #[inline(always)]
 pub fn splitmix64(x: u64) -> u64 {
@@ -44,6 +47,11 @@ pub fn box_muller(u1: f64, u2: f64) -> f64 {
     (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
 }
 
+pub fn standard_normal<R: rand::RngExt + ?Sized>(rng: &mut R) -> f64 {
+    let u1 = clip_uniform(rng.random::<f64>());
+    box_muller(u1, rng.random::<f64>())
+}
+
 #[inline(always)]
 pub fn normal_for_seed_index_metric(seed_u64: u64, unique_idx: i64, metric: usize) -> f64 {
     let unique_u64 = unique_idx as u64;
@@ -54,10 +62,7 @@ pub fn normal_for_seed_index_metric(seed_u64: u64, unique_idx: i64, metric: usiz
     let r1 = splitmix64(combined1);
     let combined2 = combined1 ^ SM64_XOR_OFFSET;
     let r2 = splitmix64(combined2);
-    let mut u1 = u64_to_f53(r1);
-    let u2 = u64_to_f53(r2);
-    u1 = u1.clamp(CLIP_MIN, CLIP_MAX);
-    box_muller(u1, u2)
+    box_muller(clip_uniform(u64_to_f53(r1)), u64_to_f53(r2))
 }
 
 pub fn unique_index_inverse(data_indices: &[i64]) -> (Vec<i64>, Vec<usize>) {
@@ -83,7 +88,7 @@ pub fn unique_index_inverse(data_indices: &[i64]) -> (Vec<i64>, Vec<usize>) {
     (unique_indices, inverse)
 }
 
-pub fn normal_hash_batch_multi_seed_fast(
+pub fn normal_hash_splitmix(
     function_seeds: &[i64],
     data_indices: &[i64],
     num_metrics: i64,
@@ -128,6 +133,20 @@ pub fn normal_hash_batch_multi_seed_fast(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn standard_normal_equals_the_inline_box_muller_it_replaced() {
+        use rand::{RngExt, SeedableRng};
+        let mut a = rand::rngs::StdRng::seed_from_u64(3);
+        let mut b = rand::rngs::StdRng::seed_from_u64(3);
+        for _ in 0..1000 {
+            let u1 = a.random::<f64>().clamp(1e-12, 1.0 - 1e-12);
+            let u2 = a.random::<f64>();
+            let inline = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+            assert_eq!(standard_normal(&mut b).to_bits(), inline.to_bits());
+        }
+        assert_eq!(clip_uniform(0.0), UNIFORM_CLIP);
+    }
+
     use super::*;
 
     #[test]
@@ -163,8 +182,8 @@ mod tests {
         let seeds = vec![42i64];
         let indices = vec![0i64, 1i64];
 
-        let result1 = normal_hash_batch_multi_seed_fast(&seeds, &indices, 2).unwrap();
-        let result2 = normal_hash_batch_multi_seed_fast(&seeds, &indices, 2).unwrap();
+        let result1 = normal_hash_splitmix(&seeds, &indices, 2).unwrap();
+        let result2 = normal_hash_splitmix(&seeds, &indices, 2).unwrap();
 
         assert_eq!(result1, result2);
     }
@@ -175,8 +194,8 @@ mod tests {
         let seeds2 = vec![99i64];
         let indices = vec![0i64, 1i64];
 
-        let result1 = normal_hash_batch_multi_seed_fast(&seeds1, &indices, 2).unwrap();
-        let result2 = normal_hash_batch_multi_seed_fast(&seeds2, &indices, 2).unwrap();
+        let result1 = normal_hash_splitmix(&seeds1, &indices, 2).unwrap();
+        let result2 = normal_hash_splitmix(&seeds2, &indices, 2).unwrap();
 
         assert_ne!(result1, result2);
     }
@@ -187,12 +206,12 @@ mod tests {
         let indices = vec![0i64];
 
         assert!(matches!(
-            normal_hash_batch_multi_seed_fast(&seeds, &indices, 0),
+            normal_hash_splitmix(&seeds, &indices, 0),
             Err(HashError::InvalidNumMetrics(0))
         ));
 
         assert!(matches!(
-            normal_hash_batch_multi_seed_fast(&seeds, &indices, -1),
+            normal_hash_splitmix(&seeds, &indices, -1),
             Err(HashError::InvalidNumMetrics(-1))
         ));
     }
@@ -203,12 +222,12 @@ mod tests {
         let indices = vec![0i64, 1i64, 2i64];
         let num_metrics = 4;
 
-        let result = normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics).unwrap();
+        let result = normal_hash_splitmix(&seeds, &indices, num_metrics).unwrap();
 
         assert_eq!(result.shape(), &[2, 3, 4]);
     }
 
-    fn normal_hash_batch_multi_seed_fast_serial(
+    fn normal_hash_splitmix_serial(
         function_seeds: &[i64],
         data_indices: &[i64],
         num_metrics: i64,
@@ -258,8 +277,8 @@ mod tests {
     fn test_parallel_hash_matches_serial() {
         let seeds: Vec<i64> = (0..64).collect();
         let indices = vec![0i64, 5, 5, 2, 9, 2];
-        let parallel = normal_hash_batch_multi_seed_fast(&seeds, &indices, 2).unwrap();
-        let serial = normal_hash_batch_multi_seed_fast_serial(&seeds, &indices, 2).unwrap();
+        let parallel = normal_hash_splitmix(&seeds, &indices, 2).unwrap();
+        let serial = normal_hash_splitmix_serial(&seeds, &indices, 2).unwrap();
         assert_eq!(parallel, serial);
     }
 }

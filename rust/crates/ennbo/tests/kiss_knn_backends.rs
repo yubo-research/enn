@@ -1,32 +1,25 @@
-//! Kiss static coverage: test files must reference private helper names from knn backends.
+//! Kiss static coverage: test files must reference helper names from the disk backend.
 
-const DISK_BPANN_SRC: &str = include_str!("../src/disk_bpann/enn_backend.rs");
+const BACKEND_SRC: &str = include_str!("../src/backend/mod.rs");
 
 #[test]
-fn kiss_disk_bpann_helper_names_in_source() {
+fn kiss_backend_helper_names_in_source() {
     for name in [
-        "DiskBpannEnnBackend",
+        "EnnBackend",
         "mark_index_stale",
+        "pending_rows",
         "ensure_index_sync",
         "row_x",
         "row_y",
         "row_yvar",
         "search",
+        "search_with_y",
         "index_memory_bytes",
-        "new_empty",
-        "pending_flush_threshold",
-        "pending_hard_flush_threshold",
-        "append_syncs_at_threshold",
+        "new_empty_disk",
+        "append_rows",
+        "train_rows_at",
+        "indexed_rows",
     ] {
-        assert!(
-            DISK_BPANN_SRC.contains(name),
-            "missing {name} in disk_bpann/enn_backend.rs"
-        );
-    }
-    for name in ["append_rows", "train_rows_at", "indexed_rows"] {
-        assert!(
-            DISK_BPANN_SRC.contains(name),
-            "missing {name} in disk_bpann/enn_backend.rs"
-        );
+        assert!(BACKEND_SRC.contains(name), "missing {name} in backend/mod.rs");
     }
 }

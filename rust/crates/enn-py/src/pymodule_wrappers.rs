@@ -14,11 +14,11 @@ pub fn pymodule_hypervolume(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyo3(name = "hash")]
 pub fn pymodule_hash(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(
-        crate::py_hash::normal_hash_batch_multi_seed_fast_py,
+        crate::py_hash::normal_hash_splitmix_py,
         m
     )?)?;
     m.add_function(wrap_pyfunction!(
-        crate::py_hash::normal_hash_batch_multi_seed_py,
+        crate::py_hash::normal_hash_philox_py,
         m
     )?)?;
     Ok(())

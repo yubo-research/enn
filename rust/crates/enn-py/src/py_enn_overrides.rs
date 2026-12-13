@@ -14,9 +14,7 @@ pub(crate) const ENN_OVERRIDE_KEYS: &[&str] = &[
     "affine_calibrate",
 ];
 
-fn to_py_err(e: ennbo::ENNError) -> PyErr {
-    PyValueError::new_err(e.to_string())
-}
+use crate::py_args::enn_err as to_py_err;
 
 fn parse_fit_samples(
     dict: &Bound<'_, pyo3::types::PyDict>,

@@ -18,6 +18,10 @@ fn invalid(message: impl std::fmt::Display) -> ENNError {
     ENNError::InvalidParameter(format!("original inputs: {message}"))
 }
 
+fn disk(e: impl std::fmt::Display) -> ENNError {
+    ENNError::io("original inputs", e)
+}
+
 impl DiskInputs {
     pub(crate) fn create(
         directory: &Path,
@@ -30,12 +34,12 @@ impl DiskInputs {
             .read(true)
             .write(true)
             .open(directory.join(filename))
-            .map_err(invalid)?;
+            .map_err(disk)?;
         let ncols = rows.ncols();
-        file.write_all(MAGIC).map_err(invalid)?;
+        file.write_all(MAGIC).map_err(disk)?;
         file.write_all(&(ncols as u64).to_le_bytes())
-            .map_err(invalid)?;
-        file.write_all(&0_u64.to_le_bytes()).map_err(invalid)?;
+            .map_err(disk)?;
+        file.write_all(&0_u64.to_le_bytes()).map_err(disk)?;
         let mut store = Self {
             file: Mutex::new(file),
             ncols,
@@ -57,7 +61,7 @@ impl DiskInputs {
             .read(true)
             .write(true)
             .open(path)
-            .map_err(invalid)?;
+            .map_err(disk)?;
         let (ncols, nrows) = read_header(&mut file)?;
         let mut log = Self {
             file: Mutex::new(file),
@@ -73,15 +77,15 @@ impl DiskInputs {
             return Err(invalid("stored original rows do not match the disk model"));
         }
         let end = self.row_offset(rows)?;
-        let file = self.file.get_mut().map_err(invalid)?;
-        if file.metadata().map_err(invalid)?.len() < end {
+        let file = self.file.get_mut().map_err(disk)?;
+        if file.metadata().map_err(disk)?.len() < end {
             return Err(invalid("stored original rows do not match the disk model"));
         }
-        file.set_len(end).map_err(invalid)?;
-        file.seek(SeekFrom::Start(16)).map_err(invalid)?;
+        file.set_len(end).map_err(disk)?;
+        file.seek(SeekFrom::Start(16)).map_err(disk)?;
         file.write_all(&(rows as u64).to_le_bytes())
-            .map_err(invalid)?;
-        file.sync_data().map_err(invalid)?;
+            .map_err(disk)?;
+        file.sync_data().map_err(disk)?;
         self.nrows = rows;
         Ok(())
     }
@@ -102,21 +106,21 @@ impl DiskInputs {
             .nrows
             .checked_add(rows.nrows())
             .ok_or_else(|| invalid("row count overflow"))?;
-        let file = self.file.get_mut().map_err(invalid)?;
-        file.seek(SeekFrom::End(0)).map_err(invalid)?;
+        let file = self.file.get_mut().map_err(disk)?;
+        file.seek(SeekFrom::End(0)).map_err(disk)?;
         {
             let mut writer = BufWriter::new(&mut *file);
             for row in rows.rows() {
                 for value in row {
-                    writer.write_all(&value.to_le_bytes()).map_err(invalid)?;
+                    writer.write_all(&value.to_le_bytes()).map_err(disk)?;
                 }
             }
-            writer.flush().map_err(invalid)?;
+            writer.flush().map_err(disk)?;
         }
-        file.seek(SeekFrom::Start(16)).map_err(invalid)?;
+        file.seek(SeekFrom::Start(16)).map_err(disk)?;
         file.write_all(&(nrows as u64).to_le_bytes())
-            .map_err(invalid)?;
-        file.sync_data().map_err(invalid)?;
+            .map_err(disk)?;
+        file.sync_data().map_err(disk)?;
         self.nrows = nrows;
         Ok(())
     }
@@ -125,7 +129,7 @@ impl DiskInputs {
         if indices.iter().any(|&i| i >= self.nrows) {
             return Err(invalid("observation index out of range"));
         }
-        let mut file = self.file.lock().map_err(invalid)?;
+        let mut file = self.file.lock().map_err(disk)?;
         let mut out = Array2::zeros((indices.len(), self.ncols));
         let mut bytes = vec![
             0;
@@ -137,10 +141,10 @@ impl DiskInputs {
             file.seek(SeekFrom::Start(
                 HEADER_BYTES + index as u64 * bytes.len() as u64,
             ))
-            .map_err(invalid)?;
-            file.read_exact(&mut bytes).map_err(invalid)?;
+            .map_err(disk)?;
+            file.read_exact(&mut bytes).map_err(disk)?;
             for (j, value) in bytes.chunks_exact(8).enumerate() {
-                out[[row, j]] = f64::from_le_bytes(value.try_into().map_err(invalid)?);
+                out[[row, j]] = f64::from_le_bytes(value.try_into().map_err(disk)?);
             }
         }
         Ok(out)
@@ -149,11 +153,11 @@ impl DiskInputs {
 
 fn read_header(file: &mut File) -> Result<(usize, usize), ENNError> {
     let mut header = [0; HEADER_BYTES as usize];
-    file.read_exact(&mut header).map_err(invalid)?;
+    file.read_exact(&mut header).map_err(disk)?;
     if &header[..8] != MAGIC {
         return Err(invalid("not an observation log"));
     }
-    let ncols = u64::from_le_bytes(header[8..16].try_into().map_err(invalid)?);
-    let nrows = u64::from_le_bytes(header[16..24].try_into().map_err(invalid)?);
+    let ncols = u64::from_le_bytes(header[8..16].try_into().map_err(disk)?);
+    let nrows = u64::from_le_bytes(header[16..24].try_into().map_err(disk)?);
     Ok((ncols as usize, nrows as usize))
 }

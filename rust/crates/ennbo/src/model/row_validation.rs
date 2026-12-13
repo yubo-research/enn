@@ -44,36 +44,9 @@ impl EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
-    ) -> Option<ENNError> {
-        if x.nrows() != y.nrows() || x.ncols() != self.num_dim || y.ncols() != self.num_metrics {
-            return Some(ENNError::InvalidShape {
-                expected: vec![y.nrows(), self.num_metrics],
-                got: vec![x.nrows(), x.ncols()],
-            });
-        }
-        if y.ncols() != self.num_metrics {
-            return Some(ENNError::InvalidParameter(format!(
-                "y has {} metric columns but model expects {}",
-                y.ncols(),
-                self.num_metrics
-            )));
-        }
-        if let Err(e) = validate_finite_xy(x, y, yvar) {
-            return Some(e);
-        }
-        match (yvar, self.rows().row_yvar(0).ok().flatten().is_some()) {
-            (Some(yv), _) if yv.shape() != y.shape() => Some(ENNError::InvalidShape {
-                expected: y.shape().to_vec(),
-                got: yv.shape().to_vec(),
-            }),
-            (Some(_), false) if self.num_obs > 0 => Some(ENNError::InvalidParameter(
-                "yvar provided but model has no existing yvar".to_string(),
-            )),
-            (None, true) if self.num_obs > 0 => Some(ENNError::InvalidParameter(
-                "yvar must be provided if model has existing yvar".to_string(),
-            )),
-            _ => None,
-        }
+    ) -> Result<(), ENNError> {
+        ennbo_bpann::observation::bpann_check_append(self.backend.append_layout()?, x, y, yvar)?;
+        validate_finite_xy(x, y, yvar)
     }
 
     pub(crate) fn prepare_new_rows(
@@ -82,9 +55,7 @@ impl EpistemicNearestNeighbors {
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        if let Some(err) = self.validate_add(train_x, train_y, train_yvar) {
-            return Err(err);
-        }
+        self.validate_add(train_x, train_y, train_yvar)?;
         check_rows(&self.families, *train_y)
     }
 }

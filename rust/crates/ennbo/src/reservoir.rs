@@ -86,7 +86,7 @@ enum XRows {
 }
 
 fn disk_error(e: std::io::Error) -> ENNError {
-    ENNError::InvalidParameter(format!("reservoir rows on disk: {e}"))
+    ENNError::io("reservoir rows on disk", e)
 }
 
 pub struct RowReservoir {
@@ -129,7 +129,7 @@ impl RowReservoir {
     }
 
     pub(crate) fn attach_disk_x(&mut self, path: &Path) -> Result<(), ENNError> {
-        let path_error = |e: std::io::Error| ENNError::InvalidParameter(format!("{}: {e}", path.display()));
+        let path_error = |e: std::io::Error| ENNError::io(path.display(), e);
         let file = OpenOptions::new()
             .read(true)
             .write(true)

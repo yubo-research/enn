@@ -126,9 +126,6 @@ class EpistemicNearestNeighbors(_EnnRustView):
     def ensure_index_sync(self) -> None:
         self._rust_model.ensure_index_sync()
 
-    def schedule_background_flush(self) -> None:
-        self._rust_model.schedule_background_flush()
-
     def persist_index_to_disk(self) -> None:
         self._rust_model.persist_index_to_disk()
 

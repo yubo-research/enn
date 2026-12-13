@@ -1,6 +1,5 @@
 use std::fs::{self, OpenOptions};
 use std::path::Path;
-use std::sync::Mutex;
 
 use memmap2::MmapMut;
 use ndarray::{Array2, ArrayView2};
@@ -68,7 +67,7 @@ const STORE_DIRS: &[&str] = &["index"];
 pub fn bpann_remove_store(work_dir: &Path) -> Result<(), BpannError> {
     let gone = |r: std::io::Result<()>| match r {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(BpannError::InvalidParameter(e.to_string()))
+            Err(crate::error::io_err(e))
         }
         _ => Ok(()),
     };
@@ -105,7 +104,7 @@ pub fn bpann_load_num_obs(work_dir: &Path) -> Option<usize> {
 
 pub fn write_num_obs(work_dir: &Path, num_obs: usize) -> Result<(), BpannError> {
     fs::write(work_dir.join("num_obs.bin"), (num_obs as u64).to_le_bytes())
-        .map_err(|e| BpannError::InvalidParameter(e.to_string()))
+        .map_err(crate::error::io_err)
 }
 
 pub struct NumObsCounter {
@@ -117,24 +116,24 @@ impl NumObsCounter {
         let path = work_dir.join("num_obs.bin");
         if !path.exists() {
             fs::write(&path, 0u64.to_le_bytes())
-                .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+                .map_err(crate::error::io_err)?;
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+            .map_err(crate::error::io_err)?;
         if file
             .metadata()
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?
+            .map_err(crate::error::io_err)?
             .len()
             < 8
         {
             file.set_len(8)
-                .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+                .map_err(crate::error::io_err)?;
         }
         let mmap = unsafe {
-            MmapMut::map_mut(&file).map_err(|e| BpannError::InvalidParameter(e.to_string()))?
+            MmapMut::map_mut(&file).map_err(crate::error::io_err)?
         };
         Ok(Self { mmap })
     }
@@ -147,7 +146,7 @@ impl NumObsCounter {
 pub fn remove_retired_index_count(work_dir: &Path) -> Result<(), BpannError> {
     match fs::remove_file(work_dir.join(RETIRED_INDEX_COUNT_FILE)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(BpannError::InvalidParameter(e.to_string()))
+            Err(crate::error::io_err(e))
         }
         _ => Ok(()),
     }
@@ -305,6 +304,44 @@ pub fn bpann_open_or_append_yvar(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct AppendLayout {
+    pub num_dim: usize,
+    pub num_metrics: usize,
+    pub stored_rows: usize,
+    pub has_yvar: bool,
+}
+
+pub fn bpann_check_append(
+    layout: AppendLayout,
+    x: &ArrayView2<f64>,
+    y: &ArrayView2<f64>,
+    yvar: Option<&ArrayView2<f64>>,
+) -> Result<(), BpannError> {
+    let mismatch = |expected: Vec<usize>, got: &[usize]| {
+        (expected.as_slice() != got).then(|| BpannError::InvalidShape {
+            expected,
+            got: got.to_vec(),
+        })
+    };
+    let n = x.nrows();
+    let shape_err = mismatch(vec![n, layout.num_dim], x.shape())
+        .or_else(|| mismatch(vec![n, layout.num_metrics], y.shape()))
+        .or_else(|| yvar.and_then(|yv| mismatch(vec![n, layout.num_metrics], yv.shape())));
+    if let Some(err) = shape_err {
+        return Err(err);
+    }
+    match (layout.stored_rows > 0, layout.has_yvar, yvar.is_some()) {
+        (true, false, true) => Err(BpannError::InvalidParameter(
+            "yvar provided but model has no existing yvar".to_string(),
+        )),
+        (true, true, false) => Err(BpannError::InvalidParameter(
+            "yvar must be provided if model has existing yvar".to_string(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub fn bpann_append_yvar_on_add(
     work_dir: &Path,
     num_metrics: usize,
@@ -346,10 +383,6 @@ pub fn bpann_train_rows_at(
     Ok((x, y, yvar))
 }
 
-pub fn bpann_mark_index_dirty(index_dirty: &Mutex<bool>) {
-    *index_dirty.lock().expect("index_dirty mutex poisoned") = true;
-}
-
 pub(crate) fn parse_json_usize_field(text: &str, field: &str) -> Option<usize> {
     let needle = format!("\"{field}\":");
     text.split_once(&needle).and_then(|(_, tail)| {
@@ -371,7 +404,6 @@ mod kiss_coverage_tests {
     use super::*;
     use crate::mmap_store::MmapColumnStore;
     use ndarray::array;
-    use std::sync::Mutex;
     use tempfile::TempDir;
 
     #[test]
@@ -388,7 +420,6 @@ mod kiss_coverage_tests {
             crate::observation::bpann_open_or_append_yvar,
             crate::observation::bpann_append_yvar_on_add,
             crate::observation::bpann_train_rows_at,
-            crate::observation::bpann_mark_index_dirty,
             crate::observation::bpann_parse_json_string_field,
             crate::observation::parse_json_usize_field,
         );
@@ -437,8 +468,6 @@ mod kiss_coverage_tests {
         x.mmap_append(&array![[0.0, 0.0]].view()).unwrap();
         y.mmap_append(&array![[0.0]].view()).unwrap();
         crate::observation::bpann_train_rows_at(1, &x, &y, None, &[0]).unwrap();
-        let dirty = Mutex::new(false);
-        crate::observation::bpann_mark_index_dirty(&dirty);
         assert_eq!(
             crate::observation::bpann_parse_json_string_field(
                 r#"{"index_backend":"bpann_disk"}"#,

@@ -21,9 +21,7 @@ struct Progress {
 impl Progress {
     fn check(&self) -> Result<(), ENNError> {
         match &self.error {
-            Some(message) => Err(ENNError::InvalidParameter(format!(
-                "fsync of work_dir failed: {message}"
-            ))),
+            Some(message) => Err(ENNError::io("fsync of work_dir failed", message)),
             None => Ok(()),
         }
     }

@@ -11,8 +11,8 @@ use crate::store_identity::{claim_store_dir, StoreIdentity};
 
 const STATS_CHUNK_BYTES: usize = 1 << 20;
 
-pub(crate) fn stats_chunk_rows(num_dim: usize) -> usize {
-    (STATS_CHUNK_BYTES / (8 * num_dim.max(1))).max(1)
+pub(crate) fn stats_chunk_rows(row_width: usize) -> usize {
+    (STATS_CHUNK_BYTES / (8 * row_width.max(1))).max(1)
 }
 
 mod access;
@@ -194,9 +194,8 @@ impl EpistemicNearestNeighbors {
         num_dim: usize,
         num_metrics: usize,
         layout: EnnLayout,
-        pending_flush_threshold: Option<usize>,
     ) -> Result<Self, ENNError> {
-        Self::new_empty_with_families(num_dim, num_metrics, layout, pending_flush_threshold, None)
+        Self::new_empty_with_families(num_dim, num_metrics, layout, None)
     }
 
     pub fn add(
@@ -207,7 +206,6 @@ impl EpistemicNearestNeighbors {
     ) -> Result<(), ENNError> {
         self.prepare_new_rows(train_x, train_y, train_yvar)?;
         if train_x.nrows() > 0 {
-            self.backend.wait_for_flush()?;
             self.observe_auto_metric(train_x, train_y)?;
             self.backend.append_rows(train_x, train_y, train_yvar)?;
             self.y_moments.accumulate(*train_y);
@@ -218,10 +216,6 @@ impl EpistemicNearestNeighbors {
             }
         }
         Ok(())
-    }
-
-    pub fn schedule_background_flush(&self) -> Result<(), ENNError> {
-        self.backend.schedule_background_flush()
     }
 
     pub fn persist_index_to_disk(&self) -> Result<(), ENNError> {
@@ -306,7 +300,7 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn has_yvar(&self) -> bool {
-        self.num_obs > 0 && self.rows().row_yvar(0).ok().flatten().is_some()
+        self.num_obs > 0 && self.backend.has_yvar()
     }
 
     pub(crate) fn backend_search_with_y(
@@ -315,13 +309,7 @@ impl EpistemicNearestNeighbors {
         search_k: i32,
         exclude_nearest: bool,
     ) -> Result<ennbo_bpann::lsm::query::SearchWithYResult, ENNError> {
-        let guard = self
-            .backend
-            .handle()
-            .data()
-            .read()
-            .map_err(|_| ENNError::InvalidParameter("disk backend lock poisoned".to_string()))?;
-        crate::disk_bpann::enn_backend::disk_search_with_y(&guard, x, search_k, exclude_nearest)
+        self.backend.search_with_y(x, search_k, exclude_nearest)
     }
 }
 
@@ -458,7 +446,6 @@ mod tests {
             2,
             1,
             crate::layout::EnnLayout::new(dir.path(), false).unwrap(),
-            None,
         )
         .unwrap();
         model

@@ -77,21 +77,9 @@ impl ThompsonAcquisition {
             return Ok(Vec::new());
         }
 
-        use rand::distr::{Distribution, StandardUniform};
-
-        const CLIP_MIN: f64 = 1e-12;
-        const CLIP_MAX: f64 = 1.0 - 1e-12;
-
         let mut samples = Array1::zeros(mu.len());
         for i in 0..mu.len() {
-            let mean = mu[i];
-            let std = sigma[i];
-
-            let mut u1: f64 = StandardUniform.sample(rng);
-            u1 = u1.clamp(CLIP_MIN, CLIP_MAX);
-            let u2: f64 = StandardUniform.sample(rng);
-            let z: f64 = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
-            samples[i] = mean + std * z;
+            samples[i] = mu[i] + sigma[i] * crate::hash::standard_normal(rng);
         }
 
         let mut indices: Vec<usize> = (0..samples.len()).collect();

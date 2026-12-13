@@ -9,6 +9,8 @@ pub enum BpannError {
     },
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
+    #[error("I/O error: {0}")]
+    Io(String),
 }
 
 impl From<ndarray::ShapeError> for BpannError {
@@ -18,5 +20,9 @@ impl From<ndarray::ShapeError> for BpannError {
 }
 
 pub fn io_err(e: std::io::Error) -> BpannError {
-    BpannError::InvalidParameter(e.to_string())
+    BpannError::Io(e.to_string())
+}
+
+pub fn io_err_at(path: &std::path::Path, e: impl std::fmt::Display) -> BpannError {
+    BpannError::Io(format!("{}: {e}", path.display()))
 }

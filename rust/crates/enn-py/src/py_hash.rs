@@ -3,8 +3,8 @@ use numpy::{IntoPyArray, PyArrayDyn, PyReadonlyArray1, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-#[pyfunction(name = "normal_hash_batch_multi_seed")]
-pub fn normal_hash_batch_multi_seed_py<'py>(
+#[pyfunction(name = "normal_hash_philox")]
+pub fn normal_hash_philox_py<'py>(
     py: Python<'py>,
     function_seeds: PyReadonlyArray1<i64>,
     data_indices: PyReadonlyArrayDyn<i64>,
@@ -19,7 +19,7 @@ pub fn normal_hash_batch_multi_seed_py<'py>(
     output_shape.extend(input_shape.iter().copied());
     output_shape.push(num_metrics.max(0) as usize);
     let result =
-        py.detach(|| ennbo::normal_hash_batch_multi_seed(&seeds, &indices, num_metrics));
+        py.detach(|| ennbo::normal_hash_philox(&seeds, &indices, num_metrics));
     match result {
         Ok(arr) => {
             let reshaped = arr
@@ -31,8 +31,8 @@ pub fn normal_hash_batch_multi_seed_py<'py>(
     }
 }
 
-#[pyfunction(name = "normal_hash_batch_multi_seed_fast")]
-pub fn normal_hash_batch_multi_seed_fast_py<'py>(
+#[pyfunction(name = "normal_hash_splitmix")]
+pub fn normal_hash_splitmix_py<'py>(
     py: Python<'py>,
     function_seeds: PyReadonlyArray1<i64>,
     data_indices: PyReadonlyArrayDyn<i64>,
@@ -50,7 +50,7 @@ pub fn normal_hash_batch_multi_seed_fast_py<'py>(
     output_shape.push(num_metrics.max(0) as usize);
 
     let result = py
-        .detach(|| ennbo::normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics));
+        .detach(|| ennbo::normal_hash_splitmix(&seeds, &indices, num_metrics));
 
     match result {
         Ok(arr) => {

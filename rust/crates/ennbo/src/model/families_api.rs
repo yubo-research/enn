@@ -13,7 +13,6 @@ impl EpistemicNearestNeighbors {
         num_dim: usize,
         num_metrics: usize,
         layout: EnnLayout,
-        pending_flush_threshold: Option<usize>,
         families: Option<Vec<Likelihood>>,
     ) -> Result<Self, ENNError> {
         let work_dir = layout.work_dir();
@@ -21,12 +20,7 @@ impl EpistemicNearestNeighbors {
         let families = resolve_families(families, num_metrics)?;
         let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &[], &families);
         identity.record(work_dir)?;
-        let backend = EnnBackend::new_empty_disk(
-            work_dir.to_path_buf(),
-            num_dim,
-            num_metrics,
-            pending_flush_threshold,
-        )?;
+        let backend = EnnBackend::new_empty_disk(work_dir.to_path_buf(), num_dim, num_metrics)?;
         let auto = layout.metric_learning() == MetricLearning::Auto;
         let mut model = Self {
             layout,
@@ -70,7 +64,6 @@ mod tests {
             1,
             2,
             EnnLayout::new(dir.path(), false).unwrap(),
-            None,
             Some(fams.clone()),
         )
         .unwrap();

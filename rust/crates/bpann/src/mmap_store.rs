@@ -11,10 +11,10 @@ const MMAP_GROW_MAX_BYTES: usize = 4 << 20;
 
 pub(crate) fn map_random(file: &std::fs::File) -> Result<MmapMut, BpannError> {
     let map = unsafe { MmapMut::map_mut(file) }
-        .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+        .map_err(crate::error::io_err)?;
     if !map.is_empty() {
         map.advise(memmap2::Advice::Random)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+            .map_err(crate::error::io_err)?;
     }
     Ok(map)
 }
@@ -94,7 +94,7 @@ impl MmapColumnStore {
             .max((self.nrows / 8).min(cap_rows));
         let new_len = self.bytes_for_rows(self.nrows + grow_rows);
         reserve_tail(&self.file, new_len as u64)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+            .map_err(crate::error::io_err)?;
         self.mmap = map_random(&self.file)?;
         Ok(())
     }
@@ -110,17 +110,17 @@ impl MmapColumnStore {
                 .truncate(true)
                 .write(true)
                 .open(&path)
-                .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+                .map_err(crate::error::io_err)?;
             drop(file);
         }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?;
+            .map_err(crate::error::io_err)?;
         let len = file
             .metadata()
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))?
+            .map_err(crate::error::io_err)?
             .len();
         let row_bytes = ncols * std::mem::size_of::<f64>();
         let nrows =
@@ -230,7 +230,7 @@ impl MmapColumnStore {
         let bytes = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, rb) };
         self.file
             .read_exact_at(bytes, (i * rb) as u64)
-            .map_err(|e| BpannError::InvalidParameter(e.to_string()))
+            .map_err(crate::error::io_err)
     }
 
     pub fn prefetch_rows(&self, rows: &mut Vec<u32>) {
