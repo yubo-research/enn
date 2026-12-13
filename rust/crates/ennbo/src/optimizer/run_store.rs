@@ -3,17 +3,18 @@ use std::path::{Path, PathBuf};
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
 use ndarray::{concatenate, Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
-use rand_chacha::ChaCha12Rng;
+use rand::rngs::ChaCha12Rng;
 use serde::{Deserialize, Serialize};
 
-use super::durable_sync::{sync_dir, BackgroundSync};
+use super::durable_sync::sync_dir;
+use super::run_store_state::RunStore;
 use super::Optimizer;
 use crate::config::ConfigOverrides;
 use crate::error::ENNError;
 use crate::incumbent_tracker::IncrementalIncumbentTracker;
 use crate::input_history_disk::DiskInputs;
 use crate::layout::EnnLayout;
-use crate::strategy::Strategy;
+use crate::strategy_state::Strategy;
 use crate::surrogate_state::SurrogateState;
 
 const RUN_FILE: &str = "optimizer_run.json";
@@ -21,9 +22,6 @@ const STATE_FILE: &str = "optimizer_state.json";
 const OBSERVATIONS_FILE: &str = "optimizer_observations.bin";
 const FORMAT_VERSION: u32 = 1;
 
-fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunKind {
@@ -103,7 +101,7 @@ pub(super) struct OptimizerState {
     #[serde(with = "crate::exact")]
     incumbent_y_scalar: Option<Array1<f64>>,
     #[serde(default)]
-    best_observation: Option<super::parts::BestObservation>,
+    best_observation: Option<super::best_observation::BestObservation>,
     restart_generation: usize,
     yvar_on_tell: Option<bool>,
     reinit_left: Option<usize>,
@@ -115,15 +113,7 @@ pub(super) struct OptimizerState {
     surrogate: Option<SurrogateState>,
 }
 
-impl super::parts::RunStore {
-    fn new(work_dir: PathBuf) -> Self {
-        Self {
-            sync: BackgroundSync::for_work_dir(work_dir.clone(), STATE_FILE),
-            work_dir,
-            observations: None,
-        }
-    }
-
+impl RunStore {
     pub(super) fn append_observation(
         &mut self,
         x: &ArrayView2<f64>,
@@ -162,7 +152,7 @@ impl super::parts::RunStore {
     }
 
     fn write_state(&self, state: &OptimizerState) -> Result<(), ENNError> {
-        bpann_write_json(&self.work_dir.join(STATE_FILE), state).map_err(file_error)?;
+        bpann_write_json(&self.work_dir.join(STATE_FILE), state).map_err(ENNError::from)?;
         self.sync.request()?;
         let rows_will_be_deleted_next = state.restart_pending;
         if rows_will_be_deleted_next {
@@ -194,8 +184,8 @@ pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Opt
     }
     let mut optimizer = recipe.build(&work_dir, seed)?;
     std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
-    bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(file_error)?;
-    optimizer.run_store = Some(super::parts::RunStore::new(work_dir));
+    bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(ENNError::from)?;
+    optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
     optimizer.write_snapshot(false)?;
     if let Some(store) = optimizer.run_store.as_ref() {
         store.sync_new_run()?;
@@ -214,10 +204,10 @@ impl Optimizer {
     pub fn open(work_dir: impl Into<PathBuf>) -> Result<Self, ENNError> {
         let work_dir = work_dir.into();
         let recipe = bpann_read_json::<RunRecipe>(&work_dir.join(RUN_FILE))
-            .map_err(file_error)?
+            .map_err(ENNError::from)?
             .ok_or_else(|| missing_run(&work_dir))?;
         let state = bpann_read_json::<OptimizerState>(&work_dir.join(STATE_FILE))
-            .map_err(file_error)?
+            .map_err(ENNError::from)?
             .ok_or_else(|| missing_run(&work_dir))?;
         if recipe.version != FORMAT_VERSION || state.version != FORMAT_VERSION {
             return Err(ENNError::InvalidParameter(format!(
@@ -226,7 +216,7 @@ impl Optimizer {
             )));
         }
         let mut optimizer = recipe.build(&work_dir, 0)?;
-        optimizer.run_store = Some(super::parts::RunStore::new(work_dir));
+        optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
         optimizer.restore(state)?;
         Ok(optimizer)
     }
@@ -323,7 +313,7 @@ impl Optimizer {
 
     fn finish_pending_restart(&mut self) -> Result<(), ENNError> {
         if let Some(store) = self.run_store.as_mut() {
-            crate::input_history::remove_store(&store.work_dir)?;
+            crate::store_files::remove_store(&store.work_dir)?;
             store.clear_observations()?;
         }
         self.begin_local_restart()?;

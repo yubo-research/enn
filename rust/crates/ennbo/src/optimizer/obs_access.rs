@@ -34,10 +34,9 @@ impl<'a> ObsAccess<'a> {
         })
     }
 
-    pub(crate) fn y_obs_warped(&self) -> Option<Array2<f64>> {
+    pub(crate) fn y_obs(&self) -> Option<Array2<f64>> {
         if let Some(surrogate) = self.opt.surrogate() {
-            let y_nat = surrogate.observations_y().ok().flatten()?;
-            return surrogate.warp_observations_y(&y_nat.view()).ok();
+            return surrogate.observations_y().ok().flatten();
         }
         if self.opt.fallback_y.is_empty() {
             return None;

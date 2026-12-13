@@ -1,14 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::metric_weights::Dependence;
-
-pub(super) struct MetricFit {
-    pub(super) weights: Vec<f64>,
-    pub(super) gain: f64,
-    pub(super) se: f64,
-    pub(super) dependence: Option<Dependence>,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct PrevFit {
     pub(crate) z: f64,

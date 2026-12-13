@@ -3,16 +3,6 @@ use crate::metric_loo_score::joint_loglik;
 
 const MIN_VAR: f64 = 1e-24;
 
-fn variance(col: &[f64]) -> f64 {
-    let n = col.len() as f64;
-    let mean = col.iter().sum::<f64>() / n;
-    let var = col.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n;
-    if var > MIN_VAR {
-        var
-    } else {
-        1.0
-    }
-}
 
 pub const LOO_QUERIES: usize = 200;
 
@@ -154,7 +144,7 @@ fn standardize_y(y: &[f64], n: usize, m: usize) -> Vec<Vec<f64>> {
     let mut columns = Vec::with_capacity(m);
     for col in 0..m {
         let raw: Vec<f64> = (0..n).map(|i| y[i * m + col]).collect();
-        let yvar = variance(&raw);
+        let yvar = crate::metric_weights::variance_or_unit(raw.iter().copied());
         let ymean = raw.iter().sum::<f64>() / n as f64;
         let inv_sd = 1.0 / yvar.sqrt();
         columns.push(raw.iter().map(|v| (v - ymean) * inv_sd).collect());
@@ -206,21 +196,22 @@ pub fn loo_loglik_rows(
     eval_loo_with_prep(x, (n, d, kk), (&mean, &spr), &columns, &queries, a)
 }
 
-pub(crate) fn loo_loglik_pair(
+pub(crate) fn loo_loglik_many(
     x: &[f64],
     (n, d): (usize, usize),
     y: &[f64],
     m: usize,
-    (a1, a2): (&[f64], &[f64]),
+    metrics: &[&[f64]],
     k: usize,
-) -> ((f64, Vec<f64>), (f64, Vec<f64>)) {
+) -> Vec<(f64, Vec<f64>)> {
     let kk = k.min(n - 1);
     let (mean, spr) = column_moments(x, n, d);
     let queries = loo_query_rows(n);
     let columns = standardize_y(y, n, m);
-    let r1 = eval_loo_with_prep(x, (n, d, kk), (&mean, &spr), &columns, &queries, a1);
-    let r2 = eval_loo_with_prep(x, (n, d, kk), (&mean, &spr), &columns, &queries, a2);
-    (r1, r2)
+    metrics
+        .iter()
+        .map(|a| eval_loo_with_prep(x, (n, d, kk), (&mean, &spr), &columns, &queries, a))
+        .collect()
 }
 
 #[cfg(test)]
@@ -358,7 +349,8 @@ mod tests {
         let y: Vec<f64> = (0..n * m).map(|i| (i as f64 * 0.19).cos()).collect();
         let w: Vec<f64> = (0..d).map(|j| if j < 4 { 10.0 } else { 0.05 }).collect();
         let ones = vec![1.0; d];
-        let ((s1, r1), (s2, r2)) = super::loo_loglik_pair(&x, (n, d), &y, m, (&w, &ones), k);
+        let many = super::loo_loglik_many(&x, (n, d), &y, m, &[&w, &ones], k);
+        let ((s1, r1), (s2, r2)) = (&many[0], &many[1]);
         let (e1, er1) = super::loo_loglik_rows(&x, n, d, &y, m, &w, k);
         let (e2, er2) = super::loo_loglik_rows(&x, n, d, &y, m, &ones, k);
         assert!((s1 - e1).abs() < 1e-12 && (s2 - e2).abs() < 1e-12);

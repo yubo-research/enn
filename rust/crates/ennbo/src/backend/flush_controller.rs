@@ -363,8 +363,8 @@ mod tests {
 
     #[test]
     fn fuzz_concurrent_search_during_soft_sync_all_seeds() {
-        use rand::{Rng, SeedableRng};
-        use rand_chacha::ChaCha8Rng;
+        use rand::{RngExt, SeedableRng};
+        use rand::rngs::ChaCha8Rng;
         let seed = std::env::var("ENN_FUZZ_SEED")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -373,10 +373,10 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         for trial in 0..8 {
             let dir = TempDir::new().expect("tempdir");
-            let n = rng.gen_range(4..=16);
-            let dim = rng.gen_range(2..=5);
+            let n = rng.random_range(4..=16);
+            let dim = rng.random_range(2..=5);
             let model = disk_model(&dir, n, dim);
-            let qrow = rng.gen_range(0..n);
+            let qrow = rng.random_range(0..n);
             let query = Array2::from_shape_fn((1, dim), |(_, j)| (qrow + j) as f64);
 
             let barrier = Arc::new(Barrier::new(2));
@@ -392,7 +392,7 @@ mod tests {
                 "trial={trial} search timeout"
             );
             assert_eq!(neighbors.ncols(), 1);
-            assert!(neighbors[[0, 0]] < n);
+            assert!((0..n as i64).contains(&neighbors[[0, 0]]));
 
             barrier.wait();
             model.backend.wait_for_flush().expect("wait");

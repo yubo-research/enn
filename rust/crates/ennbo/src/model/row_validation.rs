@@ -1,8 +1,8 @@
-use ndarray::{Array2, ArrayView2};
+use ndarray::ArrayView2;
 
 use super::EpistemicNearestNeighbors;
 use crate::error::ENNError;
-use crate::y_bounds::resolve_y_bounds;
+use crate::likelihood::{check_rows, resolve_families, Likelihood};
 
 impl EpistemicNearestNeighbors {
     pub(super) fn validate_shapes(
@@ -31,12 +31,12 @@ impl EpistemicNearestNeighbors {
         train_x: &ArrayView2<f64>,
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
-        y_bounds: Option<&Array2<f64>>,
+        families: Option<&[Likelihood]>,
     ) -> Result<(), ENNError> {
         Self::validate_shapes(train_x, train_y, train_yvar)?;
-        let bounds = resolve_y_bounds(y_bounds, train_y.ncols())?;
-        let owned_yvar = train_yvar.map(|v| v.to_owned());
-        Self::ingress_warp_owned(train_y.to_owned(), owned_yvar, &bounds).map(|_| ())
+        let families = resolve_families(families.map(<[Likelihood]>::to_vec), train_y.ncols())?;
+        super::reject_yvar_for_counts(&families, train_yvar.is_some())?;
+        check_rows(&families, *train_y)
     }
 
     fn validate_add(
@@ -81,11 +81,11 @@ impl EpistemicNearestNeighbors {
         train_x: &ArrayView2<f64>,
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
-    ) -> Result<(Array2<f64>, Option<Array2<f64>>), ENNError> {
+    ) -> Result<(), ENNError> {
         if let Some(err) = self.validate_add(train_x, train_y, train_yvar) {
             return Err(err);
         }
-        self.warp_observations(train_y, train_yvar)
+        check_rows(&self.families, *train_y)
     }
 }
 

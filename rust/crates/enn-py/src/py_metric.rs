@@ -18,11 +18,15 @@ pub struct MetricSnapshot {
     #[pyo3(get)]
     pub gain_se: Option<f64>,
     #[pyo3(get)]
+    pub method: Option<&'static str>,
+    #[pyo3(get)]
     pub uses_learned_metric: bool,
     #[pyo3(get)]
     pub weights: Vec<f64>,
     #[pyo3(get)]
     pub refit_seconds: f64,
+    #[pyo3(get)]
+    pub lengthscales: Vec<f64>,
 }
 
 #[pyfunction]
@@ -33,7 +37,9 @@ pub fn metric_snapshot(model: PyRef<'_, PyEpistemicNearestNeighbors>) -> Option<
         num_rescales: snap.counters.num_rescales,
         heldout_gain: snap.heldout_gain,
         gain_se: snap.gain_se,
+        method: snap.method.map(|m| m.name()),
         uses_learned_metric: snap.uses_learned,
+        lengthscales: ennbo::metric_weights::lengthscales_from_weights(&snap.weights),
         weights: snap.weights,
         refit_seconds: snap.refit_seconds,
     })
@@ -85,7 +91,7 @@ pub fn dependence_weights<'py>(
         floor,
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok(PyArray1::from_vec_bound(py, w))
+    Ok(PyArray1::from_vec(py, w))
 }
 
 #[pyfunction]
@@ -103,7 +109,7 @@ pub fn auto_weights<'py>(
     let (w, gain) =
         ennbo::metric_auto::auto_weights(&xf, n, d, &yf, m, k, &tied.unwrap_or_default())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((PyArray1::from_vec_bound(py, w), gain))
+    Ok((PyArray1::from_vec(py, w), gain))
 }
 
 #[pyfunction]
@@ -128,7 +134,7 @@ pub fn auto_weights_with_se<'py>(
         &tied.unwrap_or_default(),
     )
     .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    Ok((PyArray1::from_vec_bound(py, w), gain, se))
+    Ok((PyArray1::from_vec(py, w), gain, se))
 }
 
 #[pyfunction]
@@ -144,7 +150,7 @@ pub fn sobol_index<'py>(
     let xf: Vec<f64> = x.iter().copied().collect();
     let yf: Vec<f64> = y.iter().copied().collect();
     let s = ennbo::metric_sobol::sobol_index(&xf, x.nrows(), x.ncols(), &yf, num_bins);
-    PyArray1::from_vec_bound(py, s)
+    PyArray1::from_vec(py, s)
 }
 
 #[pyfunction]
@@ -275,7 +281,7 @@ impl PyReservoir {
         let rows = self.inner.x().map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(Array2::from_shape_vec((len, dim), rows)
             .expect("shape")
-            .into_pyarray_bound(py))
+            .into_pyarray(py))
     }
 
     fn y<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -283,6 +289,6 @@ impl PyReservoir {
         let outputs = self.inner.num_outputs();
         Array2::from_shape_vec((len, outputs), self.inner.y().to_vec())
             .expect("shape")
-            .into_pyarray_bound(py)
+            .into_pyarray(py)
     }
 }

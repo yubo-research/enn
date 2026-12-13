@@ -49,15 +49,12 @@ pub fn pymodule_util(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::py_ports::fit_affine, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::affine_map_mu, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::affine_map_draws, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_ports::affine_apply, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_ports::sample_normal, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::z_crit, m)?)?;
-    m.add_function(wrap_pyfunction!(crate::py_ports::confidence_interval, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::ackley_core, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::separable_unimodal, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_ports::choose_indices, m)?)?;
     m.add_class::<crate::py_numpy_normal::PyNumpyNormal>()?;
-    m.add_class::<crate::py_ports::PyENNNormal>()?;
+    m.add_class::<crate::py_distribution::PyENNDistribution>()?;
     m.add_class::<crate::py_ports::PyAckley>()?;
     m.add_class::<crate::py_ports::PyDoubleAckley>()?;
     Ok(())
@@ -68,12 +65,10 @@ pub fn pymodule_util(m: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<crate::py_model::PyEpistemicNearestNeighbors>()?;
     m.add_class::<crate::py_model::PyENNParams>()?;
-    m.add_function(wrap_pyfunction!(crate::py_model::train_rows_at_warped, m)?)?;
     m.add_function(wrap_pyfunction!(
         crate::py_layout::validate_enn_placement_py,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(crate::py_layout::resolve_tied_groups, m)?)?;
     m.add_class::<crate::py_metric::MetricSnapshot>()?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_set_weights, m)?)?;

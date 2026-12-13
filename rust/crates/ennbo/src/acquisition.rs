@@ -1,6 +1,6 @@
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::seq::SliceRandom;
-use rand::Rng;
+use rand::RngExt;
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq)]
@@ -22,34 +22,36 @@ impl UCBAcquisition {
         Self { beta }
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
-        mu: &ArrayView1<f64>,
-        sigma: &ArrayView1<f64>,
+        upper: &ArrayView1<f64>,
+        tiebreak: Option<&ArrayView1<f64>>,
         num_arms: usize,
         rng: &mut R,
     ) -> AcquisitionResult {
-        if mu.is_empty() {
+        if upper.is_empty() {
             return Err(AcquisitionError::NoCandidates);
         }
-
         if num_arms == 0 {
             return Ok(Vec::new());
         }
-
-        let ucb: Array1<f64> = mu + &(sigma * self.beta);
-
-        let mut indices: Vec<usize> = (0..ucb.len()).collect();
+        if tiebreak.is_some_and(|t| t.len() != upper.len()) {
+            return Err(AcquisitionError::InvalidParameter(
+                "tiebreak must have one value per candidate".into(),
+            ));
+        }
+        let mut indices: Vec<usize> = (0..upper.len()).collect();
         indices.shuffle(rng);
-
         indices.sort_by(|&a, &b| {
-            let ucb_a = ucb[a];
-            let ucb_b = ucb[b];
-            ucb_b.total_cmp(&ucb_a)
+            upper[b]
+                .total_cmp(&upper[a])
+                .then_with(|| tiebreak.map_or(std::cmp::Ordering::Equal, |t| t[b].total_cmp(&t[a])))
         });
+        Ok(indices.into_iter().take(num_arms).collect())
+    }
 
-        let result: Vec<usize> = indices.into_iter().take(num_arms).collect();
-        Ok(result)
+    pub fn beta(&self) -> f64 {
+        self.beta
     }
 }
 
@@ -60,7 +62,7 @@ impl ThompsonAcquisition {
         Self
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
         mu: &ArrayView1<f64>,
         sigma: &ArrayView1<f64>,
@@ -75,7 +77,7 @@ impl ThompsonAcquisition {
             return Ok(Vec::new());
         }
 
-        use rand::distributions::{Distribution, Standard};
+        use rand::distr::{Distribution, StandardUniform};
 
         const CLIP_MIN: f64 = 1e-12;
         const CLIP_MAX: f64 = 1.0 - 1e-12;
@@ -85,9 +87,9 @@ impl ThompsonAcquisition {
             let mean = mu[i];
             let std = sigma[i];
 
-            let mut u1: f64 = Standard.sample(rng);
+            let mut u1: f64 = StandardUniform.sample(rng);
             u1 = u1.clamp(CLIP_MIN, CLIP_MAX);
-            let u2: f64 = Standard.sample(rng);
+            let u2: f64 = StandardUniform.sample(rng);
             let z: f64 = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
             samples[i] = mean + std * z;
         }
@@ -113,7 +115,7 @@ impl RandomAcquisition {
         Self
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
         n_candidates: usize,
         num_arms: usize,
@@ -142,13 +144,14 @@ impl ParetoAcquisition {
         Self
     }
 
-    pub fn select<R: Rng + ?Sized>(
+    pub fn select<R: RngExt + ?Sized>(
         &self,
-        mu: &ArrayView2<f64>,
-        se: &ArrayView2<f64>,
+        center: &ArrayView2<f64>,
+        width: &ArrayView2<f64>,
         num_arms: usize,
         rng: &mut R,
     ) -> AcquisitionResult {
+        let (mu, se) = (center, width);
         let n_candidates = mu.nrows();
         let n_objectives = mu.ncols();
 
@@ -179,7 +182,7 @@ impl ParetoAcquisition {
             );
         }
 
-        let objectives = Self::interleave_mu_se(mu, se);
+        let objectives = Self::interleave_center_width(mu, se);
         let pareto_fronts = self.non_domin_sort(&objectives.view());
 
         let mut selected = Vec::with_capacity(num_arms);
@@ -201,7 +204,7 @@ impl ParetoAcquisition {
         Ok(selected)
     }
 
-    fn interleave_mu_se(mu: &ArrayView2<f64>, se: &ArrayView2<f64>) -> Array2<f64> {
+    fn interleave_center_width(mu: &ArrayView2<f64>, se: &ArrayView2<f64>) -> Array2<f64> {
         let n_candidates = mu.nrows();
         let n_objectives = mu.ncols();
         let mut objectives = Array2::zeros((n_candidates, n_objectives * 2));
@@ -331,7 +334,7 @@ impl ParetoAcquisition {
         fronts
     }
 
-    fn arms_from_pareto_fronts_2d<R: Rng + ?Sized>(
+    fn arms_from_pareto_fronts_2d<R: RngExt + ?Sized>(
         mu: &ArrayView1<f64>,
         sigma: &ArrayView1<f64>,
         num_arms: usize,
@@ -344,7 +347,7 @@ impl ParetoAcquisition {
 
         let num_arms = num_arms.min(n);
         let dummy_x = ndarray::Array2::<f64>::zeros((n, 1));
-        let seed = rng.r#gen::<u64>();
+        let seed = rng.random::<u64>();
         crate::util::arms_from_pareto_fronts(&dummy_x.view(), mu, sigma, num_arms, seed)
             .map_err(|e| AcquisitionError::InvalidParameter(e.to_string()))
     }
@@ -361,20 +364,32 @@ mod tests {
     use super::*;
     use ndarray::array;
     use rand::SeedableRng;
-    use rand_chacha::ChaCha8Rng;
+    use rand::rngs::ChaCha8Rng;
 
     #[test]
     fn test_ucb_acquisition() {
         let ucb = UCBAcquisition::new(2.0);
-        let mu = array![1.0, 2.0, 3.0, 4.0, 5.0];
-        let sigma = array![0.1, 0.2, 0.3, 0.4, 0.5];
+        let upper = array![1.2, 2.4, 3.6, 4.8, 6.0];
 
         let mut rng = ChaCha8Rng::seed_from_u64(42);
-        let selected = ucb.select(&mu.view(), &sigma.view(), 3, &mut rng).unwrap();
+        let selected = ucb.select(&upper.view(), None, 3, &mut rng).unwrap();
+        assert_eq!(selected, vec![4, 3, 2]);
+        assert_eq!(ucb.beta(), 2.0);
+    }
 
-        assert_eq!(selected.len(), 3);
-
-        assert!(selected.iter().all(|&i| i < 5));
+    #[test]
+    fn ucb_breaks_exact_ties_by_the_tiebreak_values() {
+        let ucb = UCBAcquisition::new(1.0);
+        let upper = array![1.0, 1.0, 1.0, 0.5];
+        let latent = array![1.3, 1.9, 1.1, 9.0];
+        for seed in 0..5 {
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let got = ucb.select(&upper.view(), Some(&latent.view()), 3, &mut rng).unwrap();
+            assert_eq!(got, vec![1, 0, 2]);
+        }
+        let short = array![1.0];
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        assert!(ucb.select(&upper.view(), Some(&short.view()), 1, &mut rng).is_err());
     }
 
     #[test]
@@ -456,7 +471,7 @@ mod tests {
     fn test_pareto_multi_objective_interleaves_mu_se() {
         let mu = array![[1.0, 2.0], [3.0, 4.0]];
         let se = array![[0.1, 0.2], [0.3, 0.4]];
-        let objectives = ParetoAcquisition::interleave_mu_se(&mu.view(), &se.view());
+        let objectives = ParetoAcquisition::interleave_center_width(&mu.view(), &se.view());
         assert_eq!(
             objectives,
             array![[1.0, 0.1, 2.0, 0.2], [3.0, 0.3, 4.0, 0.4]]
@@ -488,11 +503,10 @@ mod tests {
     #[test]
     fn test_ucb_empty() {
         let ucb = UCBAcquisition::new(2.0);
-        let mu = array![];
-        let sigma = array![];
+        let upper = array![];
 
         let mut rng = ChaCha8Rng::seed_from_u64(42);
-        let result = ucb.select(&mu.view(), &sigma.view(), 3, &mut rng);
+        let result = ucb.select(&upper.view(), None, 3, &mut rng);
 
         assert!(matches!(result, Err(AcquisitionError::NoCandidates)));
     }
@@ -500,11 +514,10 @@ mod tests {
     #[test]
     fn test_ucb_zero_arms() {
         let ucb = UCBAcquisition::new(2.0);
-        let mu = array![1.0, 2.0, 3.0];
-        let sigma = array![0.1, 0.2, 0.3];
+        let upper = array![1.0, 2.0, 3.0];
 
         let mut rng = ChaCha8Rng::seed_from_u64(42);
-        let selected = ucb.select(&mu.view(), &sigma.view(), 0, &mut rng).unwrap();
+        let selected = ucb.select(&upper.view(), None, 0, &mut rng).unwrap();
 
         assert!(selected.is_empty());
     }

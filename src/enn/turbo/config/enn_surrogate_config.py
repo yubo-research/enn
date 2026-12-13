@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-
-import numpy as np
+from typing import Any
 
 from .enn_fit_config import ENNFitConfig
 from .enn_x_scaling import validate_tied_dims
@@ -21,12 +20,10 @@ class ENNSurrogateConfig:
     fit: ENNFitConfig = field(default_factory=ENNFitConfig)
     weighting: bool = False
     tied_dims: tuple = ()
-    y_bounds: np.ndarray | None = None
+    families: Any = None
 
     def __post_init__(self) -> None:
         self._check_tied_dims()
-        if self.y_bounds is not None:
-            object.__setattr__(self, "y_bounds", np.asarray(self.y_bounds, dtype=float))
 
     def _check_tied_dims(self) -> None:
         if not self.tied_dims:

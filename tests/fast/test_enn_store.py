@@ -31,8 +31,6 @@ def test_lnn_store_honors_weighting_and_predicts(weighting):
     params = ENNParams(
         k_num_neighbors=5, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
     )
-    post = model.posterior(
-        x[:20], params=params, flags=PosteriorFlags(observation_noise=True)
-    )
+    post = model.posterior(x[:20], params=params, flags=PosteriorFlags())
     assert np.corrcoef(post.mu.ravel(), y[:20].ravel())[0, 1] > 0.9
     assert np.all(post.se > 0)

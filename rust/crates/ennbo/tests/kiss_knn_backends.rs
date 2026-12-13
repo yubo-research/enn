@@ -1,22 +1,6 @@
 //! Kiss static coverage: test files must reference private helper names from knn backends.
 
 const DISK_BPANN_SRC: &str = include_str!("../src/disk_bpann/enn_backend.rs");
-const MMAP_COLUMN_STORE_SRC: &str = include_str!("../src/backend/mmap_column_store.rs");
-
-#[test]
-fn kiss_mmap_column_store_helper_names_in_source() {
-    for name in [
-        "MmapColumnStore",
-        "mmap_open_or_create",
-        "mmap_append",
-        "mmap_row_slice",
-    ] {
-        assert!(
-            MMAP_COLUMN_STORE_SRC.contains(name),
-            "missing {name} in backend/mmap_column_store.rs"
-        );
-    }
-}
 
 #[test]
 fn kiss_disk_bpann_helper_names_in_source() {

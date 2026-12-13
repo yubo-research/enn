@@ -24,7 +24,10 @@ impl BpannBackend {
     }
 
     fn write_metric_marker(&self, x_scale: &[f64]) -> Result<(), BpannError> {
-        bpann_write_json(&self.work_dir.join(METRIC_MARKER_FILE), &x_scale.to_vec())
+        let marker = ScaleMarker::Bits {
+            x_scale_bits: x_scale.iter().map(|v| v.to_bits()).collect(),
+        };
+        bpann_write_json(&self.work_dir.join(METRIC_MARKER_FILE), &marker)
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
@@ -36,10 +39,10 @@ impl BpannBackend {
 
     pub(crate) fn load_metric_marker(&mut self) -> Result<bool, BpannError> {
         let marker = self.work_dir.join(METRIC_MARKER_FILE);
-        let Some(x_scale) = bpann_read_json::<Vec<f64>>(&marker)? else {
+        let Some(marker) = bpann_read_json::<ScaleMarker>(&marker)? else {
             return Ok(false);
         };
-        let x_scale = Array1::from(x_scale);
+        let x_scale = Array1::from(marker.into_scale());
         self.validate_metric_scale(&x_scale)?;
         self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
         Ok(true)
@@ -50,17 +53,35 @@ impl BpannBackend {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum ScaleMarker {
+    Bits { x_scale_bits: Vec<u64> },
+    Plain(Vec<f64>),
+}
+
+impl ScaleMarker {
+    fn into_scale(self) -> Vec<f64> {
+        match self {
+            ScaleMarker::Bits { x_scale_bits } => {
+                x_scale_bits.into_iter().map(f64::from_bits).collect()
+            }
+            ScaleMarker::Plain(x_scale) => x_scale,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ndarray::Array2;
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
+    use rand::rngs::ChaCha8Rng;
     use tempfile::TempDir;
 
     fn random_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        Array2::from_shape_fn((n, d), |_| rng.gen::<f64>())
+        Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
     }
 
     fn backend_with_rows(dir: &TempDir, x: &Array2<f64>) -> BpannBackend {

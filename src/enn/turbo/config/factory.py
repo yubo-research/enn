@@ -10,16 +10,6 @@ from .init_config import InitConfig
 from .optimizer_config import ObservationHistoryConfig, OptimizerConfig
 
 
-def _lhd_candidates(candidate_rv: CandidateRV | None) -> CandidateGenConfig:
-    return CandidateGenConfig(
-        candidate_rv=candidate_rv,
-        min_candidates=1,
-        max_candidates=1_000_000_000,
-        num_candidates_per_dim=1,
-        num_candidates_per_arm=0,
-    )
-
-
 def _acquisition(acq_type: AcqType) -> acq.AcquisitionConfig:
     if acq_type == AcqType.PARETO:
         return acq.ParetoAcquisitionConfig()
@@ -82,7 +72,7 @@ def lhd_only_config(
 
     return OptimizerConfig(
         trust_region=trust_region or tr.NoTRConfig(),
-        candidates=candidates or _lhd_candidates(candidate_rv),
+        candidates=candidates or CandidateGenConfig(candidate_rv=candidate_rv),
         init=InitConfig(init_strategy=LHDOnlyInit(), num_init=num_init),
         surrogate=sur.NoSurrogateConfig(),
         acquisition=acq.RandomAcquisitionConfig(),

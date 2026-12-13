@@ -5,5 +5,5 @@ target/
 .malvin/
 results/
 *~
-_*
+/_*
 _reports/

@@ -1,23 +1,23 @@
 use ndarray::{Array1, Array2, ArrayView1};
-use rand::Rng;
+use rand::RngExt;
 
 use crate::error::ENNError;
 
-fn binomial<R: Rng + ?Sized>(rng: &mut R, n: usize, p: f64) -> usize {
-    (0..n).filter(|_| rng.gen::<f64>() < p).count()
+fn binomial<R: RngExt + ?Sized>(rng: &mut R, n: usize, p: f64) -> usize {
+    (0..n).filter(|_| rng.random::<f64>() < p).count()
 }
 
-fn choose<R: Rng + ?Sized>(rng: &mut R, n: usize, k: usize) -> Vec<usize> {
+fn choose<R: RngExt + ?Sized>(rng: &mut R, n: usize, k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..n).collect();
     for i in 0..k {
-        let j = i + rng.gen_range(0..(n - i));
+        let j = i + rng.random_range(0..(n - i));
         idx.swap(i, j);
     }
     idx.truncate(k);
     idx
 }
 
-pub fn generate_tr_candidates_fast<R: Rng + ?Sized>(
+pub fn generate_tr_candidates_fast<R: RngExt + ?Sized>(
     x_center: &ArrayView1<f64>,
     lower: &Array1<f64>,
     upper: &Array1<f64>,
@@ -37,7 +37,7 @@ pub fn generate_tr_candidates_fast<R: Rng + ?Sized>(
         }
         let k = binomial(rng, num_dim, prob).max(1);
         for dim in choose(rng, num_dim, k) {
-            let u: f64 = rng.gen();
+            let u: f64 = rng.random();
             candidates[[i, dim]] = lower[dim] + (upper[dim] - lower[dim]) * u;
         }
     }

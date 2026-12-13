@@ -34,15 +34,9 @@ pub fn map_mu_any_rank(
     a: &[f64],
     b: &[f64],
     mu: &ArrayViewD<f64>,
-    y_bounds: Option<&Array2<f64>>,
-    se: Option<&ArrayViewD<f64>>,
 ) -> Result<ArrayD<f64>, ENNError> {
     let rows = metric_rows(mu)?;
-    let se_rows = se.map(|v| aligned_rows(v, mu.shape())).transpose()?;
-    restored(
-        map_mu_with(a, b, rows.view(), y_bounds, se_rows.as_ref())?,
-        mu.shape(),
-    )
+    restored(map_mu_with(a, b, rows.view())?, mu.shape())
 }
 
 pub struct AffineCoefficients<'a> {
@@ -55,12 +49,9 @@ pub fn map_draws_any_rank(
     coefficients: &AffineCoefficients<'_>,
     draws: &ArrayViewD<f64>,
     mu: &ArrayViewD<f64>,
-    y_bounds: Option<&Array2<f64>>,
-    se: Option<&ArrayViewD<f64>>,
 ) -> Result<ArrayD<f64>, ENNError> {
     let rows = metric_rows(draws)?;
     let mu_rows = aligned_rows(mu, draws.shape())?;
-    let se_rows = se.map(|v| aligned_rows(v, draws.shape())).transpose()?;
     restored(
         map_draws_with(
             coefficients.a,
@@ -68,8 +59,6 @@ pub fn map_draws_any_rank(
             coefficients.c,
             rows.view(),
             mu_rows.view(),
-            y_bounds,
-            se_rows.as_ref(),
         )?,
         draws.shape(),
     )
@@ -100,7 +89,7 @@ mod tests {
     #[test]
     fn map_mu_preserves_rank() {
         let mu = array![1.0, 2.0].into_dyn();
-        let out = map_mu_any_rank(&[1.0], &[2.0], &mu.view(), None, None).unwrap();
+        let out = map_mu_any_rank(&[1.0], &[2.0], &mu.view()).unwrap();
         assert_eq!(out.shape(), &[2]);
         assert_eq!(out[[1]], 5.0);
     }
@@ -114,7 +103,7 @@ mod tests {
             b: &[1.0],
             c: &[1.0],
         };
-        let out = map_draws_any_rank(&coefficients, &draws.view(), &mu.view(), None, None).unwrap();
+        let out = map_draws_any_rank(&coefficients, &draws.view(), &mu.view()).unwrap();
         assert_eq!(out.shape(), &[2, 3, 1]);
         assert_eq!(out[[1, 1, 0]], 3.0);
     }

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{AutoMetric, MetricCounters, PrevFit};
+use super::{AutoMetric, MetricCounters, MetricMethod, PrevFit};
 use crate::error::ENNError;
 use crate::reservoir::ReservoirState;
 
@@ -21,6 +21,8 @@ pub(crate) struct AutoMetricState {
     refit_growth: Option<f64>,
     next_refit: usize,
     heldout_gain: Option<f64>,
+    #[serde(default)]
+    method: Option<MetricMethod>,
     counters: MetricCounters,
     #[serde(default)]
     gain_se: Option<f64>,
@@ -28,6 +30,8 @@ pub(crate) struct AutoMetricState {
     learned: Option<bool>,
     #[serde(default)]
     prev_fit: Option<PrevFit>,
+    #[serde(default, with = "crate::exact")]
+    weights: Option<Vec<f64>>,
 }
 
 impl AutoMetricState {
@@ -44,10 +48,12 @@ impl AutoMetric {
             refit_growth: Some(self.refit_growth),
             next_refit: self.next_refit,
             heldout_gain: self.heldout_gain,
+            method: self.method,
             counters: self.counters,
             gain_se: self.gain_se,
             learned: Some(self.learned),
             prev_fit: self.prev_fit.clone(),
+            weights: Some(self.weights.clone()),
         };
         write_sidecar(work_dir, METRIC_STATE_FILE, &state)
     }
@@ -130,7 +136,13 @@ impl AutoMetric {
         Ok(())
     }
 
-    pub(crate) fn restore_scale(&mut self, x_scale: &[f64]) {
+    pub(crate) fn restore_scale(&mut self, x_scale: &[f64], state: Option<&AutoMetricState>) {
+        if let Some(weights) = state.and_then(|s| s.weights.as_ref()) {
+            if crate::metric_weights::lengthscales_from_weights(weights) == x_scale {
+                self.weights.clone_from(weights);
+                return;
+            }
+        }
         self.weights = x_scale.iter().map(|s| s.powi(-2)).collect();
     }
 
@@ -143,6 +155,7 @@ impl AutoMetric {
                 .heldout_gain
                 .is_some_and(super::auto_uses_learned_metric)
         });
+        self.method = state.method;
         self.counters = state.counters;
         self.prev_fit = state.prev_fit;
     }
@@ -283,7 +296,7 @@ mod tests {
     #[test]
     fn restore_scale_sets_weights() {
         let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
-        metric.restore_scale(&[0.5, 2.0]);
+        metric.restore_scale(&[0.5, 2.0], None);
         assert_eq!(metric.weights(), &[4.0, 0.25]);
     }
 
@@ -322,5 +335,32 @@ mod tests {
         let mut reopened = AutoMetric::new(2, 1, vec![], 0).unwrap();
         reopened.restore_progress(old);
         assert!(reopened.uses_learned_metric());
+    }
+
+    #[test]
+    fn restore_scale_prefers_saved_weights_that_match_the_scale() {
+        let dir = TempDir::new().unwrap();
+        let mut saved = AutoMetric::new(2, 1, vec![], 0).unwrap();
+        let weights = [26.673_102_049_331_767, 25.195_145_741_984_98];
+        assert_ne!(
+            crate::metric_weights::lengthscales_from_weights(&weights)
+                .iter()
+                .map(|s| s.powi(-2))
+                .collect::<Vec<_>>(),
+            weights,
+            "the scale round trip must lose bits for this test to mean anything"
+        );
+        saved.set_weights(&weights).unwrap();
+        saved.save_state(dir.path()).unwrap();
+        let state = AutoMetricState::load(dir.path()).unwrap().unwrap();
+        let x_scale = crate::metric_weights::lengthscales_from_weights(&weights);
+
+        let mut restored = AutoMetric::new(2, 1, vec![], 0).unwrap();
+        restored.restore_scale(&x_scale, Some(&state));
+        assert_eq!(restored.weights(), saved.weights());
+
+        let mut stale = AutoMetric::new(2, 1, vec![], 0).unwrap();
+        stale.restore_scale(&[0.5, 2.0], Some(&state));
+        assert_eq!(stale.weights(), &[4.0, 0.25]);
     }
 }

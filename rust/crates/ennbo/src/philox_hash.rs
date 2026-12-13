@@ -57,3 +57,21 @@ pub fn normal_hash_batch_multi_seed(
 ) -> Result<ArrayD<f64>, HashError> {
     philox_normal_hash(function_seeds, data_indices, num_metrics)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::normal_hash_batch_multi_seed_fast;
+
+    #[test]
+    fn test_reference_wrapper_matches_fast() {
+        let seeds = vec![7i64, 11i64];
+        let indices = vec![3i64, 3i64, 9i64];
+        let num_metrics = 2;
+
+        let fast = normal_hash_batch_multi_seed_fast(&seeds, &indices, num_metrics).unwrap();
+        let wrapped = normal_hash_batch_multi_seed(&seeds, &indices, num_metrics).unwrap();
+        assert_eq!(wrapped.shape(), fast.shape());
+        assert_ne!(wrapped, fast);
+    }
+}

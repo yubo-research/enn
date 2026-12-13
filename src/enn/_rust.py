@@ -50,15 +50,12 @@ normal_hash_batch_multi_seed = _ext.hash.normal_hash_batch_multi_seed
 fit_affine = _ext.util.fit_affine
 affine_map_mu = _ext.util.affine_map_mu
 affine_map_draws = _ext.util.affine_map_draws
-affine_apply = _ext.util.affine_apply
-sample_normal = _ext.util.sample_normal
-confidence_interval = _ext.util.confidence_interval
 z_crit = _ext.util.z_crit
 ackley_core = _ext.util.ackley_core
 separable_unimodal = _ext.util.separable_unimodal
 choose_indices = _ext.util.choose_indices
 NumpyNormal = _ext.util.NumpyNormal
-ENNNormal = _ext.util.ENNNormal
+ENNDistribution = _ext.util.ENNDistribution
 Ackley = _ext.util.Ackley
 DoubleAckley = _ext.util.DoubleAckley
 ENNParams = _ext.model.ENNParams
@@ -100,9 +97,6 @@ cat_log_width = _ext.util.cat_log_width
 
 CatEncoder = _ext.util.CatEncoder
 cat_column_plan = _ext.util.cat_column_plan
-
-
-resolve_tied_groups = _ext.model.resolve_tied_groups
 
 
 validate_candidate_counts = _ext.optimizer.validate_candidate_counts

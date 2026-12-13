@@ -50,10 +50,6 @@ impl EpistemicNearestNeighbors {
                 .train_rows_at(indices)
                 .map(|(x, y, _)| (x, y))?,
         };
-        let y = match &self.original_y {
-            Some(history) => history.gather(indices)?,
-            None => y,
-        };
         Ok((x.iter().copied().collect(), y.iter().copied().collect()))
     }
 
@@ -90,7 +86,7 @@ impl EpistemicNearestNeighbors {
         }
         self.replay_stored_rows(&mut metric)?;
         if let Some(scale) = self.metric_scale() {
-            metric.restore_scale(&scale.to_vec());
+            metric.restore_scale(&scale.to_vec(), state.as_ref());
         }
         if let Some(state) = state {
             metric.restore_progress(state);

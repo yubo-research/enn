@@ -3,7 +3,7 @@
 use ennbo::EpistemicNearestNeighbors;
 use ndarray::array;
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 
 #[test]
 fn train_rows_at_matches_train_x_y_views() {
@@ -24,10 +24,10 @@ fn train_rows_at_matches_train_x_y_views() {
 
     for _ in 0..20 {
         let n = model.len();
-        let k = rng.gen_range(1..=n);
+        let k = rng.random_range(1..=n);
         let mut indices: Vec<usize> = (0..n).collect();
         for i in 0..k {
-            let j = rng.gen_range(i..n);
+            let j = rng.random_range(i..n);
             indices.swap(i, j);
         }
         indices.truncate(k);
@@ -60,7 +60,7 @@ fn single_index_train_rows_at_matches_full_gather() {
     .unwrap();
 
     for _ in 0..20 {
-        let i = rng.gen_range(0..model.len());
+        let i = rng.random_range(0..model.len());
         let (x_one, y_one, _) = model.rows().train_rows_at(&[i]).unwrap();
         let all: Vec<usize> = (0..model.len()).collect();
         let (x_all, y_all, _) = model.rows().train_rows_at(&all).unwrap();

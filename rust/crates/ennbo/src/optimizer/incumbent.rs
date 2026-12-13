@@ -1,7 +1,7 @@
 use ndarray::{Array1, Array2, ArrayView2, Axis};
-use rand::RngCore;
+use rand::Rng;
 
-use super::parts::BestObservation;
+use super::best_observation::BestObservation;
 use super::Optimizer;
 use crate::error::ENNError;
 use crate::util::argmax_random_tie;
@@ -45,7 +45,7 @@ impl Optimizer {
         self.incumbent_tracker.reset();
     }
 
-    pub fn update_incumbent(&mut self, rng: &mut dyn RngCore) -> Result<(), ENNError> {
+    pub fn update_incumbent(&mut self, rng: &mut dyn Rng) -> Result<(), ENNError> {
         if self.obs_access().observations_empty() {
             self.incumbent_idx = None;
             self.incumbent_x_unit = None;
@@ -86,7 +86,7 @@ impl Optimizer {
                         }
                     }
 
-                    y_rows = surrogate.predict(&x_cand.view())?.mu;
+                    y_rows = crate::distribution::as_matrix(surrogate.predict(&x_cand.view())?.mean())?;
                 }
             }
             let scores = self

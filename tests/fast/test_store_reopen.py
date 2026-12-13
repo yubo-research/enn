@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import enn
 from enn import ENNStatefulFitter, EpistemicNearestNeighbors
 from enn.enn.enn_params import ENNParams
 from enn.enn.mbpann import MBPANNMetric
@@ -14,12 +15,6 @@ from enn.enn.mbpann import MBPANNMetric
 PARAMS = ENNParams(
     k_num_neighbors=5, epistemic_variance_scale=1.0, aleatoric_variance_scale=0.1
 )
-SRC = Path(__file__).resolve().parents[2] / "src"
-
-
-def _child_env() -> dict[str, str]:
-    paths = [str(SRC), os.environ.get("PYTHONPATH", "")]
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in paths if p)}
 
 
 def _sparse_rows(n, seed=0, num_dim=8):
@@ -29,6 +24,17 @@ def _sparse_rows(n, seed=0, num_dim=8):
 
 def _rmse(model, x, y):
     return float(np.sqrt(np.mean((model.posterior(x, params=PARAMS).mu - y) ** 2)))
+
+
+def _run_child(script, work_dir, **kwargs):
+    source_root = str(Path(enn.__file__).resolve().parents[1])
+    path = os.pathsep.join(p for p in (source_root, os.environ.get("PYTHONPATH")) if p)
+    return subprocess.run(
+        [sys.executable, "-c", script, str(work_dir)],
+        env={**os.environ, "PYTHONPATH": path},
+        check=False,
+        **kwargs,
+    )
 
 
 def _plain_store(work_dir, num_dim=3, **kwargs):
@@ -129,14 +135,34 @@ def test_store_without_an_identity_file_is_not_supported(tmp_path):
         EpistemicNearestNeighbors.open(tmp_path / "w")
 
 
-def test_open_restores_y_bounds_without_any_sync(tmp_path):
-    bounds = np.array([[0.0, 1.0], [0.0, np.inf]])
+def test_open_restores_families_without_any_sync(tmp_path):
+    from enn import Censored, Poisson
+
+    families = (Censored(0.0, 1.0), Poisson())
     x = np.array([[0.0], [1.0]])
-    y = np.array([[0.2, 1.5], [0.8, 3.0]])
-    model = EpistemicNearestNeighbors(x, y, y_bounds=bounds, work_dir=tmp_path / "w")
+    y = np.array([[0.2, 1.0], [0.8, 3.0]])
+    model = EpistemicNearestNeighbors(
+        x, y, families=list(families), work_dir=tmp_path / "w"
+    )
     del model
     reopened = EpistemicNearestNeighbors.open(tmp_path / "w")
-    np.testing.assert_array_equal(reopened.rust_backend.y_bounds, bounds)
+    assert reopened.families == families
+
+
+def test_open_rejects_a_store_written_before_families(tmp_path):
+    import json
+
+    x = np.array([[0.0], [1.0]])
+    model = EpistemicNearestNeighbors(x, x.copy(), work_dir=tmp_path / "w")
+    del model
+    ident = tmp_path / "w" / "store_identity.json"
+    old = json.loads(ident.read_text())
+    old.pop("version")
+    old.pop("families")
+    old["y_bounds"] = [[None, None]]
+    ident.write_text(json.dumps(old))
+    with pytest.raises(ValueError, match="format version 0"):
+        EpistemicNearestNeighbors.open(tmp_path / "w")
 
 
 def test_open_restores_tied_dims(tmp_path):
@@ -172,27 +198,23 @@ def test_store_open_in_another_process_is_rejected(tmp_path):
         EpistemicNearestNeighbors.open(sys.argv[1])
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path / "w")],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=_child_env(),
-    )
+    result = _run_child(script, tmp_path / "w", capture_output=True, text=True)
     assert result.returncode != 0
     assert "already open" in result.stderr
     del first
 
 
-def test_reopened_metric_sample_uses_original_outputs_with_y_bounds(tmp_path):
+def test_reopened_metric_sample_matches_unclosed_model_with_censoring(tmp_path):
+    from enn import Censored
+
     x, _ = _sparse_rows(1000)
     y = 0.5 + 0.4 * np.sin(6 * x[:, :1])
-    bounds = np.array([[0.0, 1.0]])
+    bounds = Censored(0.0, 1.0)
     closed = EpistemicNearestNeighbors(
-        x[:600], y[:600], work_dir=tmp_path / "c", weighting=True, y_bounds=bounds
+        x[:600], y[:600], work_dir=tmp_path / "c", weighting=True, families=bounds
     )
     never_closed = EpistemicNearestNeighbors(
-        x[:600], y[:600], work_dir=tmp_path / "n", weighting=True, y_bounds=bounds
+        x[:600], y[:600], work_dir=tmp_path / "n", weighting=True, families=bounds
     )
     del closed
     closed = EpistemicNearestNeighbors.open(tmp_path / "c")
@@ -215,11 +237,7 @@ def test_killed_owner_releases_the_store(tmp_path):
         os.kill(os.getpid(), signal.SIGKILL)
         """
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path / "w")],
-        check=False,
-        env=_child_env(),
-    )
+    result = _run_child(script, tmp_path / "w")
     assert result.returncode == -9
     assert len(EpistemicNearestNeighbors.open(tmp_path / "w")) == 0
 

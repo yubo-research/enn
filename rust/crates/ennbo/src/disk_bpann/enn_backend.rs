@@ -2,17 +2,10 @@
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
-use crate::backend::mmap_column_store::TrainRowsAtResult;
 use crate::error::ENNError;
 
-pub(super) fn bpann_err(e: ennbo_bpann::BpannError) -> ENNError {
-    match e {
-        ennbo_bpann::BpannError::InvalidShape { expected, got } => {
-            ENNError::InvalidShape { expected, got }
-        }
-        ennbo_bpann::BpannError::InvalidParameter(s) => ENNError::InvalidParameter(s),
-    }
-}
+pub type TrainRowsAtResult = (Array2<f64>, Array2<f64>, Option<Array2<f64>>);
+
 
 pub(super) fn apply_config_tuning(inner: BpannBackend) -> BpannBackend {
     let t = ennbo_bpann::current_tuning();
@@ -46,7 +39,7 @@ impl DiskBpannEnnBackend {
     }
 
     pub fn persist_index_to_disk(&mut self) -> Result<(), ENNError> {
-        self.inner.persist_index_to_disk().map_err(bpann_err)
+        self.inner.persist_index_to_disk().map_err(ENNError::from)
     }
 
     pub fn append_rows(
@@ -55,11 +48,11 @@ impl DiskBpannEnnBackend {
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        self.inner.append_rows(x, y, yvar).map_err(bpann_err)
+        self.inner.append_rows(x, y, yvar).map_err(ENNError::from)
     }
 
     pub fn ensure_index_sync(&mut self) -> Result<(), ENNError> {
-        self.inner.ensure_index_sync().map_err(bpann_err)
+        self.inner.ensure_index_sync().map_err(ENNError::from)
     }
 
     pub fn indexed_rows(&self) -> usize {
@@ -71,25 +64,25 @@ impl DiskBpannEnnBackend {
     }
 
     pub fn set_metric_scale(&mut self, x_scale: &Array1<f64>) -> Result<(), ENNError> {
-        self.inner.rescale_metric(x_scale).map_err(bpann_err)
+        self.inner.rescale_metric(x_scale).map_err(ENNError::from)
     }
 
     pub fn release_observation_pages(&mut self) -> Result<(), ENNError> {
-        self.inner.release_observation_pages().map_err(bpann_err)
+        self.inner.release_observation_pages().map_err(ENNError::from)
     }
 
     pub fn train_rows_at(&self, indices: &[usize]) -> Result<TrainRowsAtResult, ENNError> {
-        self.inner.train_rows_at(indices).map_err(bpann_err)
+        self.inner.train_rows_at(indices).map_err(ENNError::from)
     }
 
     pub fn row_x(&self, i: usize) -> Result<Array1<f64>, ENNError> {
         Ok(Array1::from(
-            self.inner.mmap_row_slice(i).map_err(bpann_err)?.to_vec(),
+            self.inner.mmap_row_slice(i).map_err(ENNError::from)?.to_vec(),
         ))
     }
 
     pub fn row_y(&self, i: usize) -> Result<Array1<f64>, ENNError> {
-        let (y, _) = self.inner.mmap_row_y_and_yvar(i).map_err(bpann_err)?;
+        let (y, _) = self.inner.mmap_row_y_and_yvar(i).map_err(ENNError::from)?;
         Ok(Array1::from(y.to_vec()))
     }
 
@@ -97,14 +90,14 @@ impl DiskBpannEnnBackend {
         let mut out = Array2::zeros((end.saturating_sub(start), self.inner.num_metrics()));
         for (r, i) in (start..end).enumerate() {
             out.row_mut(r).assign(&ArrayView1::from(
-                self.inner.mmap_row_y_and_yvar(i).map_err(bpann_err)?.0,
+                self.inner.mmap_row_y_and_yvar(i).map_err(ENNError::from)?.0,
             ));
         }
         Ok(out)
     }
 
     pub fn row_yvar(&self, i: usize) -> Result<Option<Array1<f64>>, ENNError> {
-        let (_, yvar) = self.inner.mmap_row_y_and_yvar(i).map_err(bpann_err)?;
+        let (_, yvar) = self.inner.mmap_row_y_and_yvar(i).map_err(ENNError::from)?;
         Ok(yvar.map(|row| Array1::from(row.to_vec())))
     }
 
@@ -116,7 +109,7 @@ impl DiskBpannEnnBackend {
     ) -> Result<(Array2<f64>, Array2<i64>), ENNError> {
         self.inner
             .search(x, search_k as usize, exclude_nearest)
-            .map_err(bpann_err)
+            .map_err(ENNError::from)
     }
 
     pub fn index_memory_bytes(&self) -> Result<usize, ENNError> {
@@ -150,7 +143,7 @@ impl DiskBpannEnnBackend {
     }
 
     pub(crate) fn sync_pending_in_place(&mut self) -> Result<(), ENNError> {
-        self.inner.ensure_index_sync().map_err(bpann_err)
+        self.inner.ensure_index_sync().map_err(ENNError::from)
     }
 }
 
@@ -163,7 +156,7 @@ pub(crate) fn disk_search_with_y(
     backend
         .inner
         .search_with_y(x, search_k as usize, exclude_nearest)
-        .map_err(bpann_err)
+        .map_err(ENNError::from)
 }
 
 #[cfg(test)]
@@ -275,7 +268,7 @@ mod tests {
         backend.sync_pending_in_place().expect("sync");
         assert_eq!(backend.pending_unindexed_count(), 0);
         assert!(!dir.path().join("index/lnn_manifest.json").exists());
-        let _mapped = bpann_err(ennbo_bpann::BpannError::InvalidParameter("x".into()));
+        let _mapped = ENNError::from(ennbo_bpann::BpannError::InvalidParameter("x".into()));
         assert!(matches!(_mapped, ENNError::InvalidParameter(_)));
         let _tuned = apply_config_tuning(
             ennbo_bpann::BpannBackend::new_empty(dir.path().join("t"), 2, 1).expect("tuned"),

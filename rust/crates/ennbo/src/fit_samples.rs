@@ -17,6 +17,7 @@ pub struct ScaleSearch {
     pub num_fit_samples: NonZeroUsize,
     pub num_fit_candidates: NonZeroUsize,
     pub infer_aleatoric_variance: bool,
+    pub infer_prior_precision: bool,
     pub affine_calibrate: bool,
 }
 
@@ -26,6 +27,7 @@ impl ScaleSearch {
             num_fit_samples,
             num_fit_candidates: DEFAULT_FIT_CANDIDATES,
             infer_aleatoric_variance: true,
+            infer_prior_precision: false,
             affine_calibrate: false,
         }
     }
@@ -133,6 +135,7 @@ mod tests {
         assert_eq!(s.num_fit_samples.get(), 4);
         assert_eq!(s.num_fit_candidates.get(), 9);
         assert!(s.infer_aleatoric_variance);
+        assert!(!s.infer_prior_precision);
         assert!(!s.affine_calibrate);
         assert!(FitSamples::draw(0, 9).is_err());
         let err = FitSamples::draw(4, 0).unwrap_err();

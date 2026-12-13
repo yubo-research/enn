@@ -1,19 +1,20 @@
+mod best_observation;
 mod durable_sync;
 mod incumbent;
 pub mod obs_access;
 mod observation_delta;
-mod parts;
 mod restart;
-mod run_store;
+pub mod run_store;
+mod run_store_state;
 mod tr_state;
 
+pub use crate::{create_run, RunKind, RunRecipe};
 pub use observation_delta::ObservationDelta;
-pub use run_store::{create_run, RunKind, RunRecipe};
 
 use ndarray::{Array1, Array2, ArrayView2};
 use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
-use rand_chacha::ChaCha12Rng;
+use rand::{Rng, SeedableRng};
+use rand::rngs::ChaCha12Rng;
 
 use crate::candidates::SobolEngine;
 use crate::config::{InitStrategy, OptimizerConfig, SurrogateConfig};
@@ -21,7 +22,7 @@ use crate::error::ENNError;
 use crate::incumbent_tracker::{
     tracker_m_from_enn_k, tracker_m_no_surrogate, IncrementalIncumbentTracker,
 };
-use crate::strategy::kind::Strategy;
+use crate::strategy_state::Strategy;
 use crate::surrogate::{BoxedSurrogate, ENNSurrogate, Surrogate};
 use tr_state::TrustRegionState;
 
@@ -68,7 +69,7 @@ pub struct Optimizer {
     incumbent_idx: Option<usize>,
     incumbent_x_unit: Option<Array1<f64>>,
     incumbent_y_scalar: Option<Array1<f64>>,
-    best_observation: Option<parts::BestObservation>,
+    best_observation: Option<best_observation::BestObservation>,
     restart_generation: usize,
     sobol_engine: Option<SobolEngine>,
     sobol_seed_base: u64,
@@ -79,7 +80,7 @@ pub struct Optimizer {
     local_init_budget: usize,
     local_init_kind: InitStrategy,
     reinit_left: Option<usize>,
-    run_store: Option<parts::RunStore>,
+    run_store: Option<run_store_state::RunStore>,
     replay_base: Option<usize>,
 }
 
@@ -87,7 +88,7 @@ impl Optimizer {
     pub fn new(
         bounds: Array2<f64>,
         config: OptimizerConfig,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, ENNError> {
         Self::new_with_strategy(bounds, config, Strategy::hybrid(InitStrategy::LHD, 10), rng)
     }
@@ -96,7 +97,7 @@ impl Optimizer {
         bounds: Array2<f64>,
         config: OptimizerConfig,
         strategy: Strategy,
-        rng: &mut dyn RngCore,
+        rng: &mut dyn Rng,
     ) -> Result<Self, ENNError> {
         let num_dim = bounds.nrows();
         if bounds.ncols() != 2 {
@@ -131,7 +132,7 @@ impl Optimizer {
         rng.fill_bytes(&mut seed_bytes);
         let sobol_seed_base = u64::from_le_bytes(seed_bytes) % (1u64 << 31);
         let owned_rng =
-            ChaCha12Rng::from_rng(rng).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
+            ChaCha12Rng::from_rng(rng);
         let num_metrics = tr_state.num_metrics();
         let tracker_m = match &config.surrogate {
             SurrogateConfig::ENN(enn_config) => tracker_m_from_enn_k(enn_config.k),
@@ -178,7 +179,7 @@ impl Optimizer {
             self.begin_local_restart()?;
         }
         let start = std::time::Instant::now();
-        let mut rng = self.rng.clone();
+        let mut rng = self.rng_snapshot();
 
         let strategy = std::mem::replace(&mut self.strategy, Strategy::turbo());
         let mut telemetry = std::mem::take(&mut self.telemetry);
@@ -268,6 +269,10 @@ impl Optimizer {
         }
     }
 
+    pub(crate) fn rng_snapshot(&self) -> ChaCha12Rng {
+        ChaCha12Rng::deserialize_state(&self.rng.serialize_state())
+    }
+
     fn apply_tell(
         &mut self,
         x_unit: &ArrayView2<f64>,
@@ -275,7 +280,7 @@ impl Optimizer {
         train_yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
         let start = std::time::Instant::now();
-        let mut rng = self.rng.clone();
+        let mut rng = self.rng_snapshot();
 
         if let Some(surrogate) = self.surrogate.as_ref() {
             surrogate.wait_for_background_flush()?;
@@ -311,8 +316,7 @@ impl Optimizer {
             .as_ref()
             .ok_or_else(|| ENNError::InvalidParameter("No surrogate".to_string()))?;
         let x_unit = crate::candidates::to_unit(x_natural, &self.bounds.view());
-        let pred = surrogate.predict(&x_unit.view())?;
-        Ok(pred.mu)
+        crate::distribution::as_matrix(surrogate.predict(&x_unit.view())?.mean())
     }
 
     pub fn telemetry(&self) -> &Telemetry {
@@ -337,6 +341,10 @@ impl Optimizer {
 
     pub fn trust_region_mut(&mut self) -> &mut TrustRegionState {
         &mut self.tr_state
+    }
+
+    pub fn lengthscales(&self) -> Option<Array1<f64>> {
+        self.surrogate().and_then(|s| s.lengthscales())
     }
 
     pub fn tr_length(&self) -> f64 {
@@ -367,11 +375,7 @@ impl Optimizer {
     }
 
     pub fn y_obs(&self) -> Option<Array2<f64>> {
-        let y_z = self.obs_access().y_obs_warped()?;
-        if let Some(surrogate) = self.surrogate.as_ref() {
-            return Some(surrogate.naturalize_observations_y(y_z));
-        }
-        Some(y_z)
+        self.obs_access().y_obs()
     }
 
     pub fn add_observations(

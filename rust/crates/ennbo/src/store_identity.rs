@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use ennbo_bpann::{bpann_read_json, bpann_write_json};
-use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ENNError;
 use crate::store_files::{remove_store, Generation, STORE_IDENTITY_FILE};
 use crate::layout::EnnLayout;
+use crate::likelihood::Likelihood;
 
 const STORE_METADATA_FILE: &str = "metadata.json";
+pub(crate) const STORE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoreIdentity {
@@ -16,28 +17,24 @@ pub(crate) struct StoreIdentity {
     pub(crate) num_metrics: usize,
     weighting: bool,
     pub(crate) tied_dims: Vec<Vec<usize>>,
-    y_bounds: Vec<(Option<f64>, Option<f64>)>,
+    #[serde(default)]
+    pub(crate) families: Vec<Likelihood>,
     #[serde(default = "committed_by_default")]
     committed: bool,
     #[serde(flatten)]
     generation: Generation,
+    #[serde(default)]
+    version: u32,
 }
 
 fn committed_by_default() -> bool {
     true
 }
 
-fn file_error(e: ennbo_bpann::BpannError) -> ENNError {
-    ENNError::InvalidParameter(e.to_string())
-}
-
-fn finite(value: f64) -> Option<f64> {
-    value.is_finite().then_some(value)
-}
 
 pub(crate) fn holds_committed_store(work_dir: &Path) -> Result<bool, ENNError> {
     let identity = bpann_read_json::<StoreIdentity>(&work_dir.join(STORE_IDENTITY_FILE));
-    Ok(identity.map_err(file_error)?.is_some_and(|i| i.committed))
+    Ok(identity.map_err(ENNError::from)?.is_some_and(|i| i.committed))
 }
 
 fn already_holds_store(work_dir: &Path) -> ENNError {
@@ -65,26 +62,23 @@ impl StoreIdentity {
         layout: &EnnLayout,
         shape: (usize, usize),
         tied_dims: &[Vec<usize>],
-        y_bounds: &Array2<f64>,
+        families: &[Likelihood],
     ) -> Self {
         Self {
             num_dim: shape.0,
             num_metrics: shape.1,
             weighting: layout.weighting(),
             tied_dims: tied_dims.to_vec(),
-            y_bounds: y_bounds
-                .rows()
-                .into_iter()
-                .map(|row| (finite(row[0]), finite(row[1])))
-                .collect(),
+            families: families.to_vec(),
             committed: false,
             generation: Generation::fresh(),
+            version: STORE_VERSION,
         }
     }
 
     pub(crate) fn load(work_dir: &Path) -> Result<Self, ENNError> {
         let identity = bpann_read_json::<Self>(&work_dir.join(STORE_IDENTITY_FILE))
-            .map_err(file_error)?
+            .map_err(ENNError::from)?
             .ok_or_else(|| {
                 ENNError::InvalidParameter(format!(
                     "work_dir {} has no {STORE_IDENTITY_FILE}, so it holds no store to open",
@@ -97,6 +91,14 @@ impl StoreIdentity {
                 work_dir.display()
             )));
         }
+        if identity.version != STORE_VERSION {
+            return Err(ENNError::InvalidParameter(format!(
+                "work_dir {} holds a store in format version {}, but this build reads only \
+                 version {STORE_VERSION} (per-metric likelihood families); rebuild the store",
+                work_dir.display(),
+                identity.version
+            )));
+        }
         Ok(identity)
     }
 
@@ -104,18 +106,9 @@ impl StoreIdentity {
         EnnLayout::new(work_dir, self.weighting)
     }
 
-    pub(crate) fn y_bounds(&self) -> Array2<f64> {
-        let mut bounds = Array2::zeros((self.y_bounds.len(), 2));
-        for (i, (lo, hi)) in self.y_bounds.iter().enumerate() {
-            bounds[[i, 0]] = lo.unwrap_or(f64::NEG_INFINITY);
-            bounds[[i, 1]] = hi.unwrap_or(f64::INFINITY);
-        }
-        bounds
-    }
-
     pub(crate) fn record(&self, work_dir: &Path) -> Result<(), ENNError> {
         std::fs::create_dir_all(work_dir).map_err(|e| ENNError::InvalidParameter(e.to_string()))?;
-        bpann_write_json(&work_dir.join(STORE_IDENTITY_FILE), self).map_err(file_error)
+        bpann_write_json(&work_dir.join(STORE_IDENTITY_FILE), self).map_err(ENNError::from)
     }
 
     pub(crate) fn commit(mut self, work_dir: &Path) -> Result<(), ENNError> {
@@ -127,20 +120,19 @@ impl StoreIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::array;
     use tempfile::TempDir;
 
     #[test]
     fn identity_round_trips_every_setting_including_open_bounds() {
         let dir = TempDir::new().unwrap();
         let layout = EnnLayout::new(dir.path(), true).unwrap();
-        let bounds = array![[0.0, 1.0], [f64::NEG_INFINITY, f64::INFINITY]];
-        let recorded = StoreIdentity::of(&layout, (3, 2), &[vec![0, 1]], &bounds);
+        let families = vec![Likelihood::censored(0.0, f64::INFINITY).unwrap(), Likelihood::Poisson];
+        let recorded = StoreIdentity::of(&layout, (3, 2), &[vec![0, 1]], &families);
         recorded.clone().commit(dir.path()).unwrap();
         let loaded = StoreIdentity::load(dir.path()).unwrap();
         assert_eq!(loaded.tied_dims, recorded.tied_dims);
         assert_eq!(loaded.num_metrics, 2);
-        assert_eq!(loaded.y_bounds(), bounds);
+        assert_eq!(loaded.families, families);
         assert_eq!(loaded.layout(dir.path().into()).unwrap(), layout);
     }
 
@@ -153,7 +145,7 @@ mod tests {
 
     fn identity(dir: &Path) -> StoreIdentity {
         let layout = EnnLayout::new(dir, false).unwrap();
-        StoreIdentity::of(&layout, (1, 1), &[], &array![[0.0, 1.0]])
+        StoreIdentity::of(&layout, (1, 1), &[], &[Likelihood::Gaussian])
     }
 
     #[test]
@@ -209,5 +201,14 @@ mod tests {
         assert_ne!(older, text);
         std::fs::write(&path, older).unwrap();
         assert_eq!(StoreIdentity::load(dir.path()).unwrap().num_dim, 1);
+    }
+
+    #[test]
+    fn a_store_written_before_families_is_rejected_with_a_version_error() {
+        let dir = TempDir::new().unwrap();
+        let old = r#"{"num_dim":1,"num_metrics":1,"weighting":false,"tied_dims":[],"y_bounds":[[0.0,1.0]],"committed":true,"natural_y":true}"#;
+        std::fs::write(work_file(dir.path(), STORE_IDENTITY_FILE), old).unwrap();
+        let err = StoreIdentity::load(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("format version 0") && err.contains("version 2"), "{err}");
     }
 }

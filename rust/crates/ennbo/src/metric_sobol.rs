@@ -1,7 +1,11 @@
 pub const MIN_DEPENDENCE_ROWS: usize = 100;
 pub const DEPENDENCE_Z: f64 = 3.0;
 
-fn between_share(count: &[f64], total: &[f64], ss_tot: f64, n: usize, b: usize) -> f64 {
+fn between_share(count: &[f64], total: &[f64], ss_tot: f64, n: usize) -> f64 {
+    let b = count.iter().filter(|&&c| c > 0.0).count();
+    if b < 2 || n <= b {
+        return 0.0;
+    }
     let mut ss_between = 0.0;
     for (c, t) in count.iter().zip(total.iter()) {
         ss_between += t * t / c.max(1.0);
@@ -106,6 +110,26 @@ fn partition_dim_bucketed(
     }
 }
 
+fn rank_bins(col: &[f64], b: usize) -> Vec<usize> {
+    let n = col.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&i, &j| col[i].total_cmp(&col[j]));
+    let mut bin = vec![0usize; n];
+    let mut lo = 0;
+    while lo < n {
+        let mut hi = lo + 1;
+        while hi < n && col[order[hi]].total_cmp(&col[order[lo]]).is_eq() {
+            hi += 1;
+        }
+        let cell = (lo + hi - 1) * b / (2 * n);
+        for &i in &order[lo..hi] {
+            bin[i] = cell;
+        }
+        lo = hi;
+    }
+    bin
+}
+
 pub fn sobol_index(x: &[f64], n: usize, d: usize, y: &[f64], num_bins: Option<usize>) -> Vec<f64> {
     let b = num_bins.unwrap_or_else(|| (n as f64).sqrt().floor().max(2.0) as usize);
     let mean = y.iter().sum::<f64>() / n as f64;
@@ -131,17 +155,43 @@ pub fn sobol_index(x: &[f64], n: usize, d: usize, y: &[f64], num_bins: Option<us
             }
         }
         for k in 0..width {
-            partition_dim_bucketed(
-                &cols[k * n..(k + 1) * n],
-                &yc,
-                b,
-                (&mut keyed, &mut b_idx),
-                &mut total,
-            );
-            out[dim0 + k] = between_share(&count, &total, ss_tot, n, b);
+            let col = &cols[k * n..(k + 1) * n];
+            partition_dim_bucketed(col, &yc, b, (&mut keyed, &mut b_idx), &mut total);
+            out[dim0 + k] = if ties_straddle_cells(&keyed, b, n) {
+                midrank_share(col, &yc, b, ss_tot)
+            } else {
+                between_share(&count, &total, ss_tot, n)
+            };
         }
     }
     out
+}
+
+fn ties_straddle_cells(keyed: &[(u64, usize)], b: usize, n: usize) -> bool {
+    let bounds = |cell: usize| {
+        let cell_keys = keyed[cell_start(cell, b, n)..cell_start(cell + 1, b, n)].iter();
+        cell_keys.fold((u64::MAX, 0u64), |(lo, hi), &(key, _)| (lo.min(key), hi.max(key)))
+    };
+    let mut prev_hi = bounds(0).1;
+    for cell in 1..b {
+        let (lo, hi) = bounds(cell);
+        if lo == prev_hi {
+            return true;
+        }
+        prev_hi = hi;
+    }
+    false
+}
+
+fn midrank_share(col: &[f64], yc: &[f64], b: usize, ss_tot: f64) -> f64 {
+    let bins = rank_bins(col, b);
+    let mut count = vec![0.0; b];
+    let mut total = vec![0.0; b];
+    for (&bin, &v) in bins.iter().zip(yc) {
+        count[bin] += 1.0;
+        total[bin] += v;
+    }
+    between_share(&count, &total, ss_tot, col.len())
 }
 
 fn cell_start(cell: usize, b: usize, n: usize) -> usize {
@@ -221,7 +271,7 @@ pub fn group_sobol_index(x: &[f64], n: usize, d: usize, group: &[usize], y: &[f6
         count[cells[i]] += 1.0;
         total[cells[i]] += yc[i];
     }
-    between_share(&count, &total, ss_tot, n, b)
+    between_share(&count, &total, ss_tot, n)
 }
 
 pub fn group_cell_count(x: &[f64], n: usize, d: usize, group: &[usize]) -> usize {
@@ -230,27 +280,20 @@ pub fn group_cell_count(x: &[f64], n: usize, d: usize, group: &[usize]) -> usize
 
 #[cfg(test)]
 mod tests {
-    use super::{between_share, cell_start, sobol_index};
+    use super::{midrank_share, sobol_index};
 
+    // Straightforward per-column midrank binning: the semantics the fast path must match.
     fn reference_sobol(x: &[f64], n: usize, d: usize, y: &[f64]) -> Vec<f64> {
         let b = (n as f64).sqrt().floor().max(2.0) as usize;
         let mean = y.iter().sum::<f64>() / n as f64;
         let yc: Vec<f64> = y.iter().map(|v| v - mean).collect();
         let ss_tot: f64 = yc.iter().map(|v| v * v).sum();
-        let mut out = vec![0.0; d];
-        for dim in 0..d {
-            let mut keyed: Vec<(f64, usize)> = (0..n).map(|i| (x[i * d + dim], i)).collect();
-            keyed.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
-            let mut count = vec![0.0; b];
-            let mut total = vec![0.0; b];
-            for cell in 0..b {
-                let (lo, hi) = (cell_start(cell, b, n), cell_start(cell + 1, b, n));
-                count[cell] = (hi - lo) as f64;
-                total[cell] = keyed[lo..hi].iter().map(|&(_, i)| yc[i]).sum();
-            }
-            out[dim] = between_share(&count, &total, ss_tot, n, b);
-        }
-        out
+        (0..d)
+            .map(|dim| {
+                let col: Vec<f64> = (0..n).map(|i| x[i * d + dim]).collect();
+                midrank_share(&col, &yc, b, ss_tot)
+            })
+            .collect()
     }
 
     #[test]
@@ -278,5 +321,72 @@ mod tests {
         for dim in 0..d {
             assert!((fast[dim] - exact[dim]).abs() <= 1e-13, "dim {dim}: {} vs {}", fast[dim], exact[dim]);
         }
+    }
+}
+
+#[cfg(test)]
+mod row_order_tests {
+    use super::sobol_index;
+    use crate::metric_weights::dependence_weights;
+
+    fn xorshift(seed: u64) -> impl FnMut() -> f64 {
+        let mut s = seed;
+        move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    // Issue #53: dim 0 weakly informative, dim 1 a 90%-zero flag independent of y,
+    // and y trends with row index.
+    fn trending_rows_with_flag(n: usize) -> (Vec<f64>, Vec<f64>) {
+        let mut u = xorshift(7);
+        let (mut x, mut y) = (vec![0.0; 2 * n], vec![0.0; n]);
+        for i in 0..n {
+            x[2 * i] = u() - 0.5;
+            x[2 * i + 1] = if u() < 0.9 { 0.0 } else { 1.0 };
+            y[i] = 0.3 * x[2 * i] + i as f64 / n as f64 + 0.1 * (u() - 0.5);
+        }
+        (x, y)
+    }
+
+    fn permuted(x: &[f64], y: &[f64], perm: &[usize]) -> (Vec<f64>, Vec<f64>) {
+        let xp = perm
+            .iter()
+            .flat_map(|&i| [x[2 * i], x[2 * i + 1]])
+            .collect();
+        (xp, perm.iter().map(|&i| y[i]).collect())
+    }
+
+    fn shuffled_order(n: usize) -> Vec<usize> {
+        let mut u = xorshift(11);
+        let mut perm: Vec<usize> = (0..n).collect();
+        for i in (1..n).rev() {
+            perm.swap(i, (u() * (i + 1) as f64) as usize);
+        }
+        perm
+    }
+
+    #[test]
+    fn tied_values_do_not_pick_up_a_row_order_trend() {
+        let n = 1000;
+        let (x, y) = trending_rows_with_flag(n);
+        let reversed: Vec<usize> = (0..n).rev().collect();
+        let base = sobol_index(&x, n, 2, &y, None);
+        assert!(base[1] < 0.02, "flag index {} should be ~0", base[1]);
+        for perm in [reversed, shuffled_order(n)] {
+            let (xp, yp) = permuted(&x, &y, &perm);
+            let s = sobol_index(&xp, n, 2, &yp, None);
+            for (a, b) in base.iter().zip(&s) {
+                assert!(
+                    (a - b).abs() < 1e-9,
+                    "order changed index: {base:?} vs {s:?}"
+                );
+            }
+        }
+        let w = dependence_weights(&x, n, 2, &y, 1, &[], 1e-6).unwrap();
+        assert!(w[1] < 1e-2 * w[0], "flag weight {w:?}");
     }
 }

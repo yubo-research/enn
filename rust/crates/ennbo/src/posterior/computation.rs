@@ -1,11 +1,12 @@
 use ndarray::{Array3, ArrayView2};
 
-use super::batch::batch_posterior_warped;
+use super::batch::batch_posterior_latent;
 use super::compute_conditional_posterior_internals;
 use super::draw_compute::draw_from_internals;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
-use crate::params::{ENNNormal, ENNParams, PosteriorFlags};
+use crate::distribution::ENNDistribution;
+use crate::params::{ENNParams, PosteriorFlags};
 use crate::traits::PosteriorComputation;
 
 impl PosteriorComputation for EpistemicNearestNeighbors {
@@ -14,8 +15,8 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        self.posterior_warped(x, params, flags)
+    ) -> Result<ENNDistribution, ENNError> {
+        self.posterior_latent(x, params, flags)
     }
 
     fn batch_posterior(
@@ -23,8 +24,8 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         paramss: &[ENNParams],
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        batch_posterior_warped(self, x, paramss, flags)
+    ) -> Result<ENNDistribution, ENNError> {
+        batch_posterior_latent(self, x, paramss, flags)
     }
 
     fn posterior_function_draw(
@@ -41,17 +42,20 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
         &self,
         x_whatif: &ArrayView2<f64>,
         y_whatif: &ArrayView2<f64>,
+        yvar_whatif: Option<&ArrayView2<f64>>,
         x: &ArrayView2<f64>,
         params: &ENNParams,
         flags: &PosteriorFlags,
-    ) -> Result<ENNNormal, ENNError> {
-        self.conditional_posterior_warped(x_whatif, y_whatif, x, params, flags)
+    ) -> Result<ENNDistribution, ENNError> {
+        self.conditional_posterior_latent(x_whatif, y_whatif, yvar_whatif, x, params, flags)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn conditional_posterior_function_draw(
         &self,
         x_whatif: &ArrayView2<f64>,
         y_whatif: &ArrayView2<f64>,
+        yvar_whatif: Option<&ArrayView2<f64>>,
         x: &ArrayView2<f64>,
         params: &ENNParams,
         function_seeds: &[i64],
@@ -66,12 +70,13 @@ impl PosteriorComputation for EpistemicNearestNeighbors {
                 flags,
             );
         }
-        let (y_z, _) = self.warp_observations(y_whatif, None)?;
+        crate::likelihood::check_rows(self.families(), *y_whatif)?;
         let internals =
-            compute_conditional_posterior_internals(self, x, x_whatif, &y_z.view(), params, flags)?;
+            compute_conditional_posterior_internals(self, x, x_whatif, y_whatif, yvar_whatif, params, flags)?;
         let draws = draw_from_internals(self, &internals, function_seeds)?;
-        let draws = self
-            .calibrate_published_draws(draws, params, |_| self.normal_from_internals(&internals))?;
+        let draws = self.publish_draws(draws, params, |bare| {
+            self.conditional_posterior(x_whatif, y_whatif, yvar_whatif, x, bare, flags)
+        })?;
         Ok((draws, internals.idx))
     }
 }

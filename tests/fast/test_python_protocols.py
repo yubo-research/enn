@@ -3,7 +3,6 @@ import pytest
 
 from enn.benchmarks.ackley_class import Ackley
 from enn.benchmarks.double_ackley import DoubleAckley
-from enn.enn.cat_ties import attach_tied_dims
 from enn.enn.enn_params_class import ENNParams
 from enn.enn.metric_stream import Reservoir
 from enn.turbo.config import (
@@ -48,14 +47,6 @@ def test_fit_and_initialization_defaults():
         num_fit_samples=10, infer_aleatoric_variance_scale=False
     ).infers_aleatoric_variance
     assert isinstance(InitConfig().get_init_strategy(), HybridInit)
-
-
-def test_array_finalize_clears_ties_without_a_source():
-    values = attach_tied_dims(np.ones((2, 2)), ((0, 1),))
-    view = values[:1]
-    assert view.tied_dims == ((0, 1),)
-    view.__array_finalize__(None)
-    assert view.tied_dims == () and values.tied_dims == ((0, 1),)
 
 
 def test_reservoir_length_stops_at_capacity():

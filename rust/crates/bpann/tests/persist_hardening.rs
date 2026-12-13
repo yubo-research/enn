@@ -37,9 +37,9 @@ fn multi_fragment_persist_preserves_in_session_neighbors() {
 const MANIFEST: &str = "index/lnn_manifest.json";
 
 fn random_rows(n: usize, d: usize, seed: u64) -> ndarray::Array2<f64> {
-    use rand::{Rng, SeedableRng};
-    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
-    ndarray::Array2::from_shape_fn((n, d), |_| rng.gen::<f64>())
+    use rand::{RngExt, SeedableRng};
+    let mut rng = rand::rngs::ChaCha8Rng::seed_from_u64(seed);
+    ndarray::Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
 }
 
 fn brute_top5(x: &ndarray::Array2<f64>, q: &ndarray::Array2<f64>) -> ndarray::Array2<i64> {
@@ -161,24 +161,24 @@ fn soft_sync_search_metamorphic_matches_hard_persist() {
 
 #[test]
 fn soft_sync_fuzz_pending_drain_all_seeds() {
-    use rand::{Rng, SeedableRng};
-    use rand_chacha::ChaCha8Rng;
+    use rand::{RngExt, SeedableRng};
+    use rand::rngs::ChaCha8Rng;
     let seed: u64 = 0x5EED_F1A5;
     println!("soft_sync_fuzz seed={seed}");
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     for trial in 0..8 {
         let dir = TempDir::new().unwrap();
-        let threshold = rng.gen_range(1usize..=7);
-        let batches = rng.gen_range(1usize..=5);
+        let threshold = rng.random_range(1usize..=7);
+        let batches = rng.random_range(1usize..=5);
         let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
             .unwrap()
             .with_pending_flush_threshold(threshold)
             .with_defer_append_indexing(true);
         let mut total = 0usize;
         for _ in 0..batches {
-            let n = rng.gen_range(1usize..=threshold.saturating_mul(2).max(2));
+            let n = rng.random_range(1usize..=threshold.saturating_mul(2).max(2));
             let x = ndarray::Array2::from_shape_fn((n, 2), |(i, j)| {
-                rng.gen::<f64>() + (total + i + j) as f64 * 0.01
+                rng.random::<f64>() + (total + i + j) as f64 * 0.01
             });
             let y = ndarray::Array2::from_shape_fn((n, 1), |(i, _)| (total + i) as f64);
             b.append_rows(&x.view(), &y.view(), None).unwrap();

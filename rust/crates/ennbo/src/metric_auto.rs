@@ -1,13 +1,14 @@
 use crate::error::ENNError;
-use crate::metric_loo::loo_loglik_pair;
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
-use crate::metric_weights::{too_few_rows, validate_tied_dims, Dependence, DEPENDENCE_FLOOR};
+use crate::metric_weights::{Dependence, DEPENDENCE_FLOOR};
 use crate::reservoir::RowReservoir;
 use serde::{Deserialize, Serialize};
 
 mod confirm;
+mod select;
 mod state;
-use confirm::{gain_z, MetricFit, PrevFit};
+use confirm::{gain_z, PrevFit};
+pub use select::{auto_fit, AutoFit, MetricMethod};
 pub(crate) use state::AutoMetricState;
 
 pub const AUTO_MIN_HELDOUT_GAIN: f64 = 0.0;
@@ -79,18 +80,7 @@ pub fn auto_weights(
     k: usize,
     tied: &[Vec<usize>],
 ) -> Result<(Vec<f64>, f64), ENNError> {
-    auto_weights_with_error(x, n, d, y, m, k, tied).map(|(w, gain, _)| (w, gain))
-}
-
-fn paired_se(a: &[f64], b: &[f64]) -> f64 {
-    let q = a.len().min(b.len());
-    if q < 2 {
-        return 0.0;
-    }
-    let diff: Vec<f64> = a.iter().zip(b).map(|(u, v)| u - v).collect();
-    let mean = diff.iter().sum::<f64>() / q as f64;
-    let var = diff.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (q - 1) as f64;
-    (var / q as f64).sqrt()
+    auto_fit(x, n, d, y, m, k, tied).map(|f| (f.weights, f.gain))
 }
 
 pub fn auto_weights_with_error(
@@ -102,46 +92,7 @@ pub fn auto_weights_with_error(
     k: usize,
     tied: &[Vec<usize>],
 ) -> Result<(Vec<f64>, f64, f64), ENNError> {
-    fit_metric(x, n, d, y, m, k, tied).map(|f| (f.weights, f.gain, f.se))
-}
-
-fn fit_metric(
-    x: &[f64],
-    n: usize,
-    d: usize,
-    y: &[f64],
-    m: usize,
-    k: usize,
-    tied: &[Vec<usize>],
-) -> Result<MetricFit, ENNError> {
-    validate_tied_dims(tied, d)?;
-    if too_few_rows(n) {
-        return Ok(MetricFit {
-            weights: vec![1.0; d],
-            gain: f64::NEG_INFINITY,
-            se: 0.0,
-            dependence: None,
-        });
-    }
-    let dep = Dependence::new(x, n, d, y, m, tied)?;
-    let w = dep.weights(DEPENDENCE_FLOOR, None);
-    if w.first().is_some_and(|&w0| w.iter().all(|&v| v == w0)) {
-        return Ok(MetricFit {
-            weights: w,
-            gain: 0.0,
-            se: 0.0,
-            dependence: Some(dep),
-        });
-    }
-    let ones = vec![1.0; d];
-    let ((learned, learned_rows), (uniform, uniform_rows)) =
-        loo_loglik_pair(x, (n, d), y, m, (&w, &ones), k);
-    Ok(MetricFit {
-        weights: w,
-        gain: learned - uniform,
-        se: paired_se(&learned_rows, &uniform_rows),
-        dependence: Some(dep),
-    })
+    auto_fit(x, n, d, y, m, k, tied).map(|f| (f.weights, f.gain, f.se))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +107,7 @@ pub struct MetricSnapshot {
     pub counters: MetricCounters,
     pub heldout_gain: Option<f64>,
     pub gain_se: Option<f64>,
+    pub method: Option<MetricMethod>,
     pub uses_learned: bool,
     pub weights: Vec<f64>,
     pub refit_seconds: f64,
@@ -174,6 +126,7 @@ pub struct AutoMetric {
     pub heldout_gain: Option<f64>,
     pub gain_se: Option<f64>,
     learned: bool,
+    method: Option<MetricMethod>,
     counters: MetricCounters,
     saved_seen: usize,
     prev_fit: Option<PrevFit>,
@@ -201,6 +154,7 @@ impl AutoMetric {
             heldout_gain: None,
             gain_se: None,
             learned: false,
+            method: None,
             counters: MetricCounters::default(),
             saved_seen: 0,
             prev_fit: None,
@@ -271,6 +225,7 @@ impl AutoMetric {
             counters: self.counters,
             heldout_gain: self.heldout_gain,
             gain_se: self.gain_se,
+            method: self.method,
             uses_learned: self.uses_learned_metric(),
             weights: self.weights.clone(),
             refit_seconds: self.refit_seconds,
@@ -289,7 +244,7 @@ impl AutoMetric {
                 "weights must be finite, > 0, and match the dimension".into(),
             ));
         }
-        let x_scale: Vec<f64> = weights.iter().map(|w| 1.0 / w.sqrt()).collect();
+        let x_scale = crate::metric_weights::lengthscales_from_weights(weights);
         self.weights = weights.to_vec();
         self.counters.num_rescales += 1;
         Ok(ScaleUpdate { x_scale })
@@ -303,9 +258,12 @@ impl AutoMetric {
         }
     }
 
-    fn served_target(&self, fit: &MetricFit, keep: Option<&[bool]>) -> Vec<f64> {
+    fn served_target(&self, fit: &AutoFit, keep: Option<&[bool]>) -> Vec<f64> {
         if !self.learned {
             return vec![1.0; self.rows.num_dim()];
+        }
+        if fit.method != Some(MetricMethod::Sobol) {
+            return fit.weights.clone();
         }
         match (&fit.dependence, keep) {
             (Some(dep), Some(k)) if k.iter().any(|v| *v) => dep.weights(DEPENDENCE_FLOOR, Some(k)),
@@ -327,10 +285,11 @@ impl AutoMetric {
         let m = self.rows.num_outputs();
         let fit = self
             .rows
-            .with_x_slice(|x| fit_metric(x, n, d, self.rows.y(), m, AUTO_K, &self.tied))??;
+            .with_x_slice(|x| auto_fit(x, n, d, self.rows.y(), m, AUTO_K, &self.tied))??;
         let (gain, se) = (fit.gain, fit.se);
         self.heldout_gain = Some(gain);
         self.gain_se = Some(se);
+        self.method = fit.method;
         self.counters.num_refits += 1;
         let grown = (self.refit_growth * self.num_seen() as f64).ceil() as usize;
         self.next_refit = grown.max(MIN_DEPENDENCE_ROWS);
@@ -529,7 +488,7 @@ mod tests {
         (x, y)
     }
 
-    fn metric_past_capacity(prev: PrevFit, learned: bool) -> (AutoMetric, MetricFit) {
+    fn metric_past_capacity(prev: PrevFit, learned: bool) -> (AutoMetric, AutoFit) {
         let mut metric = AutoMetric::new(3, 1, vec![], 5).unwrap();
         metric.configure(None, None, Some(200)).unwrap();
         let (x, y) = one_axis_stream(300, 0);
@@ -538,7 +497,7 @@ mod tests {
         }
         metric.learned = learned;
         metric.prev_fit = Some(prev);
-        let fit = fit_metric(&metric.rows.x().unwrap(), 200, 3, metric.rows.y(), 1, AUTO_K, &[]).unwrap();
+        let fit = auto_fit(&metric.rows.x().unwrap(), 200, 3, metric.rows.y(), 1, AUTO_K, &[]).unwrap();
         (metric, fit)
     }
 
@@ -581,6 +540,7 @@ mod tests {
 
     #[test]
     fn paired_se_is_the_standard_error_of_the_differences() {
+        use super::select::paired_se;
         let a = [1.0, 2.0, 3.0, 4.0];
         let b = [0.5, 2.5, 2.0, 4.5];
         let diff = [0.5, -0.5, 1.0, -0.5];
@@ -622,3 +582,7 @@ mod tests {
         assert_eq!((gain, se), (0.0, 0.0));
     }
 }
+
+#[cfg(test)]
+#[path = "metric_auto/tests_select.rs"]
+mod tests_select;

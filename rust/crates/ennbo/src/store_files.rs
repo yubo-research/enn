@@ -82,7 +82,7 @@ mod tests {
     use super::*;
     use crate::layout::EnnLayout;
     use crate::model::EpistemicNearestNeighbors;
-    use ndarray::{array, Array2};
+    use ndarray::Array2;
     use tempfile::TempDir;
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -123,8 +123,7 @@ mod tests {
     fn build_full_store(dir: &Path, n: usize, d: usize, offset: f64) -> EpistemicNearestNeighbors {
         let (x, y) = rows(n, d, offset);
         let layout = EnnLayout::new(dir, true).unwrap();
-        let bounds = Some(array![[f64::NEG_INFINITY, 1e6]]);
-        EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, bounds).unwrap()
+        EpistemicNearestNeighbors::new_with_storage(x, y, None, layout, None).unwrap()
     }
 
     #[test]
@@ -138,7 +137,7 @@ mod tests {
             names.filter(|f| f != "store.lock").collect()
         };
         let before = left();
-        for name in [Y_MOMENTS_FILE, STORE_IDENTITY_FILE, ORIGINAL_OUTPUTS_FILE, METRIC_STATE_FILE, RESERVOIR_LIVE_FILE] {
+        for name in [Y_MOMENTS_FILE, STORE_IDENTITY_FILE, METRIC_STATE_FILE, RESERVOIR_LIVE_FILE] {
             assert!(before.iter().any(|f| f == name), "{name} missing from {before:?}");
         }
         remove_store(dir.path()).unwrap();

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.special import ndtri
 
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_class_support import (
@@ -211,8 +212,6 @@ def test_enn_neighbor_search_invalid_inputs(query_shape, search_k):
 
 
 def test_normal_hash_batch_multi_seed_matches_numpy_philox():
-    from scipy.special import ndtri
-
     seeds = np.array([1, 7], dtype=np.int64)
     indices = np.array([0, 4, 4])
     got = normal_hash_batch_multi_seed(seeds, indices, num_metrics=2)

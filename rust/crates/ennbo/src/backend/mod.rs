@@ -1,9 +1,9 @@
 mod flush_controller;
-pub(crate) mod mmap_column_store;
 
+pub use crate::disk_bpann::enn_backend::TrainRowsAtResult;
 pub use crate::disk_bpann::DiskBpannEnnBackend;
 pub(crate) use flush_controller::DiskBackendHandle;
-pub use mmap_column_store::{MmapColumnStore, TrainRowsAtResult};
+pub use ennbo_bpann::mmap_store::MmapColumnStore;
 
 use ndarray::{Array1, Array2, ArrayView2};
 use std::path::PathBuf;

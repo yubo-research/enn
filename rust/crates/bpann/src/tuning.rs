@@ -79,12 +79,12 @@ mod tests {
 
     #[test]
     fn fuzz_pending_flush_threshold_validation_all_seeds() {
-        use rand::{Rng, SeedableRng};
-        use rand_chacha::ChaCha8Rng;
+        use rand::{RngExt, SeedableRng};
+        use rand::rngs::ChaCha8Rng;
         let mut rng = ChaCha8Rng::seed_from_u64(0x5045_4e44_u64);
         for _ in 0..64 {
-            let soft = rng.gen_range(0usize..10_000);
-            let hard = rng.gen_range(0usize..10_000);
+            let soft = rng.random_range(0usize..10_000);
+            let hard = rng.random_range(0usize..10_000);
             let t = BpannTuning {
                 pending_flush_threshold: soft,
                 pending_hard_flush_threshold: hard,
