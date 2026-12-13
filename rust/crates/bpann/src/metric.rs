@@ -51,6 +51,10 @@ impl BpannBackend {
     pub fn metric_scale(&self) -> Option<&[f64]> {
         self.metric.scale()
     }
+
+    pub fn stale_index_rows(&self) -> usize {
+        self.lsm.stale_rows(&self.metric)
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -177,6 +181,68 @@ mod tests {
             n += 500;
         }
         assert_exact_top5(&mut b, &x, n, &scale, &q);
+    }
+
+    fn budgeted_recall(b: &BpannBackend, x: &Array2<f64>, n: usize, scale: &[f64], q: &Array2<f64>) -> f64 {
+        let (_, ids) = b.search(&q.view(), 5, false).unwrap();
+        let mut hits = 0;
+        for r in 0..q.nrows() {
+            let mut d: Vec<(f64, i64)> = (0..n)
+                .map(|i| {
+                    let s: f64 = (0..x.ncols()).map(|j| ((q[[r, j]] - x[[i, j]]) / scale[j]).powi(2)).sum();
+                    (s, i as i64)
+                })
+                .collect();
+            d.select_nth_unstable_by(4, |u, v| u.0.total_cmp(&v.0));
+            hits += d[..5].iter().filter(|t| ids.row(r).iter().any(|&g| g == t.1)).count();
+        }
+        hits as f64 / (5 * q.nrows()) as f64
+    }
+
+    #[test]
+    fn runs_built_under_an_old_scale_are_rebuilt_little_by_little_as_rows_arrive() {
+        let (n0, d, batch) = (16_000, 6, 100);
+        let scale = [1.0, 1.0, 1000.0, 1000.0, 1000.0, 1000.0];
+        let x = random_rows(2 * n0, d, 31);
+        let q = random_rows(100, d, 32);
+        let y = Array2::zeros((x.nrows(), 1));
+        let dir = TempDir::new().unwrap();
+        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), d, 1).unwrap();
+        b.append_rows(&x.slice(ndarray::s![..n0, ..]), &y.slice(ndarray::s![..n0, ..]), None).unwrap();
+        b.ensure_index_sync().unwrap();
+        b.rescale_metric(&Array1::from(scale.to_vec())).unwrap();
+        assert_eq!(b.stale_index_rows(), n0);
+        let stale_recall = budgeted_recall(&b, &x, n0, &scale, &q);
+        let mut n = n0;
+        while b.stale_index_rows() > 0 && n < x.nrows() {
+            b.append_rows(&x.slice(ndarray::s![n..n + batch, ..]), &y.slice(ndarray::s![n..n + batch, ..]), None)
+                .unwrap();
+            n += batch;
+        }
+        let fresh_recall = budgeted_recall(&b, &x, n, &scale, &q);
+        eprintln!("stale recall {stale_recall:.3} fresh recall {fresh_recall:.3} after {} added rows", n - n0);
+        assert_eq!(b.stale_index_rows(), 0, "stale rows left after {} added rows", n - n0);
+        assert!(n - n0 > batch, "the rebuild must be spread over several adds");
+        assert!(fresh_recall > stale_recall + 0.3, "stale {stale_recall:.3} fresh {fresh_recall:.3}");
+    }
+
+    #[test]
+    fn the_scale_each_run_was_built_under_survives_reopen() {
+        let x = random_rows(6000, 3, 41);
+        let dir = TempDir::new().unwrap();
+        let mut b = backend_with_rows(&dir, &x.slice(ndarray::s![..3000, ..]).to_owned());
+        b.rescale_metric(&Array1::from(vec![0.1, 1.0, 8.0])).unwrap();
+        let y = Array2::zeros((500, 1));
+        let mut n = 3000;
+        while b.stale_index_rows() > 0 {
+            b.append_rows(&x.slice(ndarray::s![n..n + 500, ..]), &y.view(), None).unwrap();
+            n += 500;
+        }
+        b.persist_index_to_disk().unwrap();
+        drop(b);
+        let reopened = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
+        assert_eq!(reopened.len(), n);
+        assert_eq!(reopened.stale_index_rows(), 0);
     }
 
     #[test]

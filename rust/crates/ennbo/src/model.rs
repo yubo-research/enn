@@ -121,8 +121,9 @@ impl EpistemicNearestNeighbors {
             train_y,
             train_yvar,
         } = rows;
-        let auto_rows = (layout.metric_learning() == crate::metric_auto::MetricLearning::Auto)
-            .then(|| (train_x.clone(), train_y.clone()));
+        let auto = layout.metric_learning() == crate::metric_auto::MetricLearning::Auto;
+        let index_after_metric = auto && !reopen && train_x.nrows() > 0;
+        let auto_rows = (auto && !index_after_metric).then(|| (train_x.clone(), train_y.clone()));
         let num_dim = train_x.ncols();
         let num_metrics = train_y.ncols();
         let work_dir = layout.work_dir();
@@ -140,12 +141,21 @@ impl EpistemicNearestNeighbors {
         if !reopen {
             identity.record(work_dir)?;
         }
-        let backend = EnnBackend::new_disk(
-            work_dir.to_path_buf(),
-            train_x,
-            train_y,
-            train_yvar,
-        )?;
+        let (backend, unindexed) = match index_after_metric {
+            true => (
+                EnnBackend::new_disk(
+                    work_dir.to_path_buf(),
+                    Array2::zeros((0, num_dim)),
+                    Array2::zeros((0, num_metrics)),
+                    None,
+                )?,
+                Some(ModelRows { train_x, train_y, train_yvar }),
+            ),
+            false => (
+                EnnBackend::new_disk(work_dir.to_path_buf(), train_x, train_y, train_yvar)?,
+                None,
+            ),
+        };
 
         let mut model = Self {
             layout,
@@ -160,6 +170,9 @@ impl EpistemicNearestNeighbors {
             auto_metric: None,
             tied_groups: Vec::new(),
         };
+        if let Some(rows) = unindexed {
+            model.index_rows_after_metric(tied_dims.clone(), rows)?;
+        }
         if reopen || model.num_obs != model.backend.len() {
             sync_obs_stats_from_backend(&mut model)?;
         }
@@ -195,6 +208,7 @@ impl EpistemicNearestNeighbors {
         self.prepare_new_rows(train_x, train_y, train_yvar)?;
         if train_x.nrows() > 0 {
             self.backend.wait_for_flush()?;
+            self.observe_auto_metric(train_x, train_y)?;
             self.backend.append_rows(train_x, train_y, train_yvar)?;
             self.y_moments.accumulate(*train_y);
             self.num_obs = self.backend.len();
@@ -202,7 +216,6 @@ impl EpistemicNearestNeighbors {
             if self.num_obs >= self.moments_saved_obs + stats_chunk_rows(self.num_metrics) {
                 self.save_moments()?;
             }
-            self.observe_auto_metric(train_x, train_y)?;
         }
         Ok(())
     }

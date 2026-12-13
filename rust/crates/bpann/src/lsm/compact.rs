@@ -49,6 +49,7 @@ enum JobPhase {
 
 pub(crate) struct CompactionJob {
     pub(crate) level: usize,
+    pub(crate) out_level: usize,
     pub(crate) in_runs: Vec<LsmRun>,
     pub(crate) credit: usize,
     dir: PathBuf,
@@ -85,6 +86,7 @@ impl CompactionJob {
         let writes_cells = cells_out.is_some() || matches!(phase, JobPhase::Cells { .. });
         Ok(Self {
             level,
+            out_level: level + 1,
             in_runs,
             credit: 0,
             dir,
@@ -98,6 +100,10 @@ impl CompactionJob {
             writes_cells,
             phase,
         })
+    }
+
+    pub(crate) fn is_rebuild(&self) -> bool {
+        self.out_level == self.level
     }
 
     pub(crate) fn step(&mut self) -> Result<(StepOutcome, usize), BpannError> {
@@ -116,6 +122,7 @@ impl CompactionJob {
         self.cells_out.take().map(DirWriter::finish).transpose()?;
         let mut run = out.into_run(self.total_rows, root)?;
         run.has_cells = self.writes_cells;
+        run.built_inv_scale = Some(self.inv_scale.clone());
         self.phase = JobPhase::Finished;
         for old in self.in_runs.drain(..) {
             old.delete_files();

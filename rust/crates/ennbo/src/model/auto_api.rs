@@ -115,6 +115,17 @@ impl EpistemicNearestNeighbors {
         self.observe_auto_metric(x, y)
     }
 
+    pub(super) fn index_rows_after_metric(
+        &mut self,
+        tied: Vec<Vec<usize>>,
+        rows: super::ModelRows,
+    ) -> Result<(), ENNError> {
+        self.enable_auto_metric(tied, &rows.train_x.view(), &rows.train_y.view())?;
+        let yvar = rows.train_yvar.as_ref().map(|v| v.view());
+        self.backend
+            .append_rows(&rows.train_x.view(), &rows.train_y.view(), yvar.as_ref())
+    }
+
     pub fn metric_snapshot(&self) -> Option<MetricSnapshot> {
         self.auto_metric.as_ref().map(|m| m.snapshot())
     }
@@ -152,5 +163,73 @@ impl EpistemicNearestNeighbors {
         };
         self.set_metric_scale(Array1::from(update.x_scale))?;
         self.save_auto_metric_state()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::EnnLayout;
+    use ndarray::Array2;
+
+    fn uniform_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        Array2::from_shape_fn((n, d), |_| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        })
+    }
+
+    fn recall_under_learned_metric(model: &EpistemicNearestNeighbors, x: &Array2<f64>) -> f64 {
+        let scale = model.metric_scale().expect("a learned metric");
+        let ratio = scale.iter().copied().fold(0.0, f64::max) / scale.iter().copied().fold(f64::MAX, f64::min);
+        assert!(ratio > 100.0, "precondition: anisotropic learned scale, ratio {ratio}");
+        let q = uniform_rows(100, x.ncols(), 99);
+        let got = model.neighbors(&q.view(), 5, false).unwrap();
+        let mut hits = 0;
+        for (r, qr) in q.rows().into_iter().enumerate() {
+            let mut d: Vec<(f64, i64)> = x
+                .rows()
+                .into_iter()
+                .enumerate()
+                .map(|(i, xr)| {
+                    let s: f64 = (0..x.ncols()).map(|j| ((qr[j] - xr[j]) / scale[j]).powi(2)).sum();
+                    (s, i as i64)
+                })
+                .collect();
+            d.select_nth_unstable_by(4, |u, v| u.0.total_cmp(&v.0));
+            hits += d[..5].iter().filter(|t| got.row(r).iter().any(|&g| g == t.1)).count();
+        }
+        hits as f64 / (5 * q.nrows()) as f64
+    }
+
+    fn anisotropic_rows() -> (Array2<f64>, Array2<f64>) {
+        let x = uniform_rows(10_000, 8, 7);
+        let y = x.column(0).mapv(|v| (6.0 * v).sin()).insert_axis(ndarray::Axis(1));
+        (x, y)
+    }
+
+    #[test]
+    fn rows_given_to_the_constructor_are_indexed_under_the_learned_metric() {
+        let dir = tempfile::tempdir().unwrap();
+        let (x, y) = anisotropic_rows();
+        let layout = EnnLayout::new(dir.path().join("s"), true).unwrap();
+        let model = EpistemicNearestNeighbors::new(x.clone(), y, None, layout).unwrap();
+        let recall = recall_under_learned_metric(&model, &x);
+        assert!(recall > 0.8, "recall@5 {recall}");
+    }
+
+    #[test]
+    fn one_large_add_is_indexed_under_the_metric_it_teaches() {
+        let dir = tempfile::tempdir().unwrap();
+        let (x, y) = anisotropic_rows();
+        let layout = EnnLayout::new(dir.path().join("s"), true).unwrap();
+        let mut model =
+            EpistemicNearestNeighbors::new(Array2::zeros((0, 8)), Array2::zeros((0, 1)), None, layout).unwrap();
+        model.add(&x.view(), &y.view(), None).unwrap();
+        let recall = recall_under_learned_metric(&model, &x);
+        assert!(recall > 0.8, "recall@5 {recall}");
     }
 }

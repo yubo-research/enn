@@ -230,7 +230,9 @@ pub(crate) fn build_run(
     } else {
         build_external(dir, l0, runs, total_rows, inv_scale, &mut out)?
     };
-    out.into_run(total_rows, root)
+    let mut run = out.into_run(total_rows, root)?;
+    run.built_inv_scale = Some(inv_scale.to_vec());
+    Ok(run)
 }
 
 #[cfg(test)]

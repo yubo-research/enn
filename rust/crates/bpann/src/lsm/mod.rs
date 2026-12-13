@@ -37,6 +37,7 @@ pub mod page_sink;
 pub mod prefetch;
 pub mod profile;
 pub mod quant;
+mod rebuild;
 pub mod query;
 mod route;
 pub mod row_batch;
@@ -87,6 +88,8 @@ struct RunMeta {
     bbox_max: Vec<f64>,
     #[serde(default)]
     has_cells: bool,
+    #[serde(default)]
+    built_inv_scale: Option<Vec<f64>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -233,6 +236,7 @@ impl LsmKdIndex {
                 let has_cells = rm.has_cells && run::cells_path(&pn).exists();
                 let mut run = LsmRun::open_shape(pn, pl, self.layout, shape)?;
                 run.has_cells = has_cells;
+                run.built_inv_scale = rm.built_inv_scale;
                 runs.push(run);
             }
             levels.push(runs);
@@ -284,7 +288,7 @@ impl LsmKdIndex {
             if self.levels[lvl].len() < fan_in {
                 continue;
             }
-            if self.compactions.iter().any(|j| j.level == lvl) {
+            if self.compactions.iter().any(|j| j.level == lvl && !j.is_rebuild()) {
                 continue;
             }
             let in_runs: Vec<LsmRun> = self.levels[lvl].drain(..fan_in).collect();
@@ -326,7 +330,7 @@ impl LsmKdIndex {
             self.compactions[idx].credit = self.compactions[idx].credit.saturating_sub(work);
             if let StepOutcome::Done(new_run) = outcome {
                 let done = self.compactions.remove(idx);
-                let level = done.level + 1;
+                let level = done.out_level;
                 drop(done);
                 if !new_run.is_in_memory() {
                     crate::heap::release_free_heap();
@@ -369,6 +373,7 @@ impl LsmKdIndex {
                 self.flush_l0_only(inv_scale)?;
             }
             self.start_ready_compactions(inv_scale, 0)?;
+            self.start_stale_rebuild(inv_scale)?;
             for job in &mut self.compactions {
                 job.credit += take * work_rate;
             }
@@ -422,6 +427,7 @@ impl LsmKdIndex {
                         bbox_min: r.bbox_min.clone(),
                         bbox_max: r.bbox_max.clone(),
                         has_cells: r.has_cells,
+                        built_inv_scale: r.built_inv_scale.clone(),
                     })
                     .collect()
             })
