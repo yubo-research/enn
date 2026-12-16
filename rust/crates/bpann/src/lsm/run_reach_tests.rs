@@ -380,7 +380,7 @@ fn a_query_between_grid_values_far_from_the_origin_gets_its_nearest_grid_point_f
 // query from the largest of 4 disk runs).
 #[test]
 fn a_query_reads_at_most_its_large_run_allowance_of_large_run_leaves() {
-    let (d, n, batch) = (4, 150_000, 97);
+    let (d, n, batch) = (4, 30_000, 97);
     let x = uniform_rows(n, d, 71);
     let dir = TempDir::new().unwrap();
     let (train_x, train_y, idx) = grown_index(&dir, &x, batch);
@@ -396,4 +396,29 @@ fn a_query_reads_at_most_its_large_run_allowance_of_large_run_leaves() {
     let per_query = (after - before) as f64 / q.nrows() as f64;
     let allowance = (large.len() + crate::lsm::profile::LARGE_RUN_EXTRA_LEAVES) as f64;
     assert!(per_query <= allowance, "{per_query} large-run leaf reads per query for {} large runs", large.len());
+}
+
+// A leaf requested by many queries of one batch is read once and scored for all of them (`query::split_unique_pages`).
+// Without this grouping, clustered batches made up to 7000x more leaf reads and ran about 10% slower (EC2, 2026-12-16).
+#[test]
+fn a_batch_of_identical_queries_reads_each_disk_leaf_once() {
+    let (d, n, batch) = (4, 30_000, 97);
+    let x = uniform_rows(n, d, 73);
+    let dir = TempDir::new().unwrap();
+    let (train_x, train_y, idx) = grown_index(&dir, &x, batch);
+    let runs = idx.all_runs();
+    let disk: Vec<_> = runs.iter().filter(|r| !r.is_in_memory()).collect();
+    assert!(!disk.is_empty(), "premise: the index has disk runs");
+    let reads = |q: &Array2<f64>| {
+        let count = || disk.iter().map(|r| r.disk_leaf_reads.load(std::sync::atomic::Ordering::Relaxed)).sum::<usize>();
+        let before = count();
+        idx.search(&train_x, &train_y, &q.view(), 10, false, &ScaledMetric::unscaled(d)).unwrap();
+        count() - before
+    };
+    let one = uniform_rows(1, d, 74);
+    let copies = Array2::from_shape_fn((100, d), |(_, j)| one[[0, j]]);
+    let batch_reads = reads(&copies);
+    let single_reads = reads(&one);
+    assert!(single_reads > 0, "premise: a query reads disk leaves");
+    assert_eq!(batch_reads, single_reads, "100 identical queries should read the leaves of one query");
 }

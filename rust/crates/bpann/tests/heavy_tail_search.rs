@@ -3,6 +3,9 @@
 //! int16-quantised relative to the leaf box, so these are the inputs where
 //! quantisation error is largest (see ops/lnn_invariants.md, section 2).
 //! Neighbour sets must be exact and the nearest distance within 0.1%.
+//! These stores are below the exact-scan cutoff, so every test here turns the
+//! f64 scan off: otherwise the scan, not the quantised index, would answer.
+use ennbo_bpann::lsm::profile::EXACT_SCAN_ENV;
 use ennbo_bpann::BpannBackend;
 use ndarray::Array2;
 use rand::{RngExt, SeedableRng};
@@ -22,6 +25,7 @@ fn brute_force(x: &Array2<f64>, q: &[f64], k: usize) -> Vec<(i64, f64)> {
 }
 
 fn assert_matches_brute_force(label: &str, x: Array2<f64>, queries: &Array2<f64>, k: usize) {
+    std::env::set_var(EXACT_SCAN_ENV, "never");
     let dir = TempDir::new().unwrap();
     let n = x.nrows();
     let mut backend =
