@@ -17,6 +17,8 @@ mod query_tests;
 mod run_reach_tests;
 #[cfg(test)]
 mod persist_tests;
+#[cfg(test)]
+mod mutation_probe;
 pub mod cell_plan;
 mod exact;
 mod exact_cols;
