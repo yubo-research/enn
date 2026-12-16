@@ -20,6 +20,7 @@ use crate::calibration::AffineCalibrator;
 use crate::error::ENNError;
 use crate::model::EpistemicNearestNeighbors;
 use crate::distribution::ENNDistribution;
+use crate::draw::DrawInternals;
 use crate::likelihood::{check_rows, latent_draws_to_natural};
 use crate::params::{ENNParams, PosteriorFlags};
 use crate::traits::PosteriorComputation;
@@ -33,13 +34,16 @@ impl EpistemicNearestNeighbors {
     ) -> Result<ENNDistribution, ENNError> {
         crate::util::check_finite_query(x)?;
         let internals = compute_posterior_internals(self, x, params, flags)?;
-        let idx = idx_nested_to_array2(&internals.idx);
+        self.latent_distribution(&internals)
+    }
+
+    fn latent_distribution(&self, internals: &DrawInternals) -> Result<ENNDistribution, ENNError> {
         ENNDistribution::new(
             self.families().to_vec(),
-            internals.mu.into_dyn(),
-            internals.se_epi.into_dyn(),
-            internals.se_ale.into_dyn(),
-            Some(idx),
+            internals.mu.clone().into_dyn(),
+            internals.se_epi.clone().into_dyn(),
+            internals.se_ale.clone().into_dyn(),
+            Some(idx_nested_to_array2(&internals.idx)),
         )
     }
 
@@ -127,8 +131,7 @@ impl EpistemicNearestNeighbors {
     ) -> Result<(Array3<f64>, Vec<Vec<usize>>), ENNError> {
         let internals = compute_posterior_internals(self, x, params, flags)?;
         let draws = draw_from_internals(self, &internals, function_seeds)?;
-        let draws =
-            self.calibrated_latent_draws(draws, params, |bare| self.posterior(x, bare, flags))?;
+        let draws = self.calibrated_latent_draws(draws, params, |_| self.latent_distribution(&internals))?;
         Ok((draws, internals.idx))
     }
 

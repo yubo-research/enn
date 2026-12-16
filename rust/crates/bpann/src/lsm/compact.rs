@@ -104,6 +104,14 @@ impl CompactionJob {
         })
     }
 
+    pub(crate) fn step_credit(&self) -> usize {
+        let next_step_rows = match self.phase {
+            JobPhase::Small { .. } => self.total_rows,
+            _ => STEP_ROWS.min(self.total_rows),
+        };
+        next_step_rows.max(1)
+    }
+
     pub(crate) fn is_rebuild(&self) -> bool {
         self.out_level == self.level
     }

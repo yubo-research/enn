@@ -85,6 +85,7 @@ pub struct LsmRun {
     pages: RunPages,
     pub(crate) coords: Coords,
     pub(crate) node_pages_requested: std::sync::atomic::AtomicUsize,
+    pub(crate) disk_leaf_reads: std::sync::atomic::AtomicUsize,
     pub(crate) last_batch_queries: std::sync::atomic::AtomicUsize,
     pub(crate) pinned: std::sync::OnceLock<PinnedIndex>,
 }
@@ -216,6 +217,7 @@ impl LsmRun {
             pages,
             coords,
             node_pages_requested: std::sync::atomic::AtomicUsize::new(0),
+            disk_leaf_reads: std::sync::atomic::AtomicUsize::new(0),
             last_batch_queries: std::sync::atomic::AtomicUsize::new(0),
             pinned: std::sync::OnceLock::new(),
         }
@@ -402,6 +404,7 @@ impl LsmRun {
         let page = self.layout.page_bytes;
         match &self.pages {
             RunPages::Disk { leaves_file, .. } => {
+                self.disk_leaf_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 leaves_file.read_exact_at(&mut buf[..page], off).map_err(io_err)?;
                 Ok(&buf[..page])
             }

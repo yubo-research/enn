@@ -26,7 +26,7 @@ fn every_run_is_reachable_so_a_row_grown_by_small_adds_is_its_own_nearest_neighb
         idx.sync_from_stores(&train_x, &train_y, &metric, train_x.nrows).unwrap();
     }
     let live_runs = idx.all_runs().iter().filter(|r| r.num_rows > 0).count();
-    assert!(live_runs >= 4, "premise: small adds leave several runs, got {live_runs}");
+    assert!(live_runs >= 3, "premise: small adds leave several runs, got {live_runs}");
     let probes: Vec<usize> = (0..n).step_by(97).collect();
     let q = Array2::from_shape_fn((probes.len(), d), |(i, j)| x[[probes[i], j]]);
     let res = idx.search(&train_x, &train_y, &q.view(), 1, false, &metric).unwrap();
@@ -373,4 +373,41 @@ fn a_query_between_grid_values_far_from_the_origin_gets_its_nearest_grid_point_f
     for (offset, step) in [(1e3, 0.1), (1e5, 1.0), (-1e4, 0.03)] {
         assert_off_grid_queries_on_a_shifted_grid_get_their_nearest_grid_point(&[(40_000, 40_000)], offset, step);
     }
+}
+
+#[test]
+fn disk_runs_stay_near_one_per_level_so_cold_reads_grow_like_ln_n() {
+    let (d, n, batch) = (2, 150_000, 97);
+    let x = uniform_rows(n, d, 53);
+    let dir = TempDir::new().unwrap();
+    let (_, _, idx) = grown_index(&dir, &x, batch);
+    let runs = idx.all_runs();
+    let disk = runs.iter().filter(|r| r.num_rows > 0 && !r.is_in_memory()).count();
+    let smallest_disk = crate::lsm::profile::memory_run_rows(d, 1);
+    let disk_levels = (n / smallest_disk).max(1).ilog(crate::lsm::profile::FAN_IN) as usize + 1;
+    let sizes: Vec<usize> = runs.iter().map(|r| r.num_rows).collect();
+    assert!(disk <= disk_levels + 1, "{disk} disk runs for {disk_levels} disk levels at n = {n}: {sizes:?}");
+}
+
+// Small runs' leaf allowance must not be spent on leaves of large (disk) runs: with it, cold reads per query grew
+// with the number of small runs and with how finely the largest run is split (D = 10, N = 1e7: 11 leaf reads per
+// query from the largest of 4 disk runs).
+#[test]
+fn a_query_reads_at_most_its_large_run_allowance_of_large_run_leaves() {
+    let (d, n, batch) = (4, 150_000, 97);
+    let x = uniform_rows(n, d, 71);
+    let dir = TempDir::new().unwrap();
+    let (train_x, train_y, idx) = grown_index(&dir, &x, batch);
+    let small = crate::lsm::profile::memory_run_rows(d, 1);
+    let runs = idx.all_runs();
+    let large: Vec<_> = runs.iter().filter(|r| r.num_rows > small).collect();
+    let sizes: Vec<(usize, bool)> = runs.iter().map(|r| (r.num_rows, r.is_in_memory())).collect();
+    assert!(!large.is_empty() && runs.len() > large.len(), "need large and small runs (small = {small}): {sizes:?}");
+    let q = uniform_rows(500, d, 72);
+    let before: usize = large.iter().map(|r| r.disk_leaf_reads.load(std::sync::atomic::Ordering::Relaxed)).sum();
+    idx.search(&train_x, &train_y, &q.view(), 10, false, &ScaledMetric::unscaled(d)).unwrap();
+    let after: usize = large.iter().map(|r| r.disk_leaf_reads.load(std::sync::atomic::Ordering::Relaxed)).sum();
+    let per_query = (after - before) as f64 / q.nrows() as f64;
+    let allowance = (large.len() + crate::lsm::profile::LARGE_RUN_EXTRA_LEAVES) as f64;
+    assert!(per_query <= allowance, "{per_query} large-run leaf reads per query for {} large runs", large.len());
 }

@@ -74,9 +74,10 @@ fn lnn_memory_runs_survive_persist_and_reopen() {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
-    for _ in 0..70 {
-        let x = Array2::from_shape_fn((1000, d), |_| next());
-        let y = Array2::from_shape_fn((1000, m), |_| next());
+    for batch in 0..71 {
+        let rows = if batch < 70 { 1000 } else { 300 };
+        let x = Array2::from_shape_fn((rows, d), |_| next());
+        let y = Array2::from_shape_fn((rows, m), |_| next());
         train_x.mmap_append(&x.view()).unwrap();
         train_y.mmap_append(&y.view()).unwrap();
         idx.sync_from_stores(&train_x, &train_y, &crate::distance::ScaledMetric::unscaled(scale.len()), train_x.nrows)
@@ -588,4 +589,33 @@ fn an_empty_index_prefix_falls_back_to_disk_and_answers_identically() {
     let after = idx.search(&train_x, &train_y, &q.view(), 5, false, &metric).unwrap();
     assert_eq!(before.indices, after.indices);
     assert_eq!(before.dist2s, after.dist2s);
+}
+
+#[test]
+fn the_large_run_leaf_allowance_does_not_depend_on_how_many_small_runs_exist() {
+    let dir = TempDir::new().unwrap();
+    let (d, m) = (3, 1);
+    let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();
+    let mut train_y = MmapColumnStore::mmap_open_or_create(dir.path().join("y.bin"), m, None).unwrap();
+    let mut idx = LsmKdIndex::new(dir.path().join("idx"), d, m);
+    let metric = crate::distance::ScaledMetric::unscaled(d);
+    for batch in 0..71u32 {
+        let rows = if batch < 70 { 1000 } else { 300 };
+        let x = Array2::from_shape_fn((rows, d), |(i, j)| ((i * 7919 + j * 104_729 + batch as usize * 31) % 1000) as f64 / 1000.0);
+        train_x.mmap_append(&x.view()).unwrap();
+        train_y.mmap_append(&Array2::zeros((rows, m)).view()).unwrap();
+        idx.sync_from_stores(&train_x, &train_y, &metric, train_x.nrows).unwrap();
+    }
+    let runs = idx.all_runs();
+    let small_rows = crate::lsm::profile::memory_run_rows(d, m);
+    let large: Vec<_> = runs.iter().copied().filter(|r| r.num_rows > small_rows).collect();
+    let small = runs.iter().filter(|r| r.num_rows > 0 && r.num_rows <= small_rows).count();
+    assert!(!large.is_empty() && small > 0, "need large and small runs");
+    let layout = LeafLayout::new(d, m);
+    assert_eq!(large_leaf_budget(&runs, small_rows, 1), large_leaf_budget(&large, small_rows, 1));
+    assert_eq!(large_leaf_budget(&large, small_rows, 1), large.len() + crate::lsm::profile::LARGE_RUN_EXTRA_LEAVES);
+    assert_eq!(
+        leaf_budget(&runs, &layout, 1),
+        leaf_budget(&large, &layout, 1) + small * crate::lsm::profile::SMALL_RUN_LEAF_BUDGET
+    );
 }

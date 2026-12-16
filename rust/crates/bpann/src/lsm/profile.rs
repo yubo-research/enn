@@ -6,9 +6,10 @@ pub const FAN_IN: usize = 8;
 pub const SUB_BUILD_MAX: usize = 131_072;
 pub const IN_MEM_BUILD_BYTES: usize = 16 << 20;
 pub const MAX_PARTITION_DEPTH: usize = 13;
-pub const COMPACT_WORK_RATE: usize = 8;
+pub const COMPACT_WORK_RATE: usize = 32;
 pub const LEAF_BUDGET: usize = 1;
-pub const MEM_LEAF_BUDGET: usize = 2;
+pub const SMALL_RUN_LEAF_BUDGET: usize = 2;
+pub const LARGE_RUN_EXTRA_LEAVES: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchScope {
@@ -25,6 +26,26 @@ impl SearchScope {
         }
     }
 }
+pub const fn level_for_rows(rows: usize) -> usize {
+    let units = rows / L0_CAP;
+    if units <= 1 {
+        0
+    } else {
+        units.ilog(FAN_IN) as usize
+    }
+}
+
+pub const DISK_MERGE_RUNS: usize = 2;
+pub const MEMORY_MERGE_RUNS: usize = 4;
+
+pub const fn merge_runs(on_disk: bool) -> usize {
+    if on_disk {
+        DISK_MERGE_RUNS
+    } else {
+        MEMORY_MERGE_RUNS
+    }
+}
+
 pub const MEMORY_RUN_ROWS: usize = 16_384;
 const MEMORY_RUN_BYTES: usize = 4 << 20;
 pub const PARTITION_BUF_BYTES: usize = 8 * 1024 * 1024;
@@ -109,7 +130,8 @@ pub const fn compact_io_buf_for_dim(n_buckets: usize, num_dim: usize) -> usize {
 
 pub const fn memory_run_rows(num_dim: usize, num_metrics: usize) -> usize {
     let quant_row = 4 + 2 * num_dim + 8 * num_metrics;
-    min(MEMORY_RUN_ROWS, MEMORY_RUN_BYTES / quant_row)
+    let coords_row = 8 * num_dim;
+    min(MEMORY_RUN_ROWS, MEMORY_RUN_BYTES / (quant_row + coords_row))
 }
 
 pub(crate) const fn run_medium(rows: usize, num_dim: usize, num_metrics: usize) -> RunMedium {
@@ -168,13 +190,13 @@ mod tests {
     #[test]
     fn small_runs_live_in_memory() {
         for rows in [1, 16_384, 16_385, 1 << 20] {
-            assert_eq!(run_medium(rows, 100, 1) == RunMedium::Memory, rows <= MEMORY_RUN_ROWS);
+            assert_eq!(run_medium(rows, 10, 1) == RunMedium::Memory, rows <= MEMORY_RUN_ROWS);
         }
         assert_eq!(memory_run_rows(10, 1), MEMORY_RUN_ROWS);
-        assert_eq!(memory_run_rows(100, 1), MEMORY_RUN_ROWS);
-        assert!(memory_run_rows(1_000, 1) >= 512 && memory_run_rows(1_000, 1) < 4_096);
-        assert_eq!(run_medium(512, 1_000, 1), RunMedium::Memory);
-        assert_eq!(run_medium(4_096, 1_000, 1), RunMedium::Disk);
+        assert!(memory_run_rows(100, 1) >= 4_096 && memory_run_rows(100, 1) < MEMORY_RUN_ROWS);
+        assert!(memory_run_rows(1_000, 1) >= 256 && memory_run_rows(1_000, 1) < 512);
+        assert_eq!(run_medium(256, 1_000, 1), RunMedium::Memory);
+        assert_eq!(run_medium(512, 1_000, 1), RunMedium::Disk);
     }
 
     #[test]
@@ -227,7 +249,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bugs.md Bug 4: memory_run_rows ignores the f64 coords copy"]
     fn a_full_memory_run_stays_within_its_byte_budget() {
         use crate::lsm::build::build_run;
         use crate::lsm::leaf::{LeafLayout, RowBatch};

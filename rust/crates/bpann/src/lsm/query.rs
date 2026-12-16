@@ -80,15 +80,27 @@ fn score_pending_l0(
     Ok(())
 }
 
-fn effective_leaf_budget(runs: &[&LsmRun], layout: &LeafLayout, leaves_per_query: usize) -> usize {
-    let mem_cap = profile::memory_run_rows(layout.num_dim, layout.num_metrics);
-    let per_run = if leaves_per_query == profile::LEAF_BUDGET && runs.iter().all(|r| r.num_rows <= mem_cap) {
-        profile::MEM_LEAF_BUDGET
-    } else {
-        leaves_per_query
-    };
-    let live_runs = runs.iter().filter(|r| r.num_rows > 0).count().max(1);
-    per_run.saturating_mul(live_runs)
+pub(crate) fn leaf_budget(runs: &[&LsmRun], layout: &LeafLayout, leaves_per_query: usize) -> usize {
+    let small = profile::memory_run_rows(layout.num_dim, layout.num_metrics);
+    let small_leaves = runs
+        .iter()
+        .filter(|r| r.num_rows > 0 && r.num_rows <= small)
+        .count()
+        .saturating_mul(profile::SMALL_RUN_LEAF_BUDGET);
+    small_leaves
+        .saturating_mul(leaves_per_query)
+        .saturating_add(large_leaf_budget(runs, small, leaves_per_query))
+        .max(1)
+}
+
+pub(crate) fn large_leaf_budget(runs: &[&LsmRun], small_rows: usize, leaves_per_query: usize) -> usize {
+    let large = runs.iter().filter(|r| r.num_rows > small_rows).count();
+    if large == 0 {
+        return 0;
+    }
+    large
+        .saturating_add(profile::LARGE_RUN_EXTRA_LEAVES)
+        .saturating_mul(leaves_per_query)
 }
 
 fn route_until_full(
@@ -102,10 +114,13 @@ fn route_until_full(
         run.prefetch_index_for_batch(tops.len());
     }
     let order = crate::lsm::node_ref::size_order(ctx.runs);
-    let budget = effective_leaf_budget(ctx.runs, search_ctx.layout, leaves_per_query);
-    let mut routes = route::new_routes(ctx, &order, tops.len(), budget);
+    let budget = leaf_budget(ctx.runs, search_ctx.layout, leaves_per_query);
+    let live_runs = ctx.runs.iter().filter(|r| r.num_rows > 0).count().max(1);
+    let small_rows = profile::memory_run_rows(search_ctx.layout.num_dim, search_ctx.layout.num_metrics);
+    let large_budget = large_leaf_budget(ctx.runs, small_rows, leaves_per_query);
+    let mut routes = route::new_routes(ctx, &order, tops.len(), (budget, large_budget, small_rows));
     let mut requests: Vec<(u16, u32, u32)> =
-        Vec::with_capacity(tops.len() * budget.min(profile::MEM_LEAF_BUDGET));
+        Vec::with_capacity(tops.len() * budget.min(live_runs));
     let mut q_row = vec![0.0f64; ctx.queries.ncols()];
     let mut pending_l0 = true;
     loop {
@@ -131,6 +146,7 @@ fn route_until_full(
             let top = &tops[route.q_idx as usize];
             if !top.is_full() {
                 route.load_remaining(ctx, &order, &mut q_row);
+                route.grant_large_leaves(1);
                 if route.can_continue() {
                     route.wave_cap = route.collected + 1;
                     route.limit = route.limit.max(route.wave_cap);

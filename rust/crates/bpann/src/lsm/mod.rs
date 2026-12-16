@@ -65,7 +65,6 @@ use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::build::build_run;
 use crate::lsm::compact::{CompactionJob, StepOutcome};
-use crate::lsm::profile::STEP_ROWS;
 use crate::lsm::leaf::{LeafLayout, RowBatch};
 use crate::lsm::query::{search_batch, LsmSearchResult};
 use crate::lsm::run::{io_err, LsmRun, RunShape};
@@ -265,7 +264,7 @@ impl LsmKdIndex {
         if self.l0.is_empty() {
             return Ok(());
         }
-        let level = (self.l0.len() / profile::L0_CAP).max(1).ilog(profile::FAN_IN) as usize;
+        let level = profile::level_for_rows(self.l0.len());
         let gen_id = self.next_gen;
         self.next_gen += 1;
         let medium = profile::run_medium(self.l0.len(), self.layout.num_dim, self.layout.num_metrics);
@@ -283,20 +282,28 @@ impl LsmKdIndex {
         Ok(())
     }
 
+    fn merge_runs(&self, lvl: usize) -> usize {
+        let runs = &self.levels[lvl];
+        let merged: usize = runs.iter().map(|r| r.num_rows).sum();
+        let on_disk = runs.iter().any(|r| !r.is_in_memory())
+            || profile::run_medium(merged, self.layout.num_dim, self.layout.num_metrics) == page_sink::RunMedium::Disk;
+        profile::merge_runs(on_disk)
+    }
+
     fn start_ready_compactions(
         &mut self,
         inv_scale: &[f64],
         init_credit: usize,
     ) -> Result<(), BpannError> {
-        let fan_in = profile::FAN_IN;
         for lvl in 0..self.levels.len() {
-            if self.levels[lvl].len() < fan_in {
+            if self.levels[lvl].len() < self.merge_runs(lvl) {
                 continue;
             }
             if self.compactions.iter().any(|j| j.level == lvl && !j.is_rebuild()) {
                 continue;
             }
-            let in_runs: Vec<LsmRun> = self.levels[lvl].drain(..fan_in).collect();
+            let in_runs: Vec<LsmRun> = self.levels[lvl].drain(..).collect();
+            let out_rows: usize = in_runs.iter().map(|r| r.num_rows).sum();
             let gen_id = self.next_gen;
             self.next_gen += 1;
             let mut job = CompactionJob::start(
@@ -307,6 +314,7 @@ impl LsmKdIndex {
                 self.layout,
                 inv_scale.to_vec(),
             )?;
+            job.out_level = profile::level_for_rows(out_rows).max(lvl);
             job.credit = init_credit;
             self.compactions.push(job);
         }
@@ -325,7 +333,7 @@ impl LsmKdIndex {
                 .compactions
                 .iter()
                 .enumerate()
-                .filter(|(_, j)| j.credit >= STEP_ROWS)
+                .filter(|(_, j)| j.credit >= j.step_credit())
                 .max_by_key(|(_, j)| j.credit)
                 .map(|(i, _)| i);
             let Some(idx) = best else {

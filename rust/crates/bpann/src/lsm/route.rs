@@ -68,6 +68,9 @@ pub(crate) struct Route {
     pub(crate) wave_cap: usize,
     pub(crate) limit: usize,
     loaded: usize,
+    large_left: usize,
+    small_rows: usize,
+    deferred: Vec<RouteEntry>,
     pub(crate) done: bool,
 }
 
@@ -78,7 +81,7 @@ impl Route {
         query: &[f64],
         inv_scale: &[f64],
         q_idx: u32,
-        limit: usize,
+        (limit, large_limit, small_rows): (usize, usize, usize),
     ) -> Self {
         let cap = if limit < usize::MAX {
             limit.saturating_mul(8).min(runs.len() * 4)
@@ -115,6 +118,9 @@ impl Route {
             wave_cap: limit,
             limit,
             loaded,
+            large_left: large_limit,
+            small_rows,
+            deferred: Vec::new(),
             done: limit == 0,
         }
     }
@@ -142,6 +148,11 @@ impl Route {
             }
         }
         self.loaded = order.len();
+    }
+
+    pub(crate) fn grant_large_leaves(&mut self, n: usize) {
+        self.large_left = self.large_left.saturating_add(n);
+        self.heap.extend(self.deferred.drain(..));
     }
 
     pub(crate) fn can_continue(&self) -> bool {
@@ -177,10 +188,18 @@ impl Route {
             return false;
         }
         let run = ctx.runs[r_idx as usize];
+        let large = run.num_rows > self.small_rows;
+        if large && self.large_left == 0 {
+            self.deferred.push(Reverse((lb, rank, r_idx, node)));
+            return true;
+        }
         let in_mem = run.index_resident();
         let cur_page = node.page();
         loop {
             if let Some(leaf) = node.leaf() {
+                if large {
+                    self.large_left = self.large_left.saturating_sub(1);
+                }
                 requests.push((r_idx, leaf, self.q_idx));
                 self.collected += 1;
                 return self.collected < self.wave_cap;
@@ -208,13 +227,13 @@ pub(crate) fn new_routes(
     ctx: &RouteCtx<'_, '_, '_>,
     order: &[usize],
     num_queries: usize,
-    limit: usize,
+    limits: (usize, usize, usize),
 ) -> Vec<Route> {
     let mut q_row = vec![0.0f64; ctx.queries.ncols()];
     (0..num_queries)
         .map(|q| {
             let q_slice = copy_query_row(ctx.queries.row(q), &mut q_row);
-            Route::new(ctx.runs, order, q_slice, ctx.inv_scale, q as u32, limit)
+            Route::new(ctx.runs, order, q_slice, ctx.inv_scale, q as u32, limits)
         })
         .collect()
 }
