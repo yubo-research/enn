@@ -375,20 +375,6 @@ fn a_query_between_grid_values_far_from_the_origin_gets_its_nearest_grid_point_f
     }
 }
 
-#[test]
-fn disk_runs_stay_near_one_per_level_so_cold_reads_grow_like_ln_n() {
-    let (d, n, batch) = (2, 150_000, 97);
-    let x = uniform_rows(n, d, 53);
-    let dir = TempDir::new().unwrap();
-    let (_, _, idx) = grown_index(&dir, &x, batch);
-    let runs = idx.all_runs();
-    let disk = runs.iter().filter(|r| r.num_rows > 0 && !r.is_in_memory()).count();
-    let smallest_disk = crate::lsm::profile::memory_run_rows(d, 1);
-    let disk_levels = (n / smallest_disk).max(1).ilog(crate::lsm::profile::FAN_IN) as usize + 1;
-    let sizes: Vec<usize> = runs.iter().map(|r| r.num_rows).collect();
-    assert!(disk <= disk_levels + 1, "{disk} disk runs for {disk_levels} disk levels at n = {n}: {sizes:?}");
-}
-
 // Small runs' leaf allowance must not be spent on leaves of large (disk) runs: with it, cold reads per query grew
 // with the number of small runs and with how finely the largest run is split (D = 10, N = 1e7: 11 leaf reads per
 // query from the largest of 4 disk runs).

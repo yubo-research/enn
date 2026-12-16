@@ -16,9 +16,12 @@ RECALL_FLOOR = {15_000: 0.20, 9_000: 0.15, 100_000: 0.14}
 def _brute_force_neighbor_ids(
     train_x: np.ndarray, query: np.ndarray, k: int
 ) -> list[int]:
-    dists = np.sum((train_x - query) ** 2, axis=1)
-    order = np.argsort(dists, kind="stable")
-    return order[:k].tolist()
+    # A partial sort: a full stable argsort of 100k distances per query was about 40% of this file's slowest
+    # test, which then ran past the 3 s test timeout when the machine was busy with the Rust tests.
+    diff = train_x - query
+    dists = np.einsum("ij,ij->i", diff, diff)
+    nearest = np.argpartition(dists, k - 1)[:k]
+    return nearest[np.lexsort((nearest, dists[nearest]))].tolist()
 
 
 def _batched_recall(
