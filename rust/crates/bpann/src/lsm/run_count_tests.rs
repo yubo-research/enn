@@ -29,10 +29,12 @@ fn most_disk_runs_in_one_level(sizes: &[usize]) -> usize {
 // must hold about one run, at every point during growth, not only after the last add. Holding several runs per
 // disk level before merging (DISK_MERGE_RUNS = 4) builds about 3x faster but, at N = 3e6 and D = 4, raises
 // disk runs from 4 to 7, cold leaf reads per query from 5.7 to 7.5, and lowers recall@10 from 0.91 to 0.86;
-// its final state at n = 150k still met the end-only bound this test used to check.
+// its final state at n = 150k still met the end-only bound this test used to check. Run sizes depend on row counts,
+// not on D, so D = 1 keeps the same runs with the cheapest builds; DISK_MERGE_RUNS = 4 fails here at 108,252 rows
+// and DISK_MERGE_RUNS = 3 at 90,404, so n = 120k still exposes both.
 #[test]
 fn disk_runs_stay_near_one_per_level_so_cold_reads_grow_like_ln_n() {
-    let (d, n, batch) = (2, 150_000, 97);
+    let (d, n, batch) = (1, 120_000, 97);
     let x = uniform_rows(n, d, 53);
     let dir = TempDir::new().unwrap();
     let mut train_x = MmapColumnStore::mmap_open_or_create(dir.path().join("x.bin"), d, None).unwrap();

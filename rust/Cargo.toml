@@ -20,6 +20,9 @@ categories = ["science", "simulation"]
 ennbo = { path = "crates/ennbo", version = "=0.5.0" }
 ennbo-bpann = { path = "crates/bpann", version = "=0.5.0" }
 approx = "0.5"
+bytemuck = "1"
+diskann = "0.64"
+diskann-vector = "0.64"
 memmap2 = "0.9"
 ndarray = "0.17"
 ndarray-linalg = "0.18"
@@ -32,6 +35,7 @@ serde_json = "1.0"
 sobol = "1.0.2"
 tempfile = "3"
 thiserror = "2.0"
+tokio = { version = "1", default-features = false, features = ["rt"] }
 toml = "1.2"
 
 [profile.release]

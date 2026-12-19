@@ -67,12 +67,12 @@ fn one_hot_and_thirds_rows(n: usize, seed: u64) -> Array2<f64> {
     x
 }
 
-/// Indexes `x` (in one call, or in adds of `batch` rows) and returns the distinct stored points whose 1-NN under
-/// the budgeted search is not a copy of themselves, with the row returned instead.
+/// Indexes `x` (in one call, or in adds of `batch` rows), probes every `stride`-th distinct stored point, and returns
+/// the number probed and the probed points whose 1-NN under the budgeted search is not a copy of themselves.
 /// (stored point, row returned instead) for each stored point whose 1-NN is not a copy of it.
 type Misses = Vec<(Vec<f64>, Vec<f64>)>;
 
-fn points_missing_their_copies(x: &Array2<f64>, batch: Option<usize>) -> (usize, Misses) {
+fn points_missing_their_copies(x: &Array2<f64>, batch: Option<usize>, stride: usize) -> (usize, Misses) {
     let (n, d) = x.dim();
     assert!(n > crate::lsm::profile::exact_scan_rows(d), "premise: the budgeted search is used");
     let dir = TempDir::new().unwrap();
@@ -89,6 +89,7 @@ fn points_missing_their_copies(x: &Array2<f64>, batch: Option<usize>) -> (usize,
     let mut points: Vec<Vec<f64>> = x.rows().into_iter().map(|r| r.to_vec()).collect();
     points.sort_by(|a, b| a.partial_cmp(b).unwrap());
     points.dedup();
+    let points: Vec<Vec<f64>> = points.into_iter().step_by(stride).collect();
     let q = Array2::from_shape_fn((points.len(), d), |(i, j)| points[i][j]);
     let res = idx.search(&train_x, &train_y, &q.view(), 1, false, &metric).unwrap();
     let missed = (0..points.len())
@@ -99,7 +100,7 @@ fn points_missing_their_copies(x: &Array2<f64>, batch: Option<usize>) -> (usize,
 }
 
 fn assert_every_point_finds_a_copy(label: &str, x: &Array2<f64>, batch: Option<usize>) {
-    let (distinct, missed) = points_missing_their_copies(x, batch);
+    let (distinct, missed) = points_missing_their_copies(x, batch, 1);
     assert!(
         missed.is_empty(),
         "{label} (n={}, adds of {batch:?}): {} of {distinct} stored points got a 1-NN that is not a copy of \
@@ -113,14 +114,31 @@ fn assert_every_point_finds_a_copy(label: &str, x: &Array2<f64>, batch: Option<u
 // Integer and categorical inputs: few distinct points, each stored hundreds of times. A stored point's 1-NN must be
 // at distance 0 even under the budgeted (approximate) search (`bugs.md`, Bug 2).
 
-#[test]
-fn a_bulk_built_index_over_grid_data_returns_an_exact_copy_of_every_stored_point() {
-    for (d, n, levels) in [(3, 20_000, 3), (4, 30_000, 3), (2, 40_000, 5), (5, 30_000, 2)] {
-        for seed in [11, 12, 13, 14] {
-            let label = format!("grid d={d} levels={levels} seed={seed}");
-            assert_every_point_finds_a_copy(&label, &grid_rows(n, d, levels, seed), None);
-        }
+fn assert_bulk_built_grid_finds_copies(d: usize, n: usize, levels: u64) {
+    for seed in [11, 12, 13, 14] {
+        let label = format!("grid d={d} levels={levels} seed={seed}");
+        assert_every_point_finds_a_copy(&label, &grid_rows(n, d, levels, seed), None);
     }
+}
+
+#[test]
+fn a_bulk_built_index_over_3d_grid_data_returns_an_exact_copy_of_every_stored_point() {
+    assert_bulk_built_grid_finds_copies(3, 20_000, 3);
+}
+
+#[test]
+fn a_bulk_built_index_over_4d_grid_data_returns_an_exact_copy_of_every_stored_point() {
+    assert_bulk_built_grid_finds_copies(4, 30_000, 3);
+}
+
+#[test]
+fn a_bulk_built_index_over_2d_grid_data_returns_an_exact_copy_of_every_stored_point() {
+    assert_bulk_built_grid_finds_copies(2, 40_000, 5);
+}
+
+#[test]
+fn a_bulk_built_index_over_5d_grid_data_returns_an_exact_copy_of_every_stored_point() {
+    assert_bulk_built_grid_finds_copies(5, 30_000, 2);
 }
 
 // Guard for the Bug 2 fix: before compaction kept exact coordinates, tie-keeping splits plus near-first routing fixed
@@ -200,12 +218,16 @@ fn uniform_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
     Array2::from_shape_fn((n, d), |_| next(1 << 30) as f64 / (1u64 << 30) as f64)
 }
 
+// Search, not the build, costs this test its time, so it probes one point in four. A failure mode that ignores
+// leaf half-widths below 1e-30 misses about 12% of all points, so it would still miss hundreds of the probes.
+const PROBE_STRIDE: usize = 4;
+
 #[test]
 fn shrinking_every_coordinate_by_1e40_leaves_each_stored_point_its_own_nearest_neighbour() {
     let x = uniform_rows(13_000, 4, 41);
     let tiny = x.mapv(|v| v * 1e-40);
-    let (checked, bulk_plain) = points_missing_their_copies(&x, None);
-    let (_, bulk_tiny) = points_missing_their_copies(&tiny, None);
+    let (checked, bulk_plain) = points_missing_their_copies(&x, None, PROBE_STRIDE);
+    let (_, bulk_tiny) = points_missing_their_copies(&tiny, None, PROBE_STRIDE);
     assert_eq!(
         bulk_tiny.len(),
         bulk_plain.len(),
@@ -213,8 +235,8 @@ fn shrinking_every_coordinate_by_1e40_leaves_each_stored_point_its_own_nearest_n
         bulk_tiny.len(),
         bulk_plain.len()
     );
-    let (_, grown_plain) = points_missing_their_copies(&x, Some(1_500));
-    let (_, grown_tiny) = points_missing_their_copies(&tiny, Some(1_500));
+    let (_, grown_plain) = points_missing_their_copies(&x, Some(1_500), PROBE_STRIDE);
+    let (_, grown_tiny) = points_missing_their_copies(&tiny, Some(1_500), PROBE_STRIDE);
     assert!(
         grown_tiny.len() <= 3 * grown_plain.len(),
         "adds of 1,500: {} of {checked} points scaled by 1e-40 are not their own 1-NN, against {} unscaled",

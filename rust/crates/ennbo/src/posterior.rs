@@ -5,13 +5,13 @@ mod counts;
 mod draw_compute;
 mod dual_api;
 mod neighbor;
-mod neighbor_select;
 pub mod neighbor_dist;
+mod neighbor_select;
 mod prior;
 pub(crate) use neighbor::get_neighbor_data;
 pub(crate) use neighbor::index_search;
-pub(crate) use neighbor_select::{candidates_from_search, neighbor_search_k, select_neighbors};
 pub use neighbor_select::idx_nested_to_array2;
+pub(crate) use neighbor_select::{candidates_from_search, neighbor_search_k, select_neighbors};
 
 use ndarray::{Array2, Array3, ArrayView1, ArrayView2};
 
@@ -114,9 +114,9 @@ fn neighbor_yvars(
                     .map_err(|e| ENNError::InvalidParameter(format!("row_yvar: {e}")))?
                     .ok_or_else(|| ENNError::InvalidParameter("model has no train_yvar".into()))?
             } else {
-                let whatif = data.yvar_whatif.ok_or_else(|| {
-                    ENNError::InvalidParameter("yvar_whatif is required".into())
-                })?;
+                let whatif = data
+                    .yvar_whatif
+                    .ok_or_else(|| ENNError::InvalidParameter("yvar_whatif is required".into()))?;
                 whatif.row(neighbor_idx - n_train).to_owned()
             };
             out.row_mut(i * k + j).assign(&row);
@@ -229,7 +229,8 @@ pub(crate) fn neighbor_weights(
         for j in 0..k {
             let idx = i * k + j;
             for m in 0..num_metrics {
-                let var_y = yvar_neighbors.map_or(0.0, |yv| yv[[idx, m]] / (y_scale[m] * y_scale[m]));
+                let var_y =
+                    yvar_neighbors.map_or(0.0, |yv| yv[[idx, m]] / (y_scale[m] * y_scale[m]));
                 w[[idx, m]] = params.neighbor_weight(dist2s[[i, j]], var_y);
             }
         }

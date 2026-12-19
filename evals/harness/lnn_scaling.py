@@ -80,6 +80,9 @@ DECADE_METRICS = (
 TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
 
 
+BACKING_STORES = ("lsm", "diskann")
+
+
 @dataclass(frozen=True)
 class LnNConfig:
     pattern: str = "uniform"
@@ -96,6 +99,7 @@ class LnNConfig:
     cold_reps: int = DEFAULT_COLD_REPS
     cold_idle_s: float = DEFAULT_COLD_IDLE_S
     io_pace: int = DEFAULT_IO_PACE_BYTES_PER_S
+    backing_store: str = "lsm"
 
     def __post_init__(self) -> None:
         if self.pattern not in PATTERN_KINDS:
@@ -106,6 +110,8 @@ class LnNConfig:
             raise ValueError("io_pace must be >= 0 (0 disables pacing)")
         if self.cold_idle_s < 0:
             raise ValueError("cold_idle_s must be >= 0")
+        if self.backing_store not in BACKING_STORES:
+            raise ValueError(f"backing_store must be one of {BACKING_STORES}")
 
     @property
     def n_grid(self) -> tuple[int, ...]:
@@ -113,7 +119,8 @@ class LnNConfig:
 
     @property
     def model_name(self) -> str:
-        return MODEL if self.weighting else f"{MODEL}_unweighted"
+        name = MODEL if self.weighting else f"{MODEL}_unweighted"
+        return name if self.backing_store == "lsm" else f"{name}_{self.backing_store}"
 
     @property
     def workload(self) -> Workload:
@@ -169,7 +176,11 @@ class LnNRun:
         os.makedirs(model_dir, exist_ok=True)
         with store_tuning(parent, self.config.io_pace):
             model = EpistemicNearestNeighbors(
-                x, y, work_dir=model_dir, weighting=self.config.weighting
+                x,
+                y,
+                work_dir=model_dir,
+                weighting=self.config.weighting,
+                backing_store=self.config.backing_store,
             )
         if self.config.weighting:
             MBPANNMetric(

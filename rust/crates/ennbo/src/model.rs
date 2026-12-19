@@ -22,8 +22,8 @@ mod metric;
 mod outputs_api;
 mod row_validation;
 mod y_moments;
-pub(crate) use y_moments::{y_scale, YMoments};
 pub use access::{EnnIndexAccess, EnnRowAccess};
+pub(crate) use y_moments::{y_scale, YMoments};
 
 struct ModelRows {
     train_x: Array2<f64>,
@@ -74,6 +74,7 @@ impl EpistemicNearestNeighbors {
         families: Option<Vec<Likelihood>>,
         tied_dims: Vec<Vec<usize>>,
     ) -> Result<Self, ENNError> {
+        layout.validate()?;
         crate::metric_weights::require_weighting_for_ties(&tied_dims, layout.weighting())?;
         crate::metric_weights::validate_tied_dims(&tied_dims, train_x.ncols())?;
         let yvar_view = train_yvar.as_ref().map(|v| v.view());
@@ -141,22 +142,35 @@ impl EpistemicNearestNeighbors {
         if !reopen {
             identity.record(work_dir)?;
         }
+        let requested_store = (!reopen).then(|| layout.backing_store());
         let (backend, unindexed) = match index_after_metric {
             true => (
                 EnnBackend::new_disk(
                     work_dir.to_path_buf(),
-                    Array2::zeros((0, num_dim)),
-                    Array2::zeros((0, num_metrics)),
-                    None,
+                    (
+                        Array2::zeros((0, num_dim)),
+                        Array2::zeros((0, num_metrics)),
+                        None,
+                    ),
+                    requested_store,
                 )?,
-                Some(ModelRows { train_x, train_y, train_yvar }),
+                Some(ModelRows {
+                    train_x,
+                    train_y,
+                    train_yvar,
+                }),
             ),
             false => (
-                EnnBackend::new_disk(work_dir.to_path_buf(), train_x, train_y, train_yvar)?,
+                EnnBackend::new_disk(
+                    work_dir.to_path_buf(),
+                    (train_x, train_y, train_yvar),
+                    requested_store,
+                )?,
                 None,
             ),
         };
 
+        let layout = layout.with_backing_store(crate::backend::backend_index_kind(&backend)?);
         let mut model = Self {
             layout,
             backend,
@@ -346,10 +360,14 @@ impl EpistemicNearestNeighbors {
     }
 }
 
-pub(crate) fn reject_yvar_for_counts(families: &[Likelihood], has_yvar: bool) -> Result<(), ENNError> {
+pub(crate) fn reject_yvar_for_counts(
+    families: &[Likelihood],
+    has_yvar: bool,
+) -> Result<(), ENNError> {
     if has_yvar && families.iter().any(|f| !f.is_closed_form()) {
         return Err(ENNError::InvalidParameter(
-            "train_yvar is not supported for count likelihood families (their noise is fixed)".into(),
+            "train_yvar is not supported for count likelihood families (their noise is fixed)"
+                .into(),
         ));
     }
     Ok(())
@@ -418,13 +436,20 @@ mod tests {
                 false,
             );
             model
-                .add(&x.slice(ndarray::s![100.., ..]), &shifted.slice(ndarray::s![100.., ..]), None)
+                .add(
+                    &x.slice(ndarray::s![100.., ..]),
+                    &shifted.slice(ndarray::s![100.., ..]),
+                    None,
+                )
                 .unwrap();
             model.y_scale()[0]
         };
         let reference = scale_of(0.0);
         for offset in [1e6, 1e8] {
-            assert!((scale_of(offset) / reference - 1.0).abs() < 1e-3, "offset {offset}");
+            assert!(
+                (scale_of(offset) / reference - 1.0).abs() < 1e-3,
+                "offset {offset}"
+            );
         }
     }
 
@@ -475,9 +500,10 @@ mod tests {
     #[test]
     fn disk_reopen_recomputes_stats_across_chunks() {
         let dir = tempfile::TempDir::new().unwrap();
-        let n = stats_chunk_rows(1) + 1234;
+        let metrics = 8;
+        let n = stats_chunk_rows(metrics) + 1234;
         let x = Array2::from_shape_fn((n, 2), |(i, j)| ((i * 7 + j * 3) % 101) as f64 * 0.01);
-        let y = Array2::from_shape_fn((n, 1), |(i, _)| ((i * 13) % 97) as f64 * 0.1);
+        let y = Array2::from_shape_fn((n, metrics), |(i, j)| ((i * 13 + j) % 97) as f64 * 0.1);
         let built = EpistemicNearestNeighbors::new_with_storage(
             x,
             y,
@@ -504,8 +530,12 @@ mod tests {
         use crate::store_files::Y_MOMENTS_FILE;
         let dir = tempfile::TempDir::new().unwrap();
         let rows = |lo: usize, hi: usize| {
-            let x = Array2::from_shape_fn((hi - lo, 2), |(i, j)| (((lo + i) * 7 + j * 3) % 101) as f64 * 0.01);
-            let y = Array2::from_shape_fn((hi - lo, 2), |(i, j)| (((lo + i) * 13 + j) % 97) as f64 * 0.1);
+            let x = Array2::from_shape_fn((hi - lo, 2), |(i, j)| {
+                (((lo + i) * 7 + j * 3) % 101) as f64 * 0.01
+            });
+            let y = Array2::from_shape_fn((hi - lo, 2), |(i, j)| {
+                (((lo + i) * 13 + j) % 97) as f64 * 0.1
+            });
             (x, y)
         };
         let (x, y) = rows(0, 300);
@@ -534,7 +564,9 @@ mod tests {
         let close = |a: &Stats, b: &Stats| {
             a.0 == b.0
                 && [(&a.1, &b.1), (&a.2, &b.2)].iter().all(|(u, v)| {
-                    u.iter().zip(v.iter()).all(|(p, q)| (p - q).abs() <= 1e-9 * q.abs().max(1.0))
+                    u.iter()
+                        .zip(v.iter())
+                        .all(|(p, q)| (p - q).abs() <= 1e-9 * q.abs().max(1.0))
                 })
         };
         // Saved at 300 of 500 rows (as after a crash between append and save): rows 300..500 are added on reopen.
@@ -551,6 +583,9 @@ mod tests {
         assert!(close(&stats(&rescanned), &expected));
         drop(rescanned);
         std::fs::write(dir.path().join(Y_MOMENTS_FILE), "not json").unwrap();
-        assert!(close(&stats(&EpistemicNearestNeighbors::open(dir.path()).unwrap()), &expected));
+        assert!(close(
+            &stats(&EpistemicNearestNeighbors::open(dir.path()).unwrap()),
+            &expected
+        ));
     }
 }

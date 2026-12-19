@@ -10,6 +10,9 @@ categories = ["science"]
 description = "B+ANN disk-based approximate nearest-neighbor index"
 
 [dependencies]
+bytemuck = { workspace = true }
+diskann = { workspace = true }
+diskann-vector = { workspace = true }
 memmap2 = { workspace = true }
 ndarray = { workspace = true }
 rand = { workspace = true }
@@ -17,6 +20,7 @@ rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
 approx = { workspace = true }

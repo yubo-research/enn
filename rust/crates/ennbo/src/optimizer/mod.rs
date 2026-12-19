@@ -12,9 +12,9 @@ pub use crate::{create_run, RunKind, RunRecipe};
 pub use observation_delta::ObservationDelta;
 
 use ndarray::{Array1, Array2, ArrayView2};
+use rand::rngs::ChaCha12Rng;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
-use rand::rngs::ChaCha12Rng;
 
 use crate::candidates::SobolEngine;
 use crate::config::{InitStrategy, OptimizerConfig, SurrogateConfig};
@@ -131,8 +131,7 @@ impl Optimizer {
         let mut seed_bytes = [0u8; 8];
         rng.fill_bytes(&mut seed_bytes);
         let sobol_seed_base = u64::from_le_bytes(seed_bytes) % (1u64 << 31);
-        let owned_rng =
-            ChaCha12Rng::from_rng(rng);
+        let owned_rng = ChaCha12Rng::from_rng(rng);
         let num_metrics = tr_state.num_metrics();
         let tracker_m = match &config.surrogate {
             SurrogateConfig::ENN(enn_config) => tracker_m_from_enn_k(enn_config.k),

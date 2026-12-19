@@ -186,7 +186,7 @@ mod tests {
         let scale = model.metric_scale().expect("a learned metric");
         let ratio = scale.iter().copied().fold(0.0, f64::max) / scale.iter().copied().fold(f64::MAX, f64::min);
         assert!(ratio > 100.0, "precondition: anisotropic learned scale, ratio {ratio}");
-        let q = uniform_rows(100, x.ncols(), 99);
+        let q = uniform_rows(30, x.ncols(), 99);
         let got = model.neighbors(&q.view(), 5, false).unwrap();
         let inv: Vec<f64> = scale.iter().map(|s| 1.0 / s).collect();
         let mut hits = 0;

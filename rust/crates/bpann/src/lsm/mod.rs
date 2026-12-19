@@ -9,53 +9,52 @@ pub mod cell_emit;
 pub mod cell_merge;
 #[cfg(test)]
 mod cell_merge_tests;
-#[cfg(test)]
-mod exact_scan_tests;
-#[cfg(test)]
-mod query_tests;
-#[cfg(test)]
-mod run_reach_tests;
-#[cfg(test)]
-mod run_count_tests;
-#[cfg(test)]
-mod persist_tests;
 pub mod cell_plan;
+pub mod compact;
+pub mod coords;
+pub mod dyadic;
 mod exact;
 mod exact_cols;
+#[cfg(test)]
+mod exact_scan_tests;
 mod gram;
 mod gram_cols;
 mod index_cache;
-mod pinned_index;
-pub mod compact;
-pub mod coords;
-pub mod row_stream;
-pub mod dyadic;
-#[cfg(test)]
-mod merge_probe;
-#[cfg(test)]
-mod path_probe;
 pub mod leaf;
 pub(crate) mod leaf_score;
 mod leaf_simd;
+#[cfg(test)]
+mod merge_probe;
 pub mod node_id;
 pub mod node_ref;
 mod orphans;
 pub mod output;
 pub mod page_range;
 pub mod page_sink;
+#[cfg(test)]
+mod path_probe;
+#[cfg(test)]
+mod persist_tests;
+mod pinned_index;
 pub mod prefetch;
 pub mod profile;
 pub mod quant;
-mod rebuild;
 pub mod query;
+#[cfg(test)]
+mod query_tests;
+mod rebuild;
 mod route;
 pub mod row_batch;
+pub mod row_stream;
 pub mod run;
+#[cfg(test)]
+mod run_count_tests;
+#[cfg(test)]
+mod run_reach_tests;
 pub mod sample_tree;
 pub mod scan;
 pub mod temp_rows;
 pub mod topk;
-
 
 use std::fs;
 use std::path::PathBuf;
@@ -177,8 +176,7 @@ impl LsmKdIndex {
     }
 
     pub fn memory_bytes(&self) -> usize {
-        let l0_bytes =
-            self.l0.len() * (4 + 8 * self.layout.num_dim + 8 * self.layout.num_metrics);
+        let l0_bytes = self.l0.len() * (4 + 8 * self.layout.num_dim + 8 * self.layout.num_metrics);
         let runs_bytes: usize = self
             .all_runs()
             .iter()
@@ -269,7 +267,8 @@ impl LsmKdIndex {
         let level = profile::level_for_rows(self.l0.len());
         let gen_id = self.next_gen;
         self.next_gen += 1;
-        let medium = profile::run_medium(self.l0.len(), self.layout.num_dim, self.layout.num_metrics);
+        let medium =
+            profile::run_medium(self.l0.len(), self.layout.num_dim, self.layout.num_metrics);
         let run = build_run(
             &self.index_dir,
             gen_id,
@@ -288,7 +287,8 @@ impl LsmKdIndex {
         let runs = &self.levels[lvl];
         let merged: usize = runs.iter().map(|r| r.num_rows).sum();
         let on_disk = runs.iter().any(|r| !r.is_in_memory())
-            || profile::run_medium(merged, self.layout.num_dim, self.layout.num_metrics) == page_sink::RunMedium::Disk;
+            || profile::run_medium(merged, self.layout.num_dim, self.layout.num_metrics)
+                == page_sink::RunMedium::Disk;
         profile::merge_runs(on_disk)
     }
 
@@ -301,7 +301,11 @@ impl LsmKdIndex {
             if self.levels[lvl].len() < self.merge_runs(lvl) {
                 continue;
             }
-            if self.compactions.iter().any(|j| j.level == lvl && !j.is_rebuild()) {
+            if self
+                .compactions
+                .iter()
+                .any(|j| j.level == lvl && !j.is_rebuild())
+            {
                 continue;
             }
             let in_runs: Vec<LsmRun> = self.levels[lvl].drain(..).collect();
@@ -411,7 +415,8 @@ impl LsmKdIndex {
         for run in self.levels.iter_mut().flatten() {
             run.persist_to_disk()?;
         }
-        let mut manifest_levels: Vec<Vec<&LsmRun>> = self.levels.iter().map(|lvl| lvl.iter().collect()).collect();
+        let mut manifest_levels: Vec<Vec<&LsmRun>> =
+            self.levels.iter().map(|lvl| lvl.iter().collect()).collect();
         for job in &self.compactions {
             if job.level >= manifest_levels.len() {
                 manifest_levels.resize_with(job.level + 1, Vec::new);

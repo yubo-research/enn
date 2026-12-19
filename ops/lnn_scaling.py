@@ -206,6 +206,14 @@ def experiment_options(grid: bool) -> tuple:
             help="Auto metric learning (LNN vs LNN_unweighted).",
         ),
         click.option(
+            "--backing-store",
+            type=click.Choice(harness.BACKING_STORES),
+            default=DEFAULTS.backing_store,
+            show_default=True,
+            help="Nearest-neighbour index: lsm (default, supports --weighting) or diskann "
+            "(Microsoft DiskANN graph on disk; requires --no-weighting).",
+        ),
+        click.option(
             "--cold-queries/--no-cold-queries",
             default=DEFAULTS.cold_queries,
             show_default=True,

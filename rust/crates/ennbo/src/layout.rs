@@ -1,11 +1,13 @@
 use crate::error::ENNError;
 use crate::metric_auto::MetricLearning;
+use ennbo_bpann::neighbor_index::IndexKind;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnnLayout {
     work_dir: PathBuf,
     weighting: bool,
+    backing_store: IndexKind,
 }
 
 impl EnnLayout {
@@ -19,7 +21,21 @@ impl EnnLayout {
         Ok(Self {
             work_dir,
             weighting,
+            backing_store: IndexKind::Lsm,
         })
+    }
+
+    pub fn with_backing_store(mut self, backing_store: IndexKind) -> Self {
+        self.backing_store = backing_store;
+        self
+    }
+
+    pub fn backing_store(&self) -> IndexKind {
+        self.backing_store
+    }
+
+    pub fn validate(&self) -> Result<(), ENNError> {
+        Ok(self.backing_store.check_metric_learning(self.weighting)?)
     }
 
     pub fn with_weighting(mut self, weighting: bool) -> Self {
@@ -63,6 +79,17 @@ mod tests {
         let layout = EnnLayout::new("rows", false).unwrap().with_weighting(true);
         assert!(layout.weighting());
         assert_eq!(layout.work_dir(), Path::new("rows"));
+    }
+
+    #[test]
+    fn diskann_backing_store_rejects_metric_learning() {
+        let plain = EnnLayout::new("rows", false).unwrap();
+        assert_eq!(plain.backing_store(), IndexKind::Lsm);
+        let diskann = plain.with_backing_store(IndexKind::DiskAnn);
+        assert!(diskann.validate().is_ok());
+        let err = diskann.with_weighting(true).validate().unwrap_err();
+        assert!(err.to_string().contains("does not support metric learning"));
+        assert!(EnnLayout::new("rows", true).unwrap().validate().is_ok());
     }
 
     #[test]

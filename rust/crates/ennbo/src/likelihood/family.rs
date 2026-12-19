@@ -83,10 +83,9 @@ impl TryFrom<FamilyRecord> for Likelihood {
     fn try_from(r: FamilyRecord) -> Result<Self, ENNError> {
         match r {
             FamilyRecord::Gaussian => Ok(Self::Gaussian),
-            FamilyRecord::Censored { lo, hi } => Self::censored(
-                lo.unwrap_or(f64::NEG_INFINITY),
-                hi.unwrap_or(f64::INFINITY),
-            ),
+            FamilyRecord::Censored { lo, hi } => {
+                Self::censored(lo.unwrap_or(f64::NEG_INFINITY), hi.unwrap_or(f64::INFINITY))
+            }
             FamilyRecord::Binomial { num_trials } => Self::binomial(num_trials),
             FamilyRecord::Poisson => Ok(Self::Poisson),
         }
@@ -150,7 +149,8 @@ impl Likelihood {
         match *self {
             Self::Censored { lo, hi } => {
                 let open = lo == f64::NEG_INFINITY && hi == f64::INFINITY;
-                let bad_side = lo.is_nan() || hi.is_nan() || lo == f64::INFINITY || hi == f64::NEG_INFINITY;
+                let bad_side =
+                    lo.is_nan() || hi.is_nan() || lo == f64::INFINITY || hi == f64::NEG_INFINITY;
                 if open || bad_side || lo >= hi {
                     return Err(ENNError::InvalidParameter(format!(
                         "Censored bounds must satisfy lo < hi with at most one infinite side, \
@@ -176,7 +176,10 @@ impl Likelihood {
 
     pub fn rescaled(self, scale: f64) -> Self {
         match self {
-            Self::Censored { lo, hi } => Self::Censored { lo: lo / scale, hi: hi / scale },
+            Self::Censored { lo, hi } => Self::Censored {
+                lo: lo / scale,
+                hi: hi / scale,
+            },
             other => other,
         }
     }

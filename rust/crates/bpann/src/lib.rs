@@ -1,17 +1,19 @@
 pub mod bpann_backend;
+pub mod diskann_graph;
 pub mod distance;
 pub mod error;
 pub mod fd_limit;
 pub mod heap;
+pub mod io_pacer;
 pub mod lsm;
 pub mod metric;
 pub mod mmap_store;
+pub mod neighbor_index;
 pub mod observation;
 pub mod ordered;
 pub mod page;
 pub mod store_file;
 pub mod tuning;
-pub mod io_pacer;
 
 pub use bpann_backend::{BpannBackend, PAPER_TEX_PATH};
 pub use error::BpannError;
@@ -27,9 +29,9 @@ mod acceptance_tests {
     use super::*;
     use crate::distance::row_sq_l2;
     use ndarray::{array, Array1, Array2};
+    use rand::rngs::ChaCha8Rng;
     use rand::RngExt;
     use rand::SeedableRng;
-    use rand::rngs::ChaCha8Rng;
     use std::fs;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -151,8 +153,7 @@ mod acceptance_tests {
     fn test_search_returns_correct_shapes() {
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(32, 8, 1);
-        let mut b = BpannBackend::new(dir.path().to_path_buf(), x, y, None)
-            .unwrap();
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x, y, None).unwrap();
         b.ensure_index_sync().unwrap();
         let queries = Array2::zeros((3, 8));
         let (d, i) = b.search(&queries.view(), 5, false).unwrap();
@@ -181,13 +182,7 @@ mod acceptance_tests {
     fn test_search_single_query_matches_brute_force_small_n() {
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(64, 8, 3);
-        let mut b = BpannBackend::new(
-            dir.path().to_path_buf(),
-            x.clone(),
-            y,
-            None,
-        )
-        .unwrap();
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x.clone(), y, None).unwrap();
         b.ensure_index_sync().unwrap();
         let q = x.row(0).to_owned();
         let (d, idx) = b
@@ -289,13 +284,7 @@ mod acceptance_tests {
     fn test_search_batch_matches_rowwise() {
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(48, 6, 11);
-        let mut b = BpannBackend::new(
-            dir.path().to_path_buf(),
-            x.clone(),
-            y,
-            None,
-        )
-        .unwrap();
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x.clone(), y, None).unwrap();
         b.ensure_index_sync().unwrap();
         let batch = x.slice(ndarray::s![0..3, ..]).to_owned();
         let (bd, bi) = b.search(&batch.view(), 5, false).unwrap();
@@ -398,13 +387,7 @@ mod acceptance_tests {
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(16, 4, 5);
         let scale = array![2.0, 1.0, 4.0, 2.0];
-        let mut b = BpannBackend::new(
-            dir.path().to_path_buf(),
-            x.clone(),
-            y,
-            None,
-        )
-        .unwrap();
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x.clone(), y, None).unwrap();
         b.rescale_metric(&scale).unwrap();
         b.ensure_index_sync().unwrap();
         let q = x.row(0);
@@ -541,8 +524,7 @@ mod acceptance_tests {
     #[test]
     fn test_append_indexes_every_row_immediately() {
         let dir = TempDir::new().unwrap();
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap();
+        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
         let x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
         let y = array![[0.0], [1.0], [2.0], [3.0]];
         b.append_rows(&x.view(), &y.view(), None).unwrap();
@@ -553,13 +535,12 @@ mod acceptance_tests {
     #[test]
     fn ensure_index_sync_in_place_drains_pending_and_is_idempotent() {
         let dir = TempDir::new().unwrap();
-        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-            .unwrap();
+        let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
         let x = Array2::from_shape_fn((6, 2), |(i, j)| (i + j) as f64);
         let y = Array2::from_shape_fn((6, 1), |(i, _)| i as f64);
         b.append_rows(&x.view(), &y.view(), None).unwrap();
         assert_eq!(b.pending_rows(), 0);
-        b.mark_index_stale();
+        b.mark_index_stale().unwrap();
         assert_eq!(b.pending_rows(), 6);
         assert_eq!(b.indexed_rows(), 0);
         b.ensure_index_sync().unwrap();
@@ -573,24 +554,19 @@ mod acceptance_tests {
 
     #[test]
     fn fuzz_append_batch_indexes_every_row_all_seeds() {
-        use rand::{RngExt, SeedableRng};
         use rand::rngs::ChaCha8Rng;
+        use rand::{RngExt, SeedableRng};
         let seed = 0x4841_5244_u64;
         println!("fuzz_append_batch_indexes_every_row_all_seeds seed={seed}");
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
         for trial in 0..16 {
             let batch = rng.random_range(1usize..=13);
             let dir = TempDir::new().unwrap();
-            let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1)
-                .unwrap();
+            let mut b = BpannBackend::new_empty(dir.path().to_path_buf(), 2, 1).unwrap();
             let x = Array2::from_shape_fn((batch, 2), |(i, j)| ((trial + i) + j) as f64);
             let y = Array2::from_shape_fn((batch, 1), |(i, _)| i as f64);
             b.append_rows(&x.view(), &y.view(), None).unwrap();
-            assert_eq!(
-                b.pending_rows(),
-                0,
-                "trial={trial} batch={batch}"
-            );
+            assert_eq!(b.pending_rows(), 0, "trial={trial} batch={batch}");
             assert_eq!(b.indexed_rows(), batch, "trial={trial}");
         }
     }
@@ -607,7 +583,10 @@ mod acceptance_tests {
         let mem1 = b.index_memory_bytes();
         // Small LNN runs live in memory (`profile::MEMORY_RUN_ROWS`); they may cost at most twice the raw x+y bytes.
         assert!(mem1 >= mem0);
-        assert!(mem1 <= 2 * 100 * (8 + 1) * 8, "index memory {mem1} for 100 rows");
+        assert!(
+            mem1 <= 2 * 100 * (8 + 1) * 8,
+            "index memory {mem1} for 100 rows"
+        );
     }
 
     #[test]
@@ -709,13 +688,7 @@ mod acceptance_tests {
         let d = 32usize;
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(n, d, 42);
-        let mut b = BpannBackend::new(
-            dir.path().to_path_buf(),
-            x.clone(),
-            y,
-            None,
-        )
-        .unwrap();
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x.clone(), y, None).unwrap();
         b.ensure_index_sync().unwrap();
         let (d_out, i_out) = b
             .search(&x.slice(ndarray::s![0..1, ..]), 10.min(n), false)
@@ -738,13 +711,7 @@ mod acceptance_tests {
         let d = 32usize;
         let dir = TempDir::new().unwrap();
         let (x, y) = synthetic_train(n, d, 42);
-        let mut b = BpannBackend::new(
-            dir.path().to_path_buf(),
-            x.clone(),
-            y,
-            None,
-        )
-        .unwrap();
+        let mut b = BpannBackend::new(dir.path().to_path_buf(), x.clone(), y, None).unwrap();
         b.ensure_index_sync().unwrap();
         let mut hits = 0usize;
         for i in 0..3 {

@@ -5,10 +5,10 @@ use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
-use crate::lsm::LsmKdIndex;
-use crate::mmap_store::MmapColumnStore;
-use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 use crate::io_pacer::IoPacer;
+use crate::mmap_store::MmapColumnStore;
+use crate::neighbor_index::{IndexKind, NeighborIndex};
+use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
 mod open;
 
@@ -28,7 +28,7 @@ pub struct BpannBackend {
     pub(crate) num_dim: usize,
     num_metrics: usize,
     pub(crate) metric: ScaledMetric,
-    pub(crate) lsm: LsmKdIndex,
+    pub(crate) index: NeighborIndex,
     rows_since_release: usize,
     unpersisted_changes: bool,
     num_obs_counter: obs::NumObsCounter,
@@ -43,7 +43,9 @@ impl BpannBackend {
     }
 
     pub fn with_search_scope(mut self, scope: crate::lsm::profile::SearchScope) -> Self {
-        self.lsm.set_search_scope(scope);
+        if let Some(lsm) = self.index.lsm_mut() {
+            lsm.set_search_scope(scope);
+        }
         self
     }
 
@@ -77,17 +79,18 @@ impl BpannBackend {
         }
     }
 
-    pub fn mark_index_stale(&mut self) {
-        self.reset_index();
+    pub fn mark_index_stale(&mut self) -> Result<(), BpannError> {
+        self.index.reset()?;
+        self.unpersisted_changes = true;
+        Ok(())
     }
 
-    fn reset_index(&mut self) {
-        self.lsm.reset();
-        self.unpersisted_changes = true;
+    pub fn index_kind(&self) -> IndexKind {
+        self.index.kind()
     }
 
     pub fn indexed_rows(&self) -> usize {
-        self.lsm.indexed_rows()
+        self.index.indexed_rows()
     }
 
     pub fn append_row(
@@ -144,12 +147,8 @@ impl BpannBackend {
     fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
         let end = self.len();
         let x_rows_inserted = end.saturating_sub(self.indexed_rows());
-        self.lsm.sync_from_stores(
-            &self.train_x,
-            &self.train_y,
-            &self.metric,
-            end,
-        )?;
+        self.index
+            .sync_from_stores((&self.train_x, &self.train_y), &self.metric, end)?;
         self.rows_since_release += x_rows_inserted;
         let byte_rows = (RELEASE_AFTER_APPENDED_BYTES / self.mapped_row_bytes().max(1)).max(1);
         let release_rows = RELEASE_AFTER_APPENDED_ROWS.min(byte_rows);
@@ -194,7 +193,7 @@ impl BpannBackend {
             return Ok(());
         }
         self.insert_unindexed_rows()?;
-        self.lsm.persist()?;
+        self.index.persist()?;
         obs::bpann_write_metadata(
             &self.work_dir,
             self.train_x.nrows,
@@ -221,9 +220,8 @@ impl BpannBackend {
         search_k: usize,
         exclude_nearest: bool,
     ) -> Result<crate::lsm::query::SearchWithYResult, BpannError> {
-        self.lsm.search_trimmed(
-            &self.train_x,
-            &self.train_y,
+        self.index.search_trimmed(
+            (&self.train_x, &self.train_y),
             queries,
             search_k,
             exclude_nearest,
@@ -255,7 +253,7 @@ impl BpannBackend {
     }
 
     pub fn index_memory_bytes(&self) -> usize {
-        self.lsm.memory_bytes()
+        self.index.memory_bytes()
     }
 }
 

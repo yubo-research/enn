@@ -265,35 +265,67 @@ fn fit_above_the_probe_cap_still_finds_a_pure_interaction() {
 
 // A full reservoir where two of four inputs matter: the learned metric cuts posterior error
 // by about half, yet its LOO gain is only ~0.1-0.2 nats/row. The 3-SE switching gate must
-// still adopt it, which needs the SE taken over enough scored rows.
+// still adopt it, which needs the SE taken over enough scored rows. One test per seed keeps
+// each test well inside the suite's per-test time limit.
+fn full_reservoir_uses_learned(
+    seed: u64,
+    f: impl Fn(&[f64], &mut StdRng) -> Vec<f64>,
+) -> (bool, String) {
+    let s = data(AUTO_RESERVOIR_CAPACITY, 4, 1, seed, f);
+    let mut metric = AutoMetric::new(s.d, 1, vec![], 0).unwrap();
+    metric.observe(&s.x, &s.y, s.n).unwrap();
+    let snap = metric.snapshot();
+    assert!(
+        snap.method.is_some(),
+        "seed {seed}: the full reservoir was never fitted"
+    );
+    let detail = format!(
+        "seed {seed}: gain {:?} se {:?}",
+        snap.heldout_gain, snap.gain_se
+    );
+    (snap.uses_learned, detail)
+}
+
+fn assert_adopts_a_metric_that_clearly_helps(seed: u64) {
+    let (learned, detail) = full_reservoir_uses_learned(100 + seed, |r, rng| {
+        vec![(5.0 * r[0]).sin() + r[1] + 0.1 * noise(rng)]
+    });
+    assert!(learned, "learned metric rejected: {detail}");
+}
+
 #[test]
-fn a_full_reservoir_adopts_a_metric_that_clearly_helps() {
-    let rejected: Vec<String> = (1..4)
-        .filter_map(|seed| {
-            let s = data(AUTO_RESERVOIR_CAPACITY, 4, 1, 100 + seed, |r, rng| {
-                vec![(5.0 * r[0]).sin() + r[1] + 0.1 * noise(rng)]
-            });
-            let mut metric = AutoMetric::new(s.d, 1, vec![], 0).unwrap();
-            metric.observe(&s.x, &s.y, s.n).unwrap();
-            let snap = metric.snapshot();
-            (!snap.uses_learned).then(|| format!("seed {seed}: gain {:?} se {:?}", snap.heldout_gain, snap.gain_se))
-        })
-        .collect();
-    assert!(rejected.is_empty(), "learned metric rejected: {rejected:?}");
+fn a_full_reservoir_adopts_a_metric_that_clearly_helps_seed_1() {
+    assert_adopts_a_metric_that_clearly_helps(1);
+}
+
+#[test]
+fn a_full_reservoir_adopts_a_metric_that_clearly_helps_seed_2() {
+    assert_adopts_a_metric_that_clearly_helps(2);
+}
+
+#[test]
+fn a_full_reservoir_adopts_a_metric_that_clearly_helps_seed_3() {
+    assert_adopts_a_metric_that_clearly_helps(3);
 }
 
 // The other side of the same gate: when y is noise, no metric helps, so a fresh metric must
 // stay uniform however the gain estimate is refined.
+fn assert_noise_keeps_the_uniform_metric(seed: u64) {
+    let (learned, detail) = full_reservoir_uses_learned(200 + seed, |_, rng| vec![noise(rng)]);
+    assert!(!learned, "learned metric adopted on noise: {detail}");
+}
+
 #[test]
-fn a_full_reservoir_of_noise_keeps_the_uniform_metric() {
-    let adopted: Vec<String> = (0..3)
-        .filter_map(|seed| {
-            let s = data(AUTO_RESERVOIR_CAPACITY, 4, 1, 200 + seed, |_, rng| vec![noise(rng)]);
-            let mut metric = AutoMetric::new(s.d, 1, vec![], 0).unwrap();
-            metric.observe(&s.x, &s.y, s.n).unwrap();
-            let snap = metric.snapshot();
-            snap.uses_learned.then(|| format!("seed {seed}: gain {:?} se {:?}", snap.heldout_gain, snap.gain_se))
-        })
-        .collect();
-    assert!(adopted.is_empty(), "learned metric adopted on noise: {adopted:?}");
+fn a_full_reservoir_of_noise_keeps_the_uniform_metric_seed_0() {
+    assert_noise_keeps_the_uniform_metric(0);
+}
+
+#[test]
+fn a_full_reservoir_of_noise_keeps_the_uniform_metric_seed_1() {
+    assert_noise_keeps_the_uniform_metric(1);
+}
+
+#[test]
+fn a_full_reservoir_of_noise_keeps_the_uniform_metric_seed_2() {
+    assert_noise_keeps_the_uniform_metric(2);
 }

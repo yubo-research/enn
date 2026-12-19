@@ -330,12 +330,24 @@ pub(crate) fn get_neighbor_data(
         index_search_with_y(model, x, search_k as i32, exclude_nearest)?;
     let selected = select_neighbors(candidates_from_search(&dist2s.view(), &idx.view()), k, false);
     let full_k = idx.ncols();
+    let first_row_position_of_id: Vec<std::collections::HashMap<i64, usize>> = match &y_inline {
+        Some(_) => idx
+            .rows()
+            .into_iter()
+            .map(|row| {
+                let mut at = std::collections::HashMap::with_capacity(row.len());
+                for (pos, &t) in row.iter().enumerate() {
+                    at.entry(t).or_insert(pos);
+                }
+                at
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     neighbor_data_from_selection(selected, model.num_metrics(), |q, i| match &y_inline {
         Some(y_arr) => {
-            let pos = idx
-                .row(q)
-                .iter()
-                .position(|&t| t == i as i64)
+            let pos = *first_row_position_of_id[q]
+                .get(&(i as i64))
                 .expect("selected neighbor comes from this query's search row");
             Ok(y_arr.row(q * full_k + pos).to_owned())
         }

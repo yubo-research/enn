@@ -359,21 +359,15 @@ mod tests {
     #[test]
     fn configure_updates_growth_seed_and_capacity_before_replacement() {
         let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
-        metric
-            .configure(Some(3.0), Some(7), Some(4))
-            .unwrap();
+        metric.configure(Some(3.0), Some(7), Some(4)).unwrap();
         assert_eq!(metric.refit_growth, 3.0);
         assert_eq!(metric.seed(), 7);
         assert_eq!(metric.capacity(), 4);
-        assert!(metric
-            .configure(Some(3.0), Some(7), Some(0))
-            .is_err());
+        assert!(metric.configure(Some(3.0), Some(7), Some(0)).is_err());
         metric
             .observe(&[0.0, 1.0, 0.2, 0.3], &[0.0, 1.0], 2)
             .unwrap();
-        assert!(metric
-            .configure(Some(3.0), Some(7), Some(1))
-            .is_err());
+        assert!(metric.configure(Some(3.0), Some(7), Some(1)).is_err());
     }
 
     #[test]
@@ -399,11 +393,16 @@ mod tests {
     #[test]
     fn refit_time_accumulates_only_when_a_refit_runs() {
         let n = 300;
-        let x: Vec<f64> = (0..n * 2).map(|i| ((i * 7919) % 1000) as f64 / 1000.0).collect();
+        let x: Vec<f64> = (0..n * 2)
+            .map(|i| ((i * 7919) % 1000) as f64 / 1000.0)
+            .collect();
         let y: Vec<f64> = (0..n).map(|i| x[2 * i]).collect();
         let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
         metric.observe(&x[..20], &y[..10], 10).unwrap();
-        assert_eq!((metric.counters.num_refits, metric.snapshot().refit_seconds), (0, 0.0));
+        assert_eq!(
+            (metric.counters.num_refits, metric.snapshot().refit_seconds),
+            (0, 0.0)
+        );
         metric.observe(&x, &y, n).unwrap();
         assert_eq!(metric.counters.num_refits, 1);
         let spent = metric.snapshot().refit_seconds;
@@ -498,11 +497,23 @@ mod tests {
         metric.configure(None, None, Some(200)).unwrap();
         let (x, y) = one_axis_stream(300, 0);
         for i in 0..300 {
-            metric.rows.push_row(&x[3 * i..3 * i + 3], &y[i..i + 1]).unwrap();
+            metric
+                .rows
+                .push_row(&x[3 * i..3 * i + 3], &y[i..i + 1])
+                .unwrap();
         }
         metric.learned = learned;
         metric.prev_fit = Some(prev);
-        let fit = auto_fit(&metric.rows.x().unwrap(), 200, 3, metric.rows.y(), 1, AUTO_K, &[]).unwrap();
+        let fit = auto_fit(
+            &metric.rows.x().unwrap(),
+            200,
+            3,
+            metric.rows.y(),
+            1,
+            AUTO_K,
+            &[],
+        )
+        .unwrap();
         (metric, fit)
     }
 
@@ -581,7 +592,9 @@ mod tests {
                 x[i * d + j] = v;
             }
         }
-        let y: Vec<f64> = (0..n).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        let y: Vec<f64> = (0..n)
+            .map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+            .collect();
         let (w, gain, se) = auto_weights_with_error(&x, n, d, &y, 1, 10, &[]).unwrap();
         assert!(w.iter().all(|&v| v == w[0]));
         assert_eq!((gain, se), (0.0, 0.0));

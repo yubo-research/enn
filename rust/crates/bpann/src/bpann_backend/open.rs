@@ -8,6 +8,7 @@ use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
+use crate::neighbor_index::{IndexKind, NeighborIndex};
 use crate::observation::{self as obs, INDEX_BACKEND};
 
 impl BpannBackend {
@@ -17,15 +18,28 @@ impl BpannBackend {
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
     ) -> Result<Self, BpannError> {
-        Self::open_stores(work_dir, train_x, train_y, train_yvar)?.finish_open()
+        Self::new_with_index(work_dir, train_x, train_y, train_yvar, None)
+    }
+
+    pub fn new_with_index(
+        work_dir: PathBuf,
+        train_x: Array2<f64>,
+        train_y: Array2<f64>,
+        train_yvar: Option<Array2<f64>>,
+        index: Option<IndexKind>,
+    ) -> Result<Self, BpannError> {
+        Self::open_stores(work_dir, (train_x, train_y, train_yvar), index)?.finish_open()
     }
 
     pub fn reopen(work_dir: PathBuf) -> Result<Self, BpannError> {
         let (num_dim, num_metrics) = read_reopen_metadata(&work_dir)?;
         let mut backend = Self::open_stores(
             work_dir,
-            Array2::zeros((0, num_dim)),
-            Array2::zeros((0, num_metrics)),
+            (
+                Array2::zeros((0, num_dim)),
+                Array2::zeros((0, num_metrics)),
+                None,
+            ),
             None,
         )?;
         backend.load_metric_marker()?;
@@ -34,9 +48,8 @@ impl BpannBackend {
 
     fn open_stores(
         work_dir: PathBuf,
-        train_x: Array2<f64>,
-        train_y: Array2<f64>,
-        train_yvar: Option<Array2<f64>>,
+        (train_x, train_y, train_yvar): (Array2<f64>, Array2<f64>, Option<Array2<f64>>),
+        requested: Option<IndexKind>,
     ) -> Result<Self, BpannError> {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
         crate::heap::bound_heap_retention();
@@ -59,6 +72,10 @@ impl BpannBackend {
             num_metrics,
             known_nrows,
         )?;
+        let kind = IndexKind::resolve(&work_dir, requested, train_x_store.nrows > 0)?;
+        if kind != IndexKind::Lsm {
+            kind.record(&work_dir)?;
+        }
         if train_x_store.nrows > 0 && train_x.nrows() > 0 {
             return Err(BpannError::InvalidParameter(format!(
                 "work_dir already has {} persisted rows; refusing to ignore nonempty train_x/train_y (nrows={}). Reopen with empty arrays to resume, or use a fresh work_dir",
@@ -81,8 +98,13 @@ impl BpannBackend {
 
         let n = train_x_store.nrows;
         let index_dir = work_dir.join("index");
-        let lsm = open_lsm_index(index_dir, num_dim, num_metrics, n)?;
-        let indexed_rows = lsm.indexed_rows().min(n);
+        let index = match kind {
+            IndexKind::Lsm => {
+                NeighborIndex::lsm_index(open_lsm_index(index_dir, num_dim, num_metrics, n)?)
+            }
+            IndexKind::DiskAnn => NeighborIndex::open_diskann(&work_dir, num_dim, n)?,
+        };
+        let indexed_rows = index.indexed_rows().min(n);
         Ok(Self {
             work_dir,
             train_x: train_x_store,
@@ -91,7 +113,7 @@ impl BpannBackend {
             num_dim,
             num_metrics,
             metric: ScaledMetric::unscaled(num_dim),
-            lsm,
+            index,
             rows_since_release: 0,
             unpersisted_changes: indexed_rows < n,
             num_obs_counter,

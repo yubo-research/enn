@@ -136,8 +136,12 @@ impl ENNDistribution {
 
     pub(crate) fn assign_batch_entry(&mut self, entry: usize, value: &Self) {
         self.f.index_axis_mut(Axis(0), entry).assign(&value.f);
-        self.s_epi.index_axis_mut(Axis(0), entry).assign(&value.s_epi);
-        self.s_ale.index_axis_mut(Axis(0), entry).assign(&value.s_ale);
+        self.s_epi
+            .index_axis_mut(Axis(0), entry)
+            .assign(&value.s_epi);
+        self.s_ale
+            .index_axis_mut(Axis(0), entry)
+            .assign(&value.s_ale);
     }
 
     pub(crate) fn rescaled_closed_form(&self, scale: &[f64]) -> Self {

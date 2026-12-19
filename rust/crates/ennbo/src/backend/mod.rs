@@ -51,8 +51,7 @@ impl EnnBackend {
     }
 
     pub fn mark_index_stale(&self) -> Result<(), ENNError> {
-        self.write()?.mark_index_stale();
-        Ok(())
+        Ok(self.write()?.mark_index_stale()?)
     }
 
     pub fn has_yvar(&self) -> bool {
@@ -85,7 +84,10 @@ impl EnnBackend {
     }
 
     pub fn metric_scale(&self) -> Result<Option<Array1<f64>>, ENNError> {
-        Ok(self.read()?.metric_scale().map(|s| Array1::from(s.to_vec())))
+        Ok(self
+            .read()?
+            .metric_scale()
+            .map(|s| Array1::from(s.to_vec())))
     }
 
     pub fn set_metric_scale(&self, x_scale: &Array1<f64>) -> Result<(), ENNError> {
@@ -187,6 +189,12 @@ impl EnnBackend {
     }
 }
 
+pub fn backend_index_kind(
+    backend: &EnnBackend,
+) -> Result<ennbo_bpann::neighbor_index::IndexKind, ENNError> {
+    Ok(backend.read()?.index_kind())
+}
+
 impl Drop for EnnBackend {
     fn drop(&mut self) {
         if let Err(e) = self.persist_index_to_disk() {
@@ -203,8 +211,7 @@ mod backend_tests {
     fn two_row_backend(dir: &tempfile::TempDir) -> EnnBackend {
         EnnBackend::new_disk(
             dir.path().to_path_buf(),
-            array![[0.0, 0.0], [1.0, 0.0]],
-            array![[0.0], [1.0]],
+            (array![[0.0, 0.0], [1.0, 0.0]], array![[0.0], [1.0]], None),
             None,
         )
         .unwrap()
@@ -223,7 +230,9 @@ mod backend_tests {
             .unwrap();
         assert_eq!(idx[[0, 0]], 0);
         assert!(backend.search(&array![[0.1]].view(), 1, false).is_err());
-        assert!(backend.search(&array![[0.1, 0.2]].view(), 0, false).is_err());
+        assert!(backend
+            .search(&array![[0.1, 0.2]].view(), 0, false)
+            .is_err());
         let (_, near, _) = backend
             .search_with_y(&array![[0.9, 0.0]].view(), 1, false)
             .unwrap();
@@ -242,7 +251,11 @@ mod backend_tests {
         let dir = tempfile::TempDir::new().unwrap();
         let backend = EnnBackend::new_empty_disk(dir.path().to_path_buf(), 2, 1).unwrap();
         backend
-            .append_rows(&array![[0.0, 0.0], [1.0, 1.0]].view(), &array![[1.0], [2.0]].view(), None)
+            .append_rows(
+                &array![[0.0, 0.0], [1.0, 1.0]].view(),
+                &array![[1.0], [2.0]].view(),
+                None,
+            )
             .unwrap();
         assert_eq!(backend.pending_rows().unwrap(), 0);
         assert_eq!(backend.indexed_rows().unwrap(), 2);

@@ -32,6 +32,10 @@ class _EnnRustView:
         return ENNMetricLearning.NONE
 
     @property
+    def backing_store(self) -> str:
+        return str(self._rust_model.backing_store)
+
+    @property
     def weighting(self) -> bool:
         return bool(self._rust_model.weighting)
 
@@ -88,6 +92,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
         work_dir: str | os.PathLike[str],
         weighting: bool = False,
         families: FamilyLike | Sequence[FamilyLike] | None = None,
+        backing_store: str = "lsm",
     ) -> None:
         from .likelihood import resolve_specs
 
@@ -102,6 +107,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
             "train_yvar": train_yvar,
             "weighting": weighting,
             "tied_dims": groups,
+            "backing_store": backing_store,
         }
         if specs is not None:
             rust_kwargs["families"] = specs

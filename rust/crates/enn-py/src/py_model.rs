@@ -1,7 +1,5 @@
 use ennbo::traits::PosteriorComputation;
-use numpy::{
-    IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArrayDyn,
-};
+use numpy::{IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -52,7 +50,8 @@ pub struct PyEpistemicNearestNeighbors {
 #[pymethods]
 impl PyEpistemicNearestNeighbors {
     #[new]
-    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, families=None, tied_dims=None))]
+    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, families=None, tied_dims=None, backing_store="lsm"))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         train_x: PyReadonlyArrayDyn<f64>,
         train_y: PyReadonlyArrayDyn<f64>,
@@ -61,11 +60,15 @@ impl PyEpistemicNearestNeighbors {
         weighting: bool,
         families: Option<Vec<FamilySpec>>,
         tied_dims: Option<Vec<Vec<usize>>>,
+        backing_store: &str,
     ) -> PyResult<Self> {
         let train_x = owned_matrix("train_x", &train_x)?;
         let train_y = owned_matrix("train_y", &train_y)?;
+        let store = ennbo::BackingStore::parse(backing_store)
+            .map_err(|e| crate::py_args::enn_err(e.into()))?;
         let layout = ennbo::EnnLayout::new(work_dir, weighting)
-            .map_err(crate::py_args::enn_err)?;
+            .map_err(crate::py_args::enn_err)?
+            .with_backing_store(store);
         let families = families_from_specs(families)?;
         let train_yvar = train_yvar
             .as_ref()
@@ -85,8 +88,8 @@ impl PyEpistemicNearestNeighbors {
 
     #[staticmethod]
     fn open(work_dir: &str) -> PyResult<Self> {
-        let inner = ennbo::EpistemicNearestNeighbors::open(work_dir)
-            .map_err(crate::py_args::enn_err)?;
+        let inner =
+            ennbo::EpistemicNearestNeighbors::open(work_dir).map_err(crate::py_args::enn_err)?;
         Ok(Self { inner })
     }
 
@@ -193,7 +196,9 @@ impl PyEpistemicNearestNeighbors {
             .map_err(crate::py_args::enn_err)?;
         Ok((
             draws.into_dyn().into_pyarray(py),
-            ennbo::idx_nested_to_array2(&idx).into_dyn().into_pyarray(py),
+            ennbo::idx_nested_to_array2(&idx)
+                .into_dyn()
+                .into_pyarray(py),
         ))
     }
 
@@ -209,7 +214,10 @@ impl PyEpistemicNearestNeighbors {
         yvar_whatif: Option<PyReadonlyArrayDyn<f64>>,
     ) -> PyResult<PyENNDistribution> {
         let flags = py_posterior_flags(exclude_nearest);
-        let yvar_whatif = yvar_whatif.as_ref().map(|v| matrix_view("yvar_whatif", v)).transpose()?;
+        let yvar_whatif = yvar_whatif
+            .as_ref()
+            .map(|v| matrix_view("yvar_whatif", v))
+            .transpose()?;
         let out = self
             .inner
             .conditional_posterior(
@@ -238,7 +246,10 @@ impl PyEpistemicNearestNeighbors {
         yvar_whatif: Option<PyReadonlyArrayDyn<f64>>,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<i64>>)> {
         let flags = py_posterior_flags(exclude_nearest);
-        let yvar_whatif = yvar_whatif.as_ref().map(|v| matrix_view("yvar_whatif", v)).transpose()?;
+        let yvar_whatif = yvar_whatif
+            .as_ref()
+            .map(|v| matrix_view("yvar_whatif", v))
+            .transpose()?;
         let (draws, idx) = self
             .inner
             .conditional_posterior_function_draw(
@@ -253,7 +264,9 @@ impl PyEpistemicNearestNeighbors {
             .map_err(crate::py_args::enn_err)?;
         Ok((
             draws.into_dyn().into_pyarray(py),
-            ennbo::idx_nested_to_array2(&idx).into_dyn().into_pyarray(py),
+            ennbo::idx_nested_to_array2(&idx)
+                .into_dyn()
+                .into_pyarray(py),
         ))
     }
 
@@ -324,6 +337,11 @@ impl PyEpistemicNearestNeighbors {
     #[getter]
     fn num_dim(&self) -> usize {
         self.inner.num_dim()
+    }
+
+    #[getter]
+    fn backing_store(&self) -> &'static str {
+        self.inner.layout().backing_store().name()
     }
 
     #[getter]

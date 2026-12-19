@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+use ennbo_bpann::neighbor_index::IndexKind;
 use ennbo_bpann::BpannBackend;
 use ndarray::Array2;
 
@@ -21,9 +22,8 @@ impl EnnBackend {
 
     pub fn new_disk(
         work_dir: PathBuf,
-        train_x: Array2<f64>,
-        train_y: Array2<f64>,
-        train_yvar: Option<Array2<f64>>,
+        (train_x, train_y, train_yvar): (Array2<f64>, Array2<f64>, Option<Array2<f64>>),
+        backing_store: Option<IndexKind>,
     ) -> Result<Self, ENNError> {
         install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
         let reopen = train_x.nrows() == 0
@@ -32,7 +32,7 @@ impl EnnBackend {
         let store = if reopen {
             BpannBackend::reopen(work_dir)?
         } else {
-            BpannBackend::new(work_dir, train_x, train_y, train_yvar)?
+            BpannBackend::new_with_index(work_dir, train_x, train_y, train_yvar, backing_store)?
         };
         Ok(Self::from_store(store))
     }
@@ -63,15 +63,21 @@ mod tests {
         let path = dir.path().to_path_buf();
         let fresh = EnnBackend::new_disk(
             path.clone(),
-            array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
-            array![[0.0, 1.0], [1.0, 2.0], [1.0, 3.0]],
+            (
+                array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                array![[0.0, 1.0], [1.0, 2.0], [1.0, 3.0]],
+                None,
+            ),
             None,
         )
         .expect("fresh");
         drop(fresh);
-        let reopened =
-            EnnBackend::new_disk(path, Array2::zeros((0, 2)), Array2::zeros((0, 1)), None)
-                .expect("reopen");
+        let reopened = EnnBackend::new_disk(
+            path,
+            (Array2::zeros((0, 2)), Array2::zeros((0, 1)), None),
+            None,
+        )
+        .expect("reopen");
         assert_eq!((reopened.len(), reopened.num_metrics()), (3, 2));
     }
 

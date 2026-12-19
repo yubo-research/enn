@@ -54,9 +54,9 @@ pub mod incumbent_tracker;
 #[allow(missing_docs)]
 pub mod layout;
 
+pub mod likelihood;
 #[allow(missing_docs)]
 pub mod link_search;
-pub mod likelihood;
 #[allow(missing_docs)]
 pub mod metric_auto;
 pub mod metric_candidates;
@@ -160,11 +160,14 @@ pub use config::OptimizerRuleSet;
 pub use config::SurrogateConfig;
 pub use config::DEFAULT_UCB_BETA;
 pub use config_builder::TurboEnnBuilder;
+pub use distribution::ENNDistribution;
+pub use distribution::ENNNormal;
 pub use draw::Candidates;
 pub use draw::ConditionalPosteriorDrawInternals;
 pub use draw::DrawInternals;
 pub use draw::NeighborData;
 pub use enn_overrides::EnnOverrides;
+pub use ennbo_bpann::neighbor_index::IndexKind as BackingStore;
 pub use error::ENNError;
 pub use error::EPS_VAR;
 pub use file_config::default_config_path;
@@ -183,6 +186,8 @@ pub use hash::normal_hash_splitmix;
 pub use hypervolume::hypervolume_2d_max;
 pub use incumbent_tracker::IncrementalIncumbentTracker;
 pub use layout::EnnLayout;
+pub use likelihood::Likelihood;
+pub use likelihood::Uncertainty;
 pub use model::EnnIndexAccess;
 pub use model::EnnRowAccess;
 pub use model::EpistemicNearestNeighbors;
@@ -199,10 +204,6 @@ pub use optimizer_factory::create_optimizer_enn;
 pub use optimizer_factory::create_optimizer_enn_with_overrides;
 pub use optimizer_factory::create_optimizer_lhd;
 pub use optimizer_factory::create_optimizer_zero;
-pub use distribution::ENNDistribution;
-pub use distribution::ENNNormal;
-pub use likelihood::Likelihood;
-pub use likelihood::Uncertainty;
 pub use params::ENNParams;
 pub use params::ParamsError;
 pub use params::PosteriorFlags;

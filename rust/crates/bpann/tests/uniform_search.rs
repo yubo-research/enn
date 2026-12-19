@@ -50,7 +50,7 @@ fn self_exclusion_and_duplicate_ties_use_original_precision() {
     .unwrap();
     let (_, ids) = backend.search(&array![[1.0]].view(), 3, true).unwrap();
     assert_eq!(ids.row(0).to_vec(), vec![1, 2, 3]);
-    backend.mark_index_stale();
+    backend.mark_index_stale().unwrap();
     let (_, pending) = backend.search(&array![[1.0]].view(), 3, true).unwrap();
     assert_eq!(pending, ids);
 }

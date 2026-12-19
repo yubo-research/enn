@@ -31,6 +31,7 @@ impl BpannBackend {
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
+        self.index_kind().check_metric_learning(true)?;
         self.validate_metric_scale(x_scale)?;
         self.write_metric_marker(x_scale.as_slice().unwrap())?;
         self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
@@ -53,11 +54,16 @@ impl BpannBackend {
     }
 
     pub fn rebuild_stale_index(&mut self) -> Result<(), BpannError> {
-        self.lsm.rebuild_stale_runs(self.metric.inv_scale())
+        match self.index.lsm_mut() {
+            Some(lsm) => lsm.rebuild_stale_runs(self.metric.inv_scale()),
+            None => Ok(()),
+        }
     }
 
     pub fn stale_index_rows(&self) -> usize {
-        self.lsm.stale_rows(&self.metric)
+        self.index
+            .lsm()
+            .map_or(0, |lsm| lsm.stale_rows(&self.metric))
     }
 }
 

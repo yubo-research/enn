@@ -90,7 +90,7 @@ fn backend_scale_and_row_accessors() {
         .unwrap();
     let (_, idx3) = b.search(&array![[2.0, 0.0]].view(), 1, false).unwrap();
     assert_eq!(idx3[[0, 0]], 2);
-    b.mark_index_stale();
+    b.mark_index_stale().unwrap();
     b.ensure_index_sync().unwrap();
     let (_, idx) = b.search(&array![[0.1, 0.1]].view(), 1, false).unwrap();
     assert_eq!(idx[[0, 0]], 0);
