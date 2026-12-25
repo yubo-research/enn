@@ -1,20 +1,15 @@
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::compact::CompactionJob;
-use crate::lsm::dyadic::Grid;
+use crate::lsm::dyadic::scales_share_a_grid;
 use crate::lsm::run::LsmRun;
 use crate::lsm::LsmKdIndex;
 
 pub(crate) fn built_under(run: &LsmRun, inv_scale: &[f64]) -> bool {
-    let unit;
-    let built = match &run.built_inv_scale {
-        Some(s) => s.as_slice(),
-        None => {
-            unit = vec![1.0; inv_scale.len()];
-            unit.as_slice()
-        }
-    };
-    built.len() == inv_scale.len() && Grid::from_inv_scale(built) == Grid::from_inv_scale(inv_scale)
+    match &run.built_inv_scale {
+        Some(built) => scales_share_a_grid(built, inv_scale),
+        None => scales_share_a_grid(&vec![1.0; inv_scale.len()], inv_scale),
+    }
 }
 
 impl LsmKdIndex {
@@ -73,5 +68,27 @@ impl LsmKdIndex {
         job.out_level = lvl;
         self.compactions.push(job);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lsm::build::build_run;
+    use crate::lsm::leaf::{LeafLayout, RowBatch};
+    use crate::lsm::page_sink::RunMedium;
+
+    #[test]
+    fn a_run_without_a_recorded_scale_counts_as_built_unscaled() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut rows = RowBatch::with_capacity(2, 1, 2);
+        rows.push(0, &[0.1, 0.2], &[0.0]);
+        rows.push(1, &[0.3, 0.4], &[1.0]);
+        let scaled = [8.0, 1.0];
+        let mut run =
+            build_run(dir.path(), 0, LeafLayout::new(2, 1), &rows, &[], &scaled, RunMedium::Memory).unwrap();
+        assert!(built_under(&run, &scaled) && !built_under(&run, &[1.0, 1.0]));
+        run.built_inv_scale = None;
+        assert!(built_under(&run, &[1.0, 1.0]) && !built_under(&run, &scaled));
     }
 }

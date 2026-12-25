@@ -128,6 +128,19 @@ impl Schedule {
     }
 }
 
+fn grid_exponent(inv_scale: f64) -> i8 {
+    if inv_scale > 0.0 && inv_scale.is_finite() {
+        inv_scale.log2().round().clamp(-LOG2_CLAMP, LOG2_CLAMP) as i8
+    } else {
+        0
+    }
+}
+
+pub(crate) fn scales_share_a_grid(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(&p, &q)| p.to_bits() == q.to_bits() || grid_exponent(p) == grid_exponent(q))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cell {
     pub(crate) level: u32,
@@ -136,11 +149,7 @@ pub(crate) struct Cell {
 
 impl Grid {
     pub(crate) fn from_inv_scale(inv_scale: &[f64]) -> Self {
-        let q = inv_scale
-            .iter()
-            .map(|&s| if s > 0.0 && s.is_finite() { s.log2().round().clamp(-LOG2_CLAMP, LOG2_CLAMP) as i8 } else { 0 })
-            .collect();
-        Self::from_log2(q)
+        Self::from_log2(inv_scale.iter().map(|&s| grid_exponent(s)).collect())
     }
 
     fn from_log2(log2_inv: Vec<i8>) -> Self {
@@ -374,7 +383,7 @@ impl Cell {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, Grid, Schedule, LEVELS_PER_DIM};
+    use super::{scales_share_a_grid, Cell, Grid, Schedule, LEVELS_PER_DIM};
     use std::sync::Arc;
 
     fn cell_of(g: &Grid, x: &[f64], level: u32) -> Cell {
@@ -397,6 +406,28 @@ mod tests {
         let rebuilt = Grid::from_inv_scale(&[1.0, 2.0, 4.0]);
         assert_eq!(rebuilt.schedule.prefix_dims, a.schedule.prefix_dims);
         assert_eq!(rebuilt.schedule.layer_start, a.schedule.layer_start);
+    }
+
+    #[test]
+    fn scales_share_a_grid_exactly_when_their_grids_are_equal() {
+        let edge = std::f64::consts::SQRT_2;
+        let below = f64::from_bits(edge.to_bits() - 1);
+        let above = f64::from_bits(edge.to_bits() + 1);
+        let values = [
+            1.0, 1.1, below, edge, above, 2.0, 0.5, 0.0, -0.0, -3.0, 1e-300, 1e-30, 1e30, 1e300,
+            f64::MIN_POSITIVE, f64::INFINITY, f64::NEG_INFINITY, f64::NAN,
+        ];
+        for &p in &values {
+            for &q in &values {
+                for (a, b) in [([p, 1.0], [q, 1.0]), ([1.0, p], [1.0, q]), ([p, q], [q, p])] {
+                    let same_grid = Grid::from_inv_scale(&a) == Grid::from_inv_scale(&b);
+                    assert_eq!(scales_share_a_grid(&a, &b), same_grid, "{a:?} {b:?}");
+                }
+            }
+        }
+        assert!(!scales_share_a_grid(&[below], &[above]));
+        assert!(scales_share_a_grid(&[], &[]));
+        assert!(!scales_share_a_grid(&[1.0], &[1.0, 1.0]));
     }
 
     #[test]
