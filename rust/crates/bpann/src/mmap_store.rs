@@ -161,7 +161,7 @@ impl MmapColumnStore {
             )));
         }
         let (start, len) = (i * self.row_bytes(), self.row_bytes());
-        for (dst, v) in self.mmap[start..start + len].chunks_exact_mut(8).zip(row) {
+        for (dst, v) in self.mmap[start..start + len].as_chunks_mut::<8>().0.iter_mut().zip(row) {
             dst.copy_from_slice(&v.to_ne_bytes());
         }
         Ok(())

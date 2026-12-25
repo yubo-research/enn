@@ -110,9 +110,8 @@ impl ScaledMetric {
 fn unscaled_sq_l2_scalar(a: &[f64], b: &[f64]) -> f64 {
     const LANES: usize = 4;
     let mut acc = [0.0f64; LANES];
-    let (ac, bc) = (a.chunks_exact(LANES), b.chunks_exact(LANES));
-    let (ar, br) = (ac.remainder(), bc.remainder());
-    for (ax, bx) in ac.zip(bc) {
+    let ((ac, ar), (bc, br)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
+    for (ax, bx) in ac.iter().zip(bc) {
         for l in 0..LANES {
             let d = ax[l] - bx[l];
             acc[l] += d * d;
@@ -175,13 +174,10 @@ fn unscaled_sq_l2(a: &[f64], b: &[f64]) -> f64 {
 fn scaled_sq_l2_inv_scalar(a: &[f64], b: &[f64], inv_scale: &[f64]) -> f64 {
     const LANES: usize = 4;
     let mut acc = [0.0f64; LANES];
-    let (ac, bc, ic) = (
-        a.chunks_exact(LANES),
-        b.chunks_exact(LANES),
-        inv_scale.chunks_exact(LANES),
-    );
-    let (ar, br, ir) = (ac.remainder(), bc.remainder(), ic.remainder());
-    for ((ax, bx), ix) in ac.zip(bc).zip(ic) {
+    let (ac, ar) = a.as_chunks::<LANES>();
+    let (bc, br) = b.as_chunks::<LANES>();
+    let (ic, ir) = inv_scale.as_chunks::<LANES>();
+    for ((ax, bx), ix) in ac.iter().zip(bc).zip(ic) {
         for l in 0..LANES {
             let d = (ax[l] - bx[l]) * ix[l];
             acc[l] += d * d;
@@ -244,14 +240,11 @@ fn scaled_sq_l2_inv(a: &[f64], b: &[f64], inv_scale: &[f64]) -> f64 {
 fn box_sq_dist_scalar(query: &[f64], lo: &[f64], hi: &[f64], inv_scale: &[f64]) -> f64 {
     const LANES: usize = 4;
     let mut acc = [0.0f64; LANES];
-    let (qc, loc, hic, ic) = (
-        query.chunks_exact(LANES),
-        lo.chunks_exact(LANES),
-        hi.chunks_exact(LANES),
-        inv_scale.chunks_exact(LANES),
-    );
-    let (qr, lor, hir, ir) = (qc.remainder(), loc.remainder(), hic.remainder(), ic.remainder());
-    for (((qb, lob), hib), ib) in qc.zip(loc).zip(hic).zip(ic) {
+    let (qc, qr) = query.as_chunks::<LANES>();
+    let (loc, lor) = lo.as_chunks::<LANES>();
+    let (hic, hir) = hi.as_chunks::<LANES>();
+    let (ic, ir) = inv_scale.as_chunks::<LANES>();
+    for (((qb, lob), hib), ib) in qc.iter().zip(loc).zip(hic).zip(ic) {
         for l in 0..LANES {
             let gap = (lob[l] - qb[l]).max(qb[l] - hib[l]).max(0.0);
             let sgap = gap * ib[l];

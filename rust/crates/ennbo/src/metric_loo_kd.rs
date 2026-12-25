@@ -22,13 +22,10 @@ pub(crate) fn push_top_k(best: &mut Vec<(f64, usize)>, cand: (f64, usize), k: us
 
 pub(crate) fn weighted_sq_dist(u: &[f64], v: &[f64], a: &[f64]) -> f64 {
     let mut acc = [0.0f64; DIST_LANES];
-    let (uc, vc, ac) = (
-        u.chunks_exact(DIST_LANES),
-        v.chunks_exact(DIST_LANES),
-        a.chunks_exact(DIST_LANES),
-    );
-    let (ut, vt, at) = (uc.remainder(), vc.remainder(), ac.remainder());
-    for ((ub, vb), ab) in uc.zip(vc).zip(ac) {
+    let (uc, ut) = u.as_chunks::<DIST_LANES>();
+    let (vc, vt) = v.as_chunks::<DIST_LANES>();
+    let (ac, at) = a.as_chunks::<DIST_LANES>();
+    for ((ub, vb), ab) in uc.iter().zip(vc).zip(ac) {
         for l in 0..DIST_LANES {
             let dz = ub[l] - vb[l];
             acc[l] += ab[l] * dz * dz;

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub fn blas_libs_present(dir: &Path) -> bool {
@@ -20,13 +20,12 @@ pub fn install_patchelf_if_needed() {
 }
 
 pub fn emit_linux_rpath_link_args() {
-    println!("cargo:rerun-if-env-changed=CONDA_PREFIX");
     if !cfg!(target_os = "linux") {
         return;
     }
     install_patchelf_if_needed();
-    if let Ok(prefix) = std::env::var("CONDA_PREFIX") {
-        let lib = PathBuf::from(prefix).join("lib");
+    if let Some(prefix) = ennbo::link_search::library_prefix() {
+        let lib = prefix.join("lib");
         if blas_libs_present(&lib) {
             let p = lib.to_string_lossy();
             println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,{p}");

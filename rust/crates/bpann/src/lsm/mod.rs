@@ -308,7 +308,7 @@ impl LsmKdIndex {
             {
                 continue;
             }
-            let in_runs: Vec<LsmRun> = self.levels[lvl].drain(..).collect();
+            let in_runs = std::mem::take(&mut self.levels[lvl]);
             let out_rows: usize = in_runs.iter().map(|r| r.num_rows).sum();
             let gen_id = self.next_gen;
             self.next_gen += 1;

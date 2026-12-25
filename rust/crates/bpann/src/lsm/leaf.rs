@@ -197,13 +197,13 @@ pub(crate) fn pack_leaf_into_bbox(
         row[0..4].copy_from_slice(&batch.ids[idx].to_le_bytes());
         let x = batch.x_row(idx);
         let qs = &mut row[4..4 + 2 * d];
-        for (((q, &xj), &c), &ist) in qs.chunks_exact_mut(2).zip(x).zip(center.iter()).zip(inv_step.iter()) {
+        for (((q, &xj), &c), &ist) in qs.as_chunks_mut::<2>().0.iter_mut().zip(x).zip(center.iter()).zip(inv_step.iter()) {
             let v = quant::quantize_scaled(xj, c, ist);
             q.copy_from_slice(&v.to_le_bytes());
         }
         if layout.inline_y {
             let ys = &mut row[4 + 2 * d..4 + 2 * d + 8 * m];
-            for (dst, &yv) in ys.chunks_exact_mut(8).zip(batch.y_row(idx)) {
+            for (dst, &yv) in ys.as_chunks_mut::<8>().0.iter_mut().zip(batch.y_row(idx)) {
                 dst.copy_from_slice(&yv.to_le_bytes());
             }
         }

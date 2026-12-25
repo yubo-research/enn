@@ -1,14 +1,14 @@
 #[inline(always)]
 fn dot_pair(a: &[f64], b: &[f64]) -> f64 {
     let mut acc = [0.0f64; 4];
-    let (ac, bc) = (a.chunks_exact(4), b.chunks_exact(4));
-    for (ax, bx) in ac.clone().zip(bc.clone()) {
+    let ((ac, ar), (bc, br)) = (a.as_chunks::<4>(), b.as_chunks::<4>());
+    for (ax, bx) in ac.iter().zip(bc) {
         for l in 0..4 {
             acc[l] += ax[l] * bx[l];
         }
     }
     let mut s = (acc[0] + acc[1]) + (acc[2] + acc[3]);
-    for (&x, &y) in ac.remainder().iter().zip(bc.remainder()) {
+    for (&x, &y) in ar.iter().zip(br) {
         s += x * y;
     }
     s

@@ -9,11 +9,10 @@ fn get_f64(buf: &[u8], off: usize) -> f64 {
 pub(crate) fn coded_sq_dist_scalar(coded: &[u8], rel_query: &[f64], step: &[f64]) -> f64 {
     const LANES: usize = 4;
     let mut acc = [0.0f64; LANES];
-    let cc = coded.chunks_exact(2 * LANES);
-    let rc = rel_query.chunks_exact(LANES);
-    let sc = step.chunks_exact(LANES);
-    let (cr, rr, sr) = (cc.remainder(), rc.remainder(), sc.remainder());
-    for ((cb, rb), sb) in cc.zip(rc).zip(sc) {
+    let (cc, cr) = coded.as_chunks::<{ 2 * LANES }>();
+    let (rc, rr) = rel_query.as_chunks::<LANES>();
+    let (sc, sr) = step.as_chunks::<LANES>();
+    for ((cb, rb), sb) in cc.iter().zip(rc).zip(sc) {
         for l in 0..LANES {
             let q = f64::from(i16::from_le_bytes([cb[2 * l], cb[2 * l + 1]]));
             let delta = rb[l] - q * sb[l];
@@ -21,7 +20,7 @@ pub(crate) fn coded_sq_dist_scalar(coded: &[u8], rel_query: &[f64], step: &[f64]
         }
     }
     let mut dist = (acc[0] + acc[1]) + (acc[2] + acc[3]);
-    for ((pair, &rel), &st) in cr.chunks_exact(2).zip(rr).zip(sr) {
+    for ((pair, &rel), &st) in cr.as_chunks::<2>().0.iter().zip(rr).zip(sr) {
         let q = f64::from(i16::from_le_bytes([pair[0], pair[1]]));
         let delta = rel - q * st;
         dist += delta * delta;
