@@ -15,7 +15,7 @@ impl Prior {
     pub(crate) fn of_model(model: &EpistemicNearestNeighbors, params: &ENNParams) -> Self {
         Self {
             precision: params.prior_precision(),
-            y_mean: model.moments().mean(),
+            y_mean: model.moments().mean(model.families()),
             y_scale: model.y_scale().clone(),
         }
     }
@@ -29,7 +29,7 @@ impl Prior {
         moments.accumulate(*y_whatif);
         Self {
             precision: params.prior_precision(),
-            y_mean: moments.mean(),
+            y_mean: moments.mean(model.families()),
             y_scale: moments.scale(model.families()),
         }
     }

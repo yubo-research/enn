@@ -9,7 +9,7 @@ pub use censor::{
     CensoredTerm,
 };
 pub use discrete::CountPmf;
-pub use family::{check_rows, ln_gamma, resolve_families, FamilyRecord, Likelihood, F_LIMIT};
+pub use family::{check_count_yvar, check_pooled_rows, check_rows, ln_gamma, resolve_families, FamilyRecord, Likelihood, F_LIMIT};
 pub use latent::{
     predictive_log_pmf, solve_latent, GaussHermite, LatentMode, LatentPrior, MAX_NEWTON_ITERS,
     NEWTON_TOL, NUM_GAUSS_HERMITE,

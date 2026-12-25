@@ -23,6 +23,10 @@ pub trait Surrogate: Send + Sync {
         rng: &mut dyn Rng,
     ) -> Result<(), ENNError>;
 
+    fn tune(&mut self, _rng: &mut dyn Rng) -> Result<(), ENNError> {
+        Ok(())
+    }
+
     fn validate_append(
         &self,
         _x_new: &ArrayView2<f64>,

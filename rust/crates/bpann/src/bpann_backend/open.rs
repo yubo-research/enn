@@ -9,6 +9,7 @@ use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
 use crate::neighbor_index::{IndexKind, NeighborIndex};
+use crate::row_outputs::{REPLACED_MARKER_FILE, TRIALS_FILE};
 use crate::observation::{self as obs, INDEX_BACKEND};
 
 impl BpannBackend {
@@ -97,6 +98,12 @@ impl BpannBackend {
             obs::bpann_open_or_append_yvar(&work_dir, num_metrics, train_yvar.as_ref())?;
 
         let n = train_x_store.nrows;
+        let trials_path = work_dir.join(TRIALS_FILE);
+        let extra_trials = match trials_path.exists() {
+            true => Some(MmapColumnStore::open_zero_filled(trials_path, 1, n)?),
+            false => None,
+        };
+        let outputs_replaced = work_dir.join(REPLACED_MARKER_FILE).exists();
         let index_dir = work_dir.join("index");
         let index = match kind {
             IndexKind::Lsm => {
@@ -110,6 +117,8 @@ impl BpannBackend {
             train_x: train_x_store,
             train_y: train_y_store,
             train_yvar: train_yvar_store,
+            extra_trials,
+            outputs_replaced,
             num_dim,
             num_metrics,
             metric: ScaledMetric::unscaled(num_dim),
@@ -123,6 +132,7 @@ impl BpannBackend {
     }
 
     fn finish_open(mut self) -> Result<Self, BpannError> {
+        self.finish_interrupted_replacement()?;
         let n = self.train_x.nrows;
         self.insert_unindexed_rows()?;
         obs::bpann_write_metadata(&self.work_dir, n, self.num_dim, self.num_metrics)?;

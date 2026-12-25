@@ -68,35 +68,21 @@ impl AffineCalibrator {
                 got: mu.shape().to_vec(),
             });
         }
-        let (n, m) = (mu.nrows(), mu.ncols());
-        let mut a = Array1::zeros(m);
-        let mut b = Array1::ones(m);
-        if n >= 2 {
-            for j in 0..m {
-                let (s_mu, s_y, s_mumu, s_muy) = col_sums(&mu, &y, j);
-                let det = n as f64 * s_mumu - s_mu * s_mu;
-                let scale = (n as f64 * s_mumu).abs().max(1.0);
-                if det.is_finite() && det.abs() >= 1e-18 * scale {
-                    let aj = (s_mumu * s_y - s_mu * s_muy) / det;
-                    let bj = (n as f64 * s_muy - s_mu * s_y) / det;
-                    if aj.is_finite() && bj.is_finite() {
-                        a[j] = aj;
-                        b[j] = bj;
-                    }
-                }
+        if let Some(se) = se.filter(|se| se.shape() != mu.shape()) {
+            return Err(ENNError::InvalidShape {
+                expected: mu.shape().to_vec(),
+                got: se.shape().to_vec(),
+            });
+        }
+        let mut out = Self::identity(mu.ncols());
+        for j in 0..mu.ncols() {
+            let line = CentredLine::fit(mu.column(j), y.column(j));
+            (out.a[j], out.b[j]) = (line.intercept(), line.slope);
+            if let Some(se) = se {
+                out.c[j] = rms_ratio(line.residuals(mu.column(j), y.column(j)), se.column(j));
             }
         }
-        let c = match se {
-            Some(se) if se.shape() == mu.shape() => residual_c(&mu, &se, &y, &a, &b),
-            Some(se) => {
-                return Err(ENNError::InvalidShape {
-                    expected: mu.shape().to_vec(),
-                    got: se.shape().to_vec(),
-                });
-            }
-            None => Array1::ones(m),
-        };
-        Ok(Self { a, b, c })
+        Ok(out)
     }
 
     pub fn map_mu(&self, mu: &Array2<f64>) -> Result<Array2<f64>, ENNError> {
@@ -169,50 +155,78 @@ pub fn sample_prefix<R: RngExt>(n: usize, p: usize, rng: &mut R) -> Vec<usize> {
     order
 }
 
-fn col_sums(mu: &ArrayView2<f64>, y: &ArrayView2<f64>, j: usize) -> (f64, f64, f64, f64) {
-    let mut s_mu = 0.0;
-    let mut s_y = 0.0;
-    let mut s_mumu = 0.0;
-    let mut s_muy = 0.0;
-    for i in 0..mu.nrows() {
-        let mj = mu[[i, j]];
-        let yj = y[[i, j]];
-        s_mu += mj;
-        s_y += yj;
-        s_mumu += mj * mj;
-        s_muy += mj * yj;
-    }
-    (s_mu, s_y, s_mumu, s_muy)
+const MU_ROUNDING_UNITS: f64 = 16.0;
+
+struct CentredLine {
+    mu_mean: f64,
+    y_mean: f64,
+    slope: f64,
 }
 
-fn residual_c(
-    mu: &ArrayView2<f64>,
-    se: &ArrayView2<f64>,
-    y: &ArrayView2<f64>,
-    a: &Array1<f64>,
-    b: &Array1<f64>,
-) -> Array1<f64> {
-    let m = mu.ncols();
-    let mut c = Array1::ones(m);
-    for j in 0..m {
-        let mut ss_r = 0.0;
-        let mut ss_s = 0.0;
-        let n = mu.nrows() as f64;
-        for i in 0..mu.nrows() {
-            let pred = a[j] + b[j] * mu[[i, j]];
-            let resid = y[[i, j]] - pred;
-            ss_r += resid * resid;
-            ss_s += se[[i, j]] * se[[i, j]];
+impl CentredLine {
+    const IDENTITY: Self = Self {
+        mu_mean: 0.0,
+        y_mean: 0.0,
+        slope: 1.0,
+    };
+
+    fn fit(mu: ArrayView1<f64>, y: ArrayView1<f64>) -> Self {
+        if mu.len() < 2 {
+            return Self::IDENTITY;
         }
-        let rms_r = (ss_r / n).sqrt();
-        let rms_s = (ss_s / n).sqrt();
-        c[j] = if rms_s.is_finite() && rms_s > 0.0 && rms_r.is_finite() {
-            rms_r / rms_s
-        } else {
-            1.0
+        let (mu_mean, y_mean) = (shifted_mean(mu), shifted_mean(y));
+        let largest = mu.iter().fold(0.0f64, |acc, v| acc.max(v.abs()));
+        let spread = mu.iter().fold(0.0f64, |acc, v| acc.max((v - mu_mean).abs()));
+        if spread <= MU_ROUNDING_UNITS * f64::EPSILON * largest {
+            return Self::IDENTITY;
+        }
+        let (mut s_mumu, mut s_muy) = (0.0, 0.0);
+        for (m, v) in mu.iter().zip(y) {
+            let d = m - mu_mean;
+            s_mumu += d * d;
+            s_muy += d * (v - y_mean);
+        }
+        let line = Self {
+            mu_mean,
+            y_mean,
+            slope: s_muy / s_mumu,
         };
+        if line.slope.is_finite() && line.intercept().is_finite() {
+            line
+        } else {
+            Self::IDENTITY
+        }
     }
-    c
+
+    fn intercept(&self) -> f64 {
+        self.y_mean - self.slope * self.mu_mean
+    }
+
+    fn residuals<'a>(
+        &'a self,
+        mu: ArrayView1<'a, f64>,
+        y: ArrayView1<'a, f64>,
+    ) -> impl Iterator<Item = f64> + 'a {
+        mu.into_iter()
+            .zip(y)
+            .map(|(m, v)| (v - self.y_mean) - self.slope * (m - self.mu_mean))
+    }
+}
+
+fn shifted_mean(values: ArrayView1<f64>) -> f64 {
+    let shift = values[0];
+    shift + values.iter().map(|v| v - shift).sum::<f64>() / values.len() as f64
+}
+
+fn rms_ratio(residuals: impl Iterator<Item = f64>, se: ArrayView1<f64>) -> f64 {
+    let n = se.len() as f64;
+    let rms_r = (residuals.map(|r| r * r).sum::<f64>() / n).sqrt();
+    let rms_s = (se.iter().map(|s| s * s).sum::<f64>() / n).sqrt();
+    if rms_s.is_finite() && rms_s > 0.0 && rms_r.is_finite() {
+        rms_r / rms_s
+    } else {
+        1.0
+    }
 }
 
 pub fn map_mu_with(a: &[f64], b: &[f64], mu: ArrayView2<f64>) -> Result<Array2<f64>, ENNError> {
@@ -287,6 +301,47 @@ fn check_cols(got: usize, expect: usize) -> Result<(), ENNError> {
 mod se_tests {
     use super::AffineCalibrator;
     use ndarray::array;
+
+    fn grid_columns() -> (ndarray::Array2<f64>, ndarray::Array2<f64>, ndarray::Array2<f64>) {
+        let unit = 2f64.powi(-20);
+        let grid = |v: f64| (v / unit).round() * unit;
+        let mu = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| grid((i as f64 * 0.7).sin()));
+        let y = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| {
+            grid(0.3 + 0.8 * (i as f64 * 0.7).sin() + 0.2 * (i as f64 * 2.3).cos())
+        });
+        let se = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| 0.1 + 0.01 * (i % 7) as f64);
+        (mu, y, se)
+    }
+
+    #[test]
+    fn a_constant_added_to_all_values_leaves_the_slope_and_error_factor_unchanged() {
+        let (mu, y, se) = grid_columns();
+        let fit = |c: f64| {
+            AffineCalibrator::fit((&mu + c).view(), (&y + c).view(), Some(se.view())).unwrap()
+        };
+        let base = fit(0.0);
+        assert!((base.b[0] - 0.8).abs() < 0.1 && base.c[0] > 0.5, "precondition: {base:?}");
+        for c in [2f64.powi(20), 2f64.powi(27)] {
+            let moved = fit(c);
+            assert!((moved.b[0] / base.b[0] - 1.0).abs() < 1e-9, "C={c}: b {}", moved.b[0]);
+            assert!((moved.c[0] / base.c[0] - 1.0).abs() < 1e-9, "C={c}: c {}", moved.c[0]);
+            let a = base.a[0] + c * (1.0 - base.b[0]);
+            assert!((moved.a[0] / a - 1.0).abs() < 1e-9, "C={c}: a {} vs {a}", moved.a[0]);
+        }
+    }
+
+    #[test]
+    fn a_mean_that_varies_only_by_rounding_keeps_the_identity_line() {
+        let next = |v: f64| f64::from_bits(v.to_bits() + 1);
+        for level in [1e-6, 1.0, 1e9] {
+            let mu = array![[level], [next(level)], [level]];
+            let y = array![[level + 1.0], [level - 1.0], [level + 1.0]];
+            let cal = AffineCalibrator::fit(mu.view(), y.view(), Some(array![[1.0], [1.0], [1.0]].view()))
+                .unwrap();
+            assert_eq!((cal.a[0], cal.b[0]), (0.0, 1.0), "level {level}");
+            assert!((cal.c[0] - 1.0).abs() < 1e-6, "level {level}: c {}", cal.c[0]);
+        }
+    }
 
     #[test]
     fn calibration_scales_both_components_of_standard_error() {

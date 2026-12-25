@@ -8,9 +8,11 @@ use crate::error::BpannError;
 use crate::io_pacer::IoPacer;
 use crate::mmap_store::MmapColumnStore;
 use crate::neighbor_index::{IndexKind, NeighborIndex};
+use crate::row_outputs::RowOutputs;
 use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
 mod open;
+mod outputs;
 
 pub const PAPER_TEX_PATH: &str = "papers/bpann_2511.15557v1.tex";
 
@@ -25,6 +27,8 @@ pub struct BpannBackend {
     pub(crate) train_x: MmapColumnStore,
     train_y: MmapColumnStore,
     train_yvar: Option<MmapColumnStore>,
+    extra_trials: Option<MmapColumnStore>,
+    outputs_replaced: bool,
     pub(crate) num_dim: usize,
     num_metrics: usize,
     pub(crate) metric: ScaledMetric,
@@ -115,14 +119,22 @@ impl BpannBackend {
         y: &ArrayView2<f64>,
         yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), BpannError> {
+        let outputs = RowOutputs { y: *y, yvar: yvar.copied(), num_trials: None };
+        self.append_outputs(x, &outputs)
+    }
+
+    pub fn append_outputs(&mut self, x: &ArrayView2<f64>, outputs: &RowOutputs) -> Result<(), BpannError> {
         if x.nrows() == 0 {
             return Ok(());
         }
+        let (y, yvar) = (&outputs.y, outputs.yvar.as_ref());
         obs::bpann_check_append(self.append_layout(), x, y, yvar)?;
+        outputs.check_trials()?;
         obs::bpann_check_append_row_limit(self.len() + x.nrows())?;
         let window = self.io_pacer.as_ref().map(IoPacer::start);
         let mapped = x.nrows() * self.mapped_row_bytes();
         self.train_x.mmap_append(x)?;
+        self.append_trials(outputs)?;
         self.train_y.mmap_append(y)?;
         obs::bpann_append_yvar_on_add(
             &self.work_dir,
@@ -181,12 +193,19 @@ impl BpannBackend {
         if let Some(store) = self.train_yvar.as_mut() {
             store.release_resident_pages()?;
         }
+        if let Some(store) = self.extra_trials.as_mut() {
+            store.release_resident_pages()?;
+        }
         crate::heap::release_free_heap();
         Ok(())
     }
 
+    pub fn store_still_present(&self) -> bool {
+        crate::store_file::bpann_store_still_present(&self.work_dir, &self.store_lock)
+    }
+
     pub fn persist_index_to_disk(&mut self) -> Result<(), BpannError> {
-        if !crate::store_file::bpann_store_still_present(&self.work_dir, &self.store_lock) {
+        if !self.store_still_present() {
             return Ok(());
         }
         if !self.unpersisted_changes && self.pending_rows() == 0 {
@@ -214,7 +233,7 @@ impl BpannBackend {
         )
     }
 
-    pub fn search_with_y(
+    fn search_index(
         &self,
         queries: &ArrayView2<f64>,
         search_k: usize,
@@ -235,7 +254,7 @@ impl BpannBackend {
         search_k: usize,
         exclude_nearest: bool,
     ) -> Result<(Array2<f64>, Array2<i64>), BpannError> {
-        let (d, i, _) = self.search_with_y(queries, search_k, exclude_nearest)?;
+        let (d, i, _) = self.search_index(queries, search_k, exclude_nearest)?;
         Ok((d, i))
     }
 

@@ -126,6 +126,7 @@ pub mod trust_region;
 pub mod trust_region_config;
 #[allow(missing_docs)]
 pub mod util;
+mod wide_sum;
 
 #[cfg(test)]
 pub(crate) mod test_helpers;
@@ -168,6 +169,7 @@ pub use draw::DrawInternals;
 pub use draw::NeighborData;
 pub use enn_overrides::EnnOverrides;
 pub use ennbo_bpann::neighbor_index::IndexKind as BackingStore;
+pub use ennbo_bpann::RowOutputs;
 pub use error::ENNError;
 pub use error::EPS_VAR;
 pub use file_config::default_config_path;

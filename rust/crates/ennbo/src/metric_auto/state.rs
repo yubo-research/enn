@@ -1,5 +1,3 @@
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -8,9 +6,7 @@ use super::{AutoMetric, MetricCounters, MetricMethod, PrevFit};
 use crate::error::ENNError;
 use crate::reservoir::ReservoirState;
 
-use crate::store_files::{
-    METRIC_STATE_FILE, RESERVOIR_LIVE_FILE, RESERVOIR_ROWS_FILE, RESERVOIR_STATE_FILE,
-};
+use crate::store_files::{METRIC_STATE_FILE, RESERVOIR_LIVE_FILE, RESERVOIR_STATE_FILE};
 use crate::store_files::{read_sidecar, write_sidecar};
 pub(crate) const RESERVOIR_SAVE_PERIODS: usize = 8;
 
@@ -70,53 +66,30 @@ impl AutoMetric {
     }
 
     pub(crate) fn save_reservoir(&mut self, work_dir: &Path) -> Result<(), ENNError> {
-        let rows_path = work_dir.join(RESERVOIR_ROWS_FILE);
-        let staged = rows_path.with_extension("bin.tmp");
-        let count = self.rows.len() * (self.rows.num_dim() + self.rows.num_outputs());
-        let io_err = |e: std::io::Error| {
-            ENNError::io(rows_path.display(), e)
-        };
-        let file = File::create(&staged).map_err(io_err)?;
-        let mut w = BufWriter::with_capacity(64 * 1024, file);
-        w.write_all(&(self.rows.num_seen() as u64).to_le_bytes())
-            .map_err(io_err)?;
-        w.write_all(&(count as u64).to_le_bytes()).map_err(io_err)?;
-        self.rows.write_x_to(&mut w).map_err(io_err)?;
-        for v in self.rows.y() {
-            w.write_all(&v.to_le_bytes()).map_err(io_err)?;
+        if self.saved_sample == Some(self.rows.key()) {
+            return Ok(());
         }
-        let file = w.into_inner().map_err(|e| io_err(e.into_error()))?;
-        ennbo_bpann::lsm::advise::fadvise_dontneed(&file, 0, 0);
-        drop(file);
-        std::fs::rename(&staged, &rows_path).map_err(io_err)?;
         write_sidecar(work_dir, RESERVOIR_STATE_FILE, &self.rows.state())?;
-        self.saved_seen = self.rows.num_seen();
+        self.note_saved();
         Ok(())
     }
 
-    pub(crate) fn saved_reservoir_rows(
-        &self,
-        work_dir: &Path,
-        state: &ReservoirState,
-    ) -> Option<(Vec<f64>, Vec<f64>)> {
-        let bytes = std::fs::read(work_dir.join(RESERVOIR_ROWS_FILE)).ok()?;
-        let (d, m) = (self.rows.num_dim(), self.rows.num_outputs());
-        decode_rows(&bytes, state.num_seen, state.slots.len(), d, m)
+    fn note_saved(&mut self) {
+        self.saved_sample = Some(self.rows.key());
+        self.saved_seen = self.rows.num_seen();
     }
 
-    pub(crate) fn saved_reservoir(
-        &self,
-        work_dir: &Path,
-        num_rows: usize,
-    ) -> Option<ReservoirState> {
+    pub(crate) fn resume_reservoir(&mut self, work_dir: &Path, num_rows: usize) {
+        if let Some(state) = self.saved_reservoir(work_dir, num_rows) {
+            self.rows.restore(&state);
+            self.note_saved();
+        }
+        self.rows.skip_rows(num_rows - self.rows.num_seen());
+    }
+
+    fn saved_reservoir(&self, work_dir: &Path, num_rows: usize) -> Option<ReservoirState> {
         let state: ReservoirState = read_sidecar(work_dir, RESERVOIR_STATE_FILE).ok().flatten()?;
         self.rows.fits(&state, num_rows).then_some(state)
-    }
-
-    pub(crate) fn restore_reservoir(&mut self, state: &ReservoirState, x: &[f64], y: &[f64]) -> Result<(), ENNError> {
-        self.rows.restore(state, x, y)?;
-        self.saved_seen = state.num_seen;
-        Ok(())
     }
 
     pub(crate) fn apply_policy(&mut self, state: &AutoMetricState) -> Result<(), ENNError> {
@@ -125,15 +98,6 @@ impl AutoMetric {
             Some(state.seed),
             Some(state.capacity),
         )
-    }
-
-    pub(crate) fn replay_rows(&mut self, x: &[f64], y: &[f64], n: usize) -> Result<(), ENNError> {
-        let (d, m) = (self.rows.num_dim(), self.rows.num_outputs());
-        for i in 0..n {
-            self.rows
-                .push_row(&x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m])?;
-        }
-        Ok(())
     }
 
     pub(crate) fn restore_scale(&mut self, x_scale: &[f64], state: Option<&AutoMetricState>) {
@@ -159,26 +123,6 @@ impl AutoMetric {
         self.counters = state.counters;
         self.prev_fit = state.prev_fit;
     }
-}
-
-fn decode_rows(
-    bytes: &[u8],
-    num_seen: usize,
-    len: usize,
-    d: usize,
-    m: usize,
-) -> Option<(Vec<f64>, Vec<f64>)> {
-    let count = len * (d + m);
-    if bytes.len() != 8 * (2 + count) {
-        return None;
-    }
-    let word = |i: usize| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap());
-    if word(0) != num_seen as u64 || word(1) != count as u64 {
-        return None;
-    }
-    let vals: Vec<f64> = (0..count).map(|i| f64::from_bits(word(2 + i))).collect();
-    let (x, y) = vals.split_at(len * d);
-    Some((x.to_vec(), y.to_vec()))
 }
 
 #[cfg(test)]
@@ -226,71 +170,45 @@ mod tests {
         assert_eq!(AutoMetricState::load(dir.path()).unwrap(), None);
     }
 
-    #[test]
-    fn replayed_rows_match_rows_seen_by_observe() {
-        let x: Vec<f64> = (0..40).map(f64::from).collect();
-        let y: Vec<f64> = (0..20).map(f64::from).collect();
-        let mut live = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        let mut replayed = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        live.configure(None, None, Some(4)).ok();
-        replayed.configure(None, None, Some(4)).ok();
-        live.observe(&x, &y, 20).unwrap();
-        replayed.replay_rows(&x, &y, 20).unwrap();
-        assert_eq!(live.rows.x().unwrap(), replayed.rows.x().unwrap());
-        assert_eq!(live.rows.y(), replayed.rows.y());
-        assert_eq!(live.num_seen(), replayed.num_seen());
-        let dir = TempDir::new().unwrap();
-        let mut part = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        part.configure(None, None, Some(4)).ok();
-        part.replay_rows(&x[..6], &y[..3], 3).unwrap();
-        part.save_reservoir_if_due(dir.path()).unwrap();
-        assert!(part.saved_reservoir(dir.path(), 20).is_none());
-        part.replay_rows(&x[6..24], &y[3..12], 9).unwrap();
-        part.save_reservoir_if_due(dir.path()).unwrap();
-        assert!(part.saved_reservoir(dir.path(), 20).is_none());
-        part.save_reservoir(dir.path()).unwrap();
-        let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        resumed.configure(None, None, Some(4)).ok();
-        assert!(resumed.saved_reservoir(dir.path(), 11).is_none());
-        let state = resumed.saved_reservoir(dir.path(), 20).unwrap();
-        let xs: Vec<f64> = state
-            .slots
-            .iter()
-            .flat_map(|&i| x[2 * i..2 * i + 2].to_vec())
-            .collect();
-        let ys: Vec<f64> = state.slots.iter().map(|&i| y[i]).collect();
-        resumed.restore_reservoir(&state, &xs, &ys).unwrap();
-        resumed.replay_rows(&x[24..], &y[12..], 8).unwrap();
-        assert_eq!(resumed.rows.x().unwrap(), replayed.rows.x().unwrap());
-        assert_eq!(resumed.rows.y(), replayed.rows.y());
-        assert_eq!(resumed.num_seen(), replayed.num_seen());
+    fn small_sample() -> AutoMetric {
+        let mut metric = AutoMetric::new(2, 1, vec![], 1).unwrap();
+        metric.configure(None, None, Some(4)).unwrap();
+        metric
     }
 
     #[test]
-    fn saved_rows_restore_the_sample_without_store_reads() {
-        let x: Vec<f64> = (0..60).map(|v| f64::from(v) * 0.5).collect();
-        let y: Vec<f64> = (0..30).map(f64::from).collect();
+    fn a_resumed_sample_equals_the_uninterrupted_one_whatever_was_saved() {
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = (0..100).map(f64::from).collect();
+        let mut live = small_sample();
+        live.observe(&x, &y, 100).unwrap();
+        for saved_at in [0, 3, 40, 100] {
+            let dir = TempDir::new().unwrap();
+            let mut first = small_sample();
+            first.observe(&x, &y, saved_at).unwrap();
+            first.save_reservoir(dir.path()).unwrap();
+            let mut resumed = small_sample();
+            resumed.resume_reservoir(dir.path(), 100);
+            assert_eq!(resumed.rows.state(), live.rows.state(), "saved at {saved_at}");
+        }
+    }
+
+    #[test]
+    fn the_sample_is_saved_when_due_and_rejected_by_a_store_with_fewer_rows() {
         let dir = TempDir::new().unwrap();
-        let mut live = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        live.configure(None, None, Some(4)).ok();
-        live.replay_rows(&x[..40], &y[..20], 20).unwrap();
-        live.save_reservoir(dir.path()).unwrap();
-        let mut resumed = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        resumed.configure(None, None, Some(4)).ok();
-        let state = resumed.saved_reservoir(dir.path(), 20).unwrap();
-        let (xs, ys) = resumed.saved_reservoir_rows(dir.path(), &state).unwrap();
-        resumed.restore_reservoir(&state, &xs, &ys).unwrap();
-        live.replay_rows(&x[40..], &y[20..], 10).unwrap();
-        resumed.replay_rows(&x[40..], &y[20..], 10).unwrap();
-        assert_eq!(resumed.rows.x().unwrap(), live.rows.x().unwrap());
-        assert_eq!(resumed.rows.y(), live.rows.y());
-        let mut stale = state.clone();
-        stale.num_seen += 1;
-        assert!(resumed.saved_reservoir_rows(dir.path(), &stale).is_none());
-        let bytes = std::fs::read(dir.path().join(RESERVOIR_ROWS_FILE)).unwrap();
-        assert!(decode_rows(&bytes[..bytes.len() - 8], 20, 4, 2, 1).is_none());
-        assert!(decode_rows(&bytes, 20, 4, 1, 2).is_some());
-        assert!(decode_rows(&bytes, 20, 3, 2, 1).is_none());
+        let (x, y) = (vec![0.5; 200], vec![0.5; 100]);
+        let mut metric = small_sample();
+        let due = RESERVOIR_SAVE_PERIODS * metric.capacity();
+        metric.observe(&x, &y, due - 1).unwrap();
+        metric.save_reservoir_if_due(dir.path()).unwrap();
+        assert!(metric.saved_reservoir(dir.path(), due).is_none());
+        metric.observe(&x, &y, 1).unwrap();
+        metric.save_reservoir_if_due(dir.path()).unwrap();
+        assert_eq!(metric.saved_reservoir(dir.path(), due), Some(metric.rows.state()));
+        assert!(metric.saved_reservoir(dir.path(), due - 1).is_none());
+        metric.configure(None, None, Some(5)).unwrap();
+        metric.save_reservoir(dir.path()).unwrap();
+        assert!(metric.saved_reservoir(dir.path(), due).is_none(), "4 slots cannot fill 5 places");
     }
 
     #[test]

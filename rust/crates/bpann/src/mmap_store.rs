@@ -140,6 +140,33 @@ impl MmapColumnStore {
         })
     }
 
+    pub(crate) fn open_zero_filled(path: PathBuf, ncols: usize, nrows: usize) -> Result<Self, BpannError> {
+        let mut store = Self::mmap_open_or_create(path, ncols, None)?;
+        let need = store.bytes_for_rows(nrows) as u64;
+        if store.file.metadata().map_err(crate::error::io_err)?.len() < need {
+            store.file.set_len(need).map_err(crate::error::io_err)?;
+            store.mmap = map_random(&store.file)?;
+        }
+        store.nrows = nrows;
+        Ok(store)
+    }
+
+    pub(crate) fn write_row(&mut self, i: usize, row: &[f64]) -> Result<(), BpannError> {
+        if i >= self.nrows || row.len() != self.ncols {
+            return Err(BpannError::InvalidParameter(format!(
+                "cannot write {} values to row {i} of {} rows with {} values",
+                row.len(),
+                self.nrows,
+                self.ncols
+            )));
+        }
+        let (start, len) = (i * self.row_bytes(), self.row_bytes());
+        for (dst, v) in self.mmap[start..start + len].chunks_exact_mut(8).zip(row) {
+            dst.copy_from_slice(&v.to_ne_bytes());
+        }
+        Ok(())
+    }
+
     pub(crate) fn pretouch(&mut self) {
         let page = crate::page::os_page_bytes();
         let len = self.mmap.len();

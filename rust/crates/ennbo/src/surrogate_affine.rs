@@ -15,6 +15,7 @@ pub fn fit_calibrator<R: RngExt>(
     rng: &mut R,
     kind: Uncertainty,
 ) -> Result<AffineCalibrator, ENNError> {
+    model.require_single_trials("fit_calibrator")?;
     let n = model.len();
     let metrics = model.num_outputs();
     if n < 2 || num_fit_samples == 0 {

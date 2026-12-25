@@ -118,6 +118,7 @@ impl ENNFitter {
         params_warm_start: Option<&ENNParams>,
         rng: &mut R,
     ) -> Result<ENNParams, ENNError> {
+        model.require_single_trials("ENNFitter::ask")?;
         let num_fit_samples = search.num_fit_samples.get();
         let affine_calibrate = search.affine_calibrate;
         let warm = params_warm_start.or(self.params.as_ref()).cloned();

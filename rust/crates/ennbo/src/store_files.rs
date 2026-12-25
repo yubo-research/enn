@@ -11,7 +11,7 @@ pub(crate) const ORIGINAL_OUTPUTS_FILE: &str = "original_outputs.bin";
 pub(crate) const Y_MOMENTS_FILE: &str = "y_moments.json";
 pub(crate) const METRIC_STATE_FILE: &str = "metric_state.json";
 pub(crate) const RESERVOIR_STATE_FILE: &str = "metric_reservoir.json";
-pub(crate) const RESERVOIR_ROWS_FILE: &str = "metric_reservoir_rows.bin";
+pub(crate) const RETIRED_RESERVOIR_ROWS_FILE: &str = "metric_reservoir_rows.bin";
 pub(crate) const RESERVOIR_LIVE_FILE: &str = "metric_reservoir_live.bin";
 
 const ENNBO_STORE_FILES: &[&str] = &[
@@ -19,7 +19,7 @@ const ENNBO_STORE_FILES: &[&str] = &[
     Y_MOMENTS_FILE,
     METRIC_STATE_FILE,
     RESERVOIR_STATE_FILE,
-    RESERVOIR_ROWS_FILE,
+    RETIRED_RESERVOIR_ROWS_FILE,
     RESERVOIR_LIVE_FILE,
     STORE_IDENTITY_FILE,
 ];

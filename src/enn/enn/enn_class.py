@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import operator
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -73,6 +74,10 @@ def _optional_float_array(a: np.ndarray | None) -> np.ndarray | None:
     return None if a is None else np.asarray(a, dtype=float)
 
 
+def _optional_int_list(a: Sequence[int] | np.ndarray | None) -> list[int] | None:
+    return None if a is None else [operator.index(v) for v in a]
+
+
 class EpistemicNearestNeighbors(_EnnRustView):
     @staticmethod
     def _coerce_inputs(train_x, train_y, train_yvar):
@@ -125,9 +130,31 @@ class EpistemicNearestNeighbors(_EnnRustView):
         train_x: np.ndarray,
         train_y: np.ndarray,
         train_yvar: np.ndarray | None = None,
+        *,
+        num_trials: Sequence[int] | np.ndarray | None = None,
     ) -> None:
         train_x, train_y, train_yvar = self._coerce_inputs(train_x, train_y, train_yvar)
-        self._rust_model.add(train_x, train_y, train_yvar)
+        self._rust_model.add(
+            train_x, train_y, train_yvar, _optional_int_list(num_trials)
+        )
+
+    def replace_rows(
+        self,
+        rows: Sequence[int] | np.ndarray,
+        train_y: np.ndarray,
+        train_yvar: np.ndarray | None = None,
+        *,
+        num_trials: Sequence[int] | np.ndarray | None = None,
+    ) -> None:
+        self._rust_model.replace_rows(
+            _optional_int_list(rows),
+            np.asarray(train_y, dtype=float),
+            _optional_float_array(train_yvar),
+            _optional_int_list(num_trials),
+        )
+
+    def row_trials(self, row: int) -> int:
+        return int(self._rust_model.row_trials(row))
 
     def ensure_index_sync(self) -> None:
         self._rust_model.ensure_index_sync()

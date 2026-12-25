@@ -10,6 +10,7 @@ pub(super) fn apply_count_families(
     model: &EpistemicNearestNeighbors,
     dist2s: &ArrayView2<f64>,
     y_neighbors: &ArrayView2<f64>,
+    trials: Option<&[f64]>,
     params: &ENNParams,
     prior: &Prior,
     stats: &mut WeightedStats,
@@ -21,7 +22,7 @@ pub(super) fn apply_count_families(
                 m,
                 prior.scaled(fam, m),
                 dist2s,
-                y_neighbors,
+                (y_neighbors, trials),
                 params,
                 stats,
             );
@@ -34,7 +35,7 @@ fn fit_metric(
     m: usize,
     prior: LatentPrior,
     dist2s: &ArrayView2<f64>,
-    y_neighbors: &ArrayView2<f64>,
+    (y_neighbors, trials): (&ArrayView2<f64>, Option<&[f64]>),
     params: &ENNParams,
     stats: &mut WeightedStats,
 ) {
@@ -44,8 +45,14 @@ fn fit_metric(
         let (mut w_sum, mut wy) = (0.0, 0.0);
         for (j, wj) in w.iter_mut().enumerate() {
             *wj = params.neighbor_weight(dist2s[[i, j]], 0.0);
-            w_sum += *wj;
             wy += *wj * y_neighbors[[i * k + j, m]];
+            if let Some(trials) = trials {
+                let n = trials[i * k + j];
+                w_sum += n * *wj;
+                *wj *= n.sqrt();
+            } else {
+                w_sum += *wj;
+            }
         }
         let mode = solve_latent(fam, w_sum, wy, prior);
         let var = fam.variance(mode.f);

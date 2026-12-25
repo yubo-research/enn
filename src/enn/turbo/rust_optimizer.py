@@ -81,6 +81,7 @@ class Optimizer:
         t = self._inner.telemetry()
         return Telemetry(
             dt_fit=t.dt_fit,
+            dt_tune=t.dt_tune,
             dt_gen=t.dt_gen,
             dt_sel=t.dt_sel,
             dt_tell=t.dt_tell,

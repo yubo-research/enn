@@ -21,6 +21,12 @@ fn next_function_seeds(rng: &mut dyn Rng, num_samples: usize) -> Vec<i64> {
     (0..num_samples as i64).map(|i| base_seed + i).collect()
 }
 
+fn derived_rng(rng: &mut dyn Rng) -> rand::rngs::StdRng {
+    let mut seed_bytes = [0u8; 32];
+    rng.fill_bytes(&mut seed_bytes);
+    rand::rngs::StdRng::from_seed(seed_bytes)
+}
+
 pub struct ENNSurrogate {
     config: ENNSurrogateConfig,
     state: FitState,
@@ -219,9 +225,7 @@ impl Surrogate for ENNSurrogate {
         yvar: Option<&ArrayView2<f64>>,
         rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
-        let mut seed_bytes = [0u8; 32];
-        rng.fill_bytes(&mut seed_bytes);
-        let mut local_rng = rand::rngs::StdRng::from_seed(seed_bytes);
+        let mut local_rng = derived_rng(rng);
         let warm = self
             .state
             .params()
@@ -238,10 +242,15 @@ impl Surrogate for ENNSurrogate {
         yvar_new: Option<&ArrayView2<f64>>,
         rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
-        let mut seed_bytes = [0u8; 32];
-        rng.fill_bytes(&mut seed_bytes);
-        let mut local_rng = rand::rngs::StdRng::from_seed(seed_bytes);
+        let mut local_rng = derived_rng(rng);
         self.fit_append_internal(x_new, y_new, yvar_new, &mut local_rng)
+    }
+
+    fn tune(&mut self, rng: &mut dyn Rng) -> Result<(), ENNError> {
+        match self.state {
+            FitState::Searched { .. } => self.search_scales(&mut derived_rng(rng)),
+            FitState::Frozen { .. } | FitState::Unfitted => Ok(()),
+        }
     }
 
     fn validate_append(

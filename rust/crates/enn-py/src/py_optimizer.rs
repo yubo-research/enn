@@ -221,6 +221,7 @@ impl PyOptimizer {
         let t = self.inner.telemetry();
         PyTelemetry {
             dt_fit: t.dt_fit,
+            dt_tune: t.dt_tune,
             dt_gen: t.dt_gen,
             dt_sel: t.dt_sel,
             dt_tell: t.dt_tell,
@@ -287,6 +288,8 @@ impl PyOptimizer {
 pub struct PyTelemetry {
     #[pyo3(get)]
     pub dt_fit: f64,
+    #[pyo3(get)]
+    pub dt_tune: f64,
     #[pyo3(get)]
     pub dt_gen: f64,
     #[pyo3(get)]

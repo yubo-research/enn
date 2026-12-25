@@ -1,5 +1,4 @@
 use std::fs::{File, OpenOptions};
-use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -63,6 +62,13 @@ fn for_each_x_row(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SampleKey {
+    seed: u64,
+    capacity: usize,
+    num_seen: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ReservoirState {
     pub seed: u64,
@@ -100,6 +106,7 @@ pub struct RowReservoir {
     len: usize,
     num_seen: usize,
     slots: Vec<usize>,
+    values_deferred: bool,
 }
 
 impl RowReservoir {
@@ -125,6 +132,7 @@ impl RowReservoir {
             len: 0,
             num_seen: 0,
             slots: Vec::new(),
+            values_deferred: false,
         })
     }
 
@@ -148,6 +156,11 @@ impl RowReservoir {
     }
 
     pub(crate) fn with_x_slice<R>(&self, f: impl FnOnce(&[f64]) -> R) -> Result<R, ENNError> {
+        if self.values_deferred {
+            return Err(ENNError::Internal(
+                "the values of the sampled rows have not been read from the store".into(),
+            ));
+        }
         match &self.xs {
             XRows::Memory(xs) => Ok(f(&xs[..self.len * self.num_dim])),
             XRows::Disk(file) => {
@@ -163,17 +176,6 @@ impl RowReservoir {
                 ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
                 ennbo_bpann::heap::release_free_heap();
                 Ok(out)
-            }
-        }
-    }
-
-    pub(crate) fn write_x_to(&self, w: &mut impl Write) -> std::io::Result<()> {
-        match &self.xs {
-            XRows::Memory(xs) => w.write_all(f64_as_bytes(&xs[..self.len * self.num_dim])),
-            XRows::Disk(file) => {
-                for_each_x_row(file, self.num_dim, self.len, |_, row| w.write_all(f64_as_bytes(row)))?;
-                ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
-                Ok(())
             }
         }
     }
@@ -303,21 +305,79 @@ impl RowReservoir {
     }
 
     pub fn push_row(&mut self, x: &[f64], y: &[f64]) -> Result<(), ENNError> {
+        if let Some(slot) = self.next_slot() {
+            if !self.values_deferred {
+                self.put_row(slot, x, y)?;
+            }
+            self.record_slot(slot);
+        }
+        self.num_seen += 1;
+        Ok(())
+    }
+
+    pub(crate) fn skip_rows(&mut self, n: usize) {
+        self.values_deferred |= n > 0;
+        for _ in 0..n {
+            if let Some(slot) = self.next_slot() {
+                self.record_slot(slot);
+            }
+            self.num_seen += 1;
+        }
+    }
+
+    fn next_slot(&mut self) -> Option<usize> {
         if self.len < self.capacity {
-            self.ensure_row_capacity(self.len + 1);
-            self.put_x(self.len, x)?;
-            self.ys.extend_from_slice(y);
+            return Some(self.len);
+        }
+        let slot = self.rng.integers_high(self.num_seen as u64 + 1) as usize;
+        (slot < self.capacity).then_some(slot)
+    }
+
+    fn record_slot(&mut self, slot: usize) {
+        if slot == self.len {
             self.slots.push(self.num_seen);
             self.len += 1;
         } else {
-            let slot = self.rng.integers_high(self.num_seen as u64 + 1) as usize;
-            if slot < self.capacity {
-                self.put_x(slot, x)?;
-                self.ys[slot * self.num_outputs..(slot + 1) * self.num_outputs].copy_from_slice(y);
-                self.slots[slot] = self.num_seen;
+            self.slots[slot] = self.num_seen;
+        }
+    }
+
+    fn put_row(&mut self, slot: usize, x: &[f64], y: &[f64]) -> Result<(), ENNError> {
+        let m = self.num_outputs;
+        self.ensure_row_capacity(slot + 1);
+        self.put_x(slot, x)?;
+        if slot * m == self.ys.len() {
+            self.ys.extend_from_slice(y);
+        } else {
+            self.ys[slot * m..(slot + 1) * m].copy_from_slice(y);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn defer_values(&mut self) {
+        self.values_deferred = self.len > 0;
+    }
+
+    pub(crate) fn load_deferred_values(
+        &mut self,
+        mut rows_at: impl FnMut(&[usize]) -> Result<(Vec<f64>, Vec<f64>), ENNError>,
+    ) -> Result<(), ENNError> {
+        if !self.values_deferred {
+            return Ok(());
+        }
+        let (d, m) = (self.num_dim, self.num_outputs);
+        self.ys.clear();
+        if let XRows::Memory(xs) = &mut self.xs {
+            xs.clear();
+        }
+        let slots = self.slots.clone();
+        for (c, ids) in slots.chunks(READ_CHUNK_ROWS).enumerate() {
+            let (x, y) = rows_at(ids)?;
+            for i in 0..ids.len() {
+                self.put_row(c * READ_CHUNK_ROWS + i, &x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m])?;
             }
         }
-        self.num_seen += 1;
+        self.values_deferred = false;
         Ok(())
     }
 
@@ -331,6 +391,14 @@ impl RowReservoir {
         }
     }
 
+    pub(crate) fn key(&self) -> SampleKey {
+        SampleKey {
+            seed: self.seed,
+            capacity: self.capacity,
+            num_seen: self.num_seen,
+        }
+    }
+
     pub(crate) fn fits(&self, s: &ReservoirState, num_rows: usize) -> bool {
         s.seed == self.seed
             && s.capacity == self.capacity
@@ -339,27 +407,12 @@ impl RowReservoir {
             && s.slots.iter().all(|&i| i < s.num_seen)
     }
 
-    pub(crate) fn restore(&mut self, s: &ReservoirState, x: &[f64], y: &[f64]) -> Result<(), ENNError> {
-        let n = s.slots.len();
-        let rows = &x[..n * self.num_dim];
-        match &mut self.xs {
-            XRows::Memory(xs) => {
-                xs.clear();
-                xs.extend_from_slice(rows);
-            }
-            XRows::Disk(file) => {
-                write_x_rows(file, self.num_dim, rows).map_err(disk_error)?;
-                ennbo_bpann::lsm::advise::fadvise_dontneed(file, 0, 0);
-            }
-        }
-        self.ys.clear();
-        self.ensure_row_capacity(n);
-        self.ys.extend_from_slice(&y[..n * self.num_outputs]);
-        self.len = n;
+    pub(crate) fn restore(&mut self, s: &ReservoirState) {
+        self.len = s.slots.len();
         self.num_seen = s.num_seen;
         self.slots.clone_from(&s.slots);
         self.rng = NumpyPcg64::from_words(s.rng);
-        Ok(())
+        self.defer_values();
     }
 }
 
@@ -386,11 +439,6 @@ mod tests {
         assert_eq!(disk.len(), mem.len());
         assert_eq!(disk.y(), mem.y());
         disk.with_x_slice(|got| assert_eq!(got, mem.x().unwrap())).unwrap();
-        let mut stream_mem = Vec::new();
-        let mut stream_disk = Vec::new();
-        mem.write_x_to(&mut stream_mem).unwrap();
-        disk.write_x_to(&mut stream_disk).unwrap();
-        assert_eq!(stream_disk, stream_mem);
     }
 
     #[test]
@@ -426,6 +474,39 @@ mod tests {
         let err = disk.x().unwrap_err();
         assert!(err.to_string().contains("reservoir rows on disk"), "{err}");
         assert!(disk.with_x_slice(|_| ()).is_err());
-        assert!(disk.write_x_to(&mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_restored_sample_continues_like_the_original_and_reads_its_values_only_on_request() {
+        let row = |i: usize| ([i as f64, 0.5 * i as f64], [-(i as f64)]);
+        let push = |r: &mut RowReservoir, range: std::ops::Range<usize>| {
+            for i in range {
+                r.push_row(&row(i).0, &row(i).1).unwrap();
+            }
+        };
+        let rows_at = |ids: &[usize]| {
+            let xs = ids.iter().flat_map(|&i| row(i).0).collect();
+            Ok((xs, ids.iter().flat_map(|&i| row(i).1).collect()))
+        };
+        for on_disk in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let mut live = RowReservoir::new(100, 2, 1, 7).unwrap();
+            push(&mut live, 0..900);
+            let mut resumed = RowReservoir::new(100, 2, 1, 7).unwrap();
+            if on_disk {
+                resumed.attach_disk_x(&dir.path().join("res.bin")).unwrap();
+            }
+            resumed.restore(&live.state());
+            push(&mut live, 900..1500);
+            resumed.skip_rows(300);
+            push(&mut resumed, 1200..1500);
+            assert_eq!(resumed.state(), live.state());
+            assert!(resumed.x().unwrap_err().to_string().contains("not been read"));
+            resumed.load_deferred_values(rows_at).unwrap();
+            push(&mut live, 1500..2000);
+            push(&mut resumed, 1500..2000);
+            assert_eq!(resumed.x().unwrap(), live.x().unwrap());
+            assert_eq!(resumed.y(), live.y());
+        }
     }
 }

@@ -1,4 +1,7 @@
 mod open;
+mod stored_outputs;
+
+pub(crate) use stored_outputs::StoredOutputs;
 
 pub use ennbo_bpann::mmap_store::MmapColumnStore;
 
@@ -193,6 +196,10 @@ pub fn backend_index_kind(
     backend: &EnnBackend,
 ) -> Result<ennbo_bpann::neighbor_index::IndexKind, ENNError> {
     Ok(backend.read()?.index_kind())
+}
+
+pub(crate) fn store_still_present(backend: &EnnBackend) -> bool {
+    backend.read().is_ok_and(|g| g.store_still_present())
 }
 
 impl Drop for EnnBackend {

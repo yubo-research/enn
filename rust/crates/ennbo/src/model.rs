@@ -1,10 +1,11 @@
 use ndarray::{Array1, Array2, ArrayView2};
+use ennbo_bpann::RowOutputs;
 use std::path::PathBuf;
 
-use crate::backend::EnnBackend;
+use crate::backend::{EnnBackend, StoredOutputs};
 use crate::error::ENNError;
 use crate::layout::EnnLayout;
-use crate::likelihood::{check_rows, resolve_families, Likelihood};
+use crate::likelihood::{check_count_yvar, check_rows, resolve_families, Likelihood};
 use crate::metric_auto::AutoMetric;
 use crate::posterior::{candidates_from_search, neighbor_search_k, select_neighbors};
 use crate::store_identity::{claim_store_dir, StoreIdentity};
@@ -19,7 +20,9 @@ mod access;
 mod auto_api;
 mod families_api;
 mod metric;
+mod on_close;
 mod outputs_api;
+mod revision;
 mod row_validation;
 mod y_moments;
 pub use access::{EnnIndexAccess, EnnRowAccess};
@@ -132,7 +135,7 @@ impl EpistemicNearestNeighbors {
 
         if !reopen {
             check_rows(&families, train_y.view())?;
-            reject_yvar_for_counts(&families, train_yvar.is_some())?;
+            check_count_yvar(&families, train_yvar.as_ref().map(|v| v.view()).as_ref())?;
         }
 
         let num_obs = train_x.nrows();
@@ -218,18 +221,12 @@ impl EpistemicNearestNeighbors {
         train_y: &ArrayView2<f64>,
         train_yvar: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
-        self.prepare_new_rows(train_x, train_y, train_yvar)?;
-        if train_x.nrows() > 0 {
-            self.observe_auto_metric(train_x, train_y)?;
-            self.backend.append_rows(train_x, train_y, train_yvar)?;
-            self.y_moments.accumulate(*train_y);
-            self.num_obs = self.backend.len();
-            self.refresh_y_scale();
-            if self.num_obs >= self.moments_saved_obs + stats_chunk_rows(self.num_metrics) {
-                self.save_moments()?;
-            }
-        }
-        Ok(())
+        let outputs = RowOutputs {
+            y: *train_y,
+            yvar: train_yvar.copied(),
+            num_trials: None,
+        };
+        self.add_rows(train_x, &outputs)
     }
 
     pub fn persist_index_to_disk(&self) -> Result<(), ENNError> {
@@ -341,6 +338,8 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
     for start in (y_moments.num_obs()..n).step_by(chunk) {
         let y = model.backend.y_rows(start, (start + chunk).min(n))?;
         y_moments.accumulate(y.view());
+        let extra = StoredOutputs(&model.backend).extra_trials(start..(start + chunk).min(n))?;
+        y_moments.set_extra_trials(y_moments.extra_trials() + extra);
     }
     model.y_moments = y_moments;
     model.refresh_y_scale();
@@ -358,19 +357,6 @@ impl EpistemicNearestNeighbors {
     fn write_moments(&self) -> Result<(), ENNError> {
         self.y_moments.save(self.layout.work_dir())
     }
-}
-
-pub(crate) fn reject_yvar_for_counts(
-    families: &[Likelihood],
-    has_yvar: bool,
-) -> Result<(), ENNError> {
-    if has_yvar && families.iter().any(|f| !f.is_closed_form()) {
-        return Err(ENNError::InvalidParameter(
-            "train_yvar is not supported for count likelihood families (their noise is fixed)"
-                .into(),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -552,7 +538,7 @@ mod tests {
         let (x, y) = rows(300, 500);
         model.add(&x.view(), &y.view(), None).unwrap();
         let stats = |m: &EpistemicNearestNeighbors| {
-            (m.num_obs, m.y_moments.mean().unwrap(), m.y_scale.clone())
+            (m.num_obs, m.y_moments.mean(m.families()).unwrap(), m.y_scale.clone())
         };
         let expected = stats(&model);
         // 200 rows are fewer than one stats chunk, so the add leaves the saved moments at 300.

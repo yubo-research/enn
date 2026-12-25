@@ -26,6 +26,18 @@ pub(crate) fn matrix_view<'a>(
     })
 }
 
+pub(crate) fn row_outputs<'a>(
+    y: &'a PyReadonlyArrayDyn<'_, f64>,
+    yvar: Option<&'a PyReadonlyArrayDyn<'_, f64>>,
+    num_trials: Option<&'a [u64]>,
+) -> PyResult<ennbo::RowOutputs<'a>> {
+    Ok(ennbo::RowOutputs {
+        y: matrix_view("train_y", y)?,
+        yvar: yvar.map(|v| matrix_view("train_yvar", v)).transpose()?,
+        num_trials,
+    })
+}
+
 pub(crate) fn owned_matrix(name: &str, arr: &PyReadonlyArrayDyn<f64>) -> PyResult<Array2<f64>> {
     let view = matrix_view(name, arr)?;
     if view.nrows() == 0 || view.ncols() == 0 {

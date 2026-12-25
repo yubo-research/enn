@@ -3,7 +3,7 @@ use numpy::{IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArray
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::py_args::{matrix_view, owned_matrix};
+use crate::py_args::{matrix_view, owned_matrix, row_outputs};
 use crate::py_distribution::{families_from_specs, spec_of, FamilySpec, PyENNDistribution};
 use crate::py_params::make_params;
 
@@ -99,24 +99,36 @@ impl PyEpistemicNearestNeighbors {
             .map_err(crate::py_args::enn_err)
     }
 
-    #[pyo3(signature = (train_x, train_y, train_yvar=None))]
+    #[pyo3(signature = (train_x, train_y, train_yvar=None, num_trials=None))]
     fn add(
         &mut self,
         train_x: PyReadonlyArrayDyn<f64>,
         train_y: PyReadonlyArrayDyn<f64>,
         train_yvar: Option<PyReadonlyArrayDyn<f64>>,
+        num_trials: Option<Vec<u64>>,
     ) -> PyResult<()> {
-        let train_yvar = train_yvar
-            .as_ref()
-            .map(|v| matrix_view("train_yvar", v))
-            .transpose()?;
+        let outputs = row_outputs(&train_y, train_yvar.as_ref(), num_trials.as_deref())?;
         self.inner
-            .add(
-                &matrix_view("train_x", &train_x)?,
-                &matrix_view("train_y", &train_y)?,
-                train_yvar.as_ref(),
-            )
+            .add_rows(&matrix_view("train_x", &train_x)?, &outputs)
             .map_err(crate::py_args::enn_err)
+    }
+
+    #[pyo3(signature = (rows, train_y, train_yvar=None, num_trials=None))]
+    fn replace_rows(
+        &mut self,
+        rows: Vec<usize>,
+        train_y: PyReadonlyArrayDyn<f64>,
+        train_yvar: Option<PyReadonlyArrayDyn<f64>>,
+        num_trials: Option<Vec<u64>>,
+    ) -> PyResult<()> {
+        let outputs = row_outputs(&train_y, train_yvar.as_ref(), num_trials.as_deref())?;
+        self.inner
+            .replace_rows(&rows, &outputs)
+            .map_err(crate::py_args::enn_err)
+    }
+
+    fn row_trials(&self, i: usize) -> PyResult<u64> {
+        self.inner.rows().row_trials(i).map_err(crate::py_args::enn_err)
     }
 
     fn ensure_index_sync(&self) -> PyResult<()> {
@@ -421,6 +433,8 @@ mod kiss_coverage_tests {
             PyEpistemicNearestNeighbors::new,
             PyEpistemicNearestNeighbors::open,
             PyEpistemicNearestNeighbors::add,
+            PyEpistemicNearestNeighbors::replace_rows,
+            PyEpistemicNearestNeighbors::row_trials,
             PyEpistemicNearestNeighbors::set_metric_scale,
             PyEpistemicNearestNeighbors::ensure_index_sync,
             PyEpistemicNearestNeighbors::persist_index_to_disk,

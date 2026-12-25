@@ -51,6 +51,7 @@ fn sobol_seed_for_state(
 #[derive(Debug, Clone, Default)]
 pub struct Telemetry {
     pub dt_fit: f64,
+    pub dt_tune: f64,
     pub dt_gen: f64,
     pub dt_sel: f64,
     pub dt_tell: f64,
@@ -182,6 +183,7 @@ impl Optimizer {
 
         let strategy = std::mem::replace(&mut self.strategy, Strategy::turbo());
         let mut telemetry = std::mem::take(&mut self.telemetry);
+        telemetry.dt_tune = 0.0;
         let result = strategy.ask(self, num_arms, &mut telemetry, &mut rng);
         self.strategy = strategy;
         self.telemetry = telemetry;

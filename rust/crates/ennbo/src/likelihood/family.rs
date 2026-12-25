@@ -257,13 +257,20 @@ impl Likelihood {
     }
 
     pub fn check_y(&self, y: f64) -> Result<(), ENNError> {
-        let (lo, hi) = self.support();
+        self.check_pooled_y(y, 1)
+    }
+
+    pub fn check_pooled_y(&self, y: f64, num_trials: u64) -> Result<(), ENNError> {
+        let (lo, mut hi) = self.support();
+        if !self.is_closed_form() {
+            hi *= num_trials as f64;
+        }
         let integral = self.is_closed_form() || y == y.round();
         if y.is_finite() && y >= lo && y <= hi && integral {
             return Ok(());
         }
         Err(ENNError::InvalidParameter(format!(
-            "y = {y} is outside the support of the {self:?} likelihood"
+            "y = {y} is outside the support of {num_trials} trial(s) of the {self:?} likelihood"
         )))
     }
 }
@@ -284,6 +291,31 @@ pub fn resolve_families(
 }
 
 pub fn check_rows(families: &[Likelihood], y: ndarray::ArrayView2<f64>) -> Result<(), ENNError> {
+    check_pooled_rows(families, y, None)
+}
+
+pub fn check_count_yvar(
+    families: &[Likelihood],
+    yvar: Option<&ndarray::ArrayView2<f64>>,
+) -> Result<(), ENNError> {
+    let Some(yvar) = yvar else {
+        return Ok(());
+    };
+    for (j, fam) in families.iter().enumerate() {
+        if !fam.is_closed_form() && yvar.column(j).iter().any(|&v| v != 0.0) {
+            return Err(ENNError::InvalidParameter(format!(
+                "train_yvar of metric {j} must be 0: a count likelihood fixes the noise"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_pooled_rows(
+    families: &[Likelihood],
+    y: ndarray::ArrayView2<f64>,
+    num_trials: Option<&[u64]>,
+) -> Result<(), ENNError> {
     if y.ncols() != families.len() {
         return Err(ENNError::InvalidShape {
             expected: vec![y.nrows(), families.len()],
@@ -292,7 +324,7 @@ pub fn check_rows(families: &[Likelihood], y: ndarray::ArrayView2<f64>) -> Resul
     }
     for (i, row) in y.rows().into_iter().enumerate() {
         for (j, fam) in families.iter().enumerate() {
-            fam.check_y(row[j])
+            fam.check_pooled_y(row[j], num_trials.map_or(1, |t| t[i]))
                 .map_err(|e| ENNError::InvalidParameter(format!("y[{i},{j}]: {e}")))?;
         }
     }

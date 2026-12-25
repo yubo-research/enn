@@ -71,6 +71,7 @@ pub fn subsample_loglik_model<R: RngExt>(
     rng: &mut R,
     y_std: Option<&ArrayView1<f64>>,
 ) -> Result<Vec<f64>, ENNError> {
+    model.require_single_trials("subsample_loglik_model")?;
     let n = model.len();
     if n == 0 || paramss.is_empty() {
         return Ok(vec![0.0; paramss.len().max(1)]);

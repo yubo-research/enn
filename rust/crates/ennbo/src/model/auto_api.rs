@@ -1,6 +1,7 @@
 use ndarray::{Array1, ArrayView2};
 
 use super::EpistemicNearestNeighbors;
+use crate::backend::StoredOutputs;
 use crate::error::ENNError;
 use crate::metric_auto::{AutoMetric, AutoMetricState, MetricSnapshot};
 use crate::metric_weights::validate_tied_dims;
@@ -17,7 +18,14 @@ impl EpistemicNearestNeighbors {
         let refits_before = metric.num_refits();
         let x_flat: Vec<f64> = x.iter().copied().collect();
         let y_flat: Vec<f64> = y.iter().copied().collect();
-        let update = metric.observe(&x_flat, &y_flat, x.nrows())?;
+        let (backend, families) = (&self.backend, &self.families);
+        let stored_rows = |ids: &[usize]| {
+            let (x, y) = backend.scattered_rows(ids)?;
+            let trials = StoredOutputs(backend).trials_unless_all_one(ids.iter().copied())?;
+            let y = super::revision::outcomes_per_trial(families, &y.view(), trials.as_deref()).unwrap_or(y);
+            Ok((x.iter().copied().collect(), y.iter().copied().collect()))
+        };
+        let update = metric.observe_with_store(&x_flat, &y_flat, x.nrows(), stored_rows)?;
         let refitted = metric.num_refits() != refits_before;
         if let Some(update) = update {
             self.set_metric_scale_deferring_rebuild(Array1::from(update.x_scale))?;
@@ -38,41 +46,12 @@ impl EpistemicNearestNeighbors {
         }
     }
 
-    fn stored_rows(
-        &self,
-        indices: &[usize],
-        scattered: bool,
-    ) -> Result<(Vec<f64>, Vec<f64>), ENNError> {
-        let (x, y) = match scattered {
-            true => self.backend.scattered_rows(indices)?,
-            false => self
-                .backend
-                .train_rows_at(indices)
-                .map(|(x, y, _)| (x, y))?,
-        };
-        Ok((x.iter().copied().collect(), y.iter().copied().collect()))
-    }
-
-    fn replay_stored_rows(&self, metric: &mut AutoMetric) -> Result<(), ENNError> {
-        let mut from = 0;
-        if let Some(state) = metric.saved_reservoir(self.layout.work_dir(), self.num_obs) {
-            let (x, y) = match metric.saved_reservoir_rows(self.layout.work_dir(), &state) {
-                Some(rows) => rows,
-                None => self.stored_rows(&state.slots, true)?,
-            };
-            metric.restore_reservoir(&state, &x, &y)?;
-            from = state.num_seen;
-        }
-        let chunk = super::stats_chunk_rows(self.num_dim);
-        for start in (from..self.num_obs).step_by(chunk) {
-            let end = (start + chunk).min(self.num_obs);
-            let indices: Vec<usize> = (start..end).collect();
-            let (x, y) = self.stored_rows(&indices, false)?;
-            metric.replay_rows(&x, &y, indices.len())?;
-        }
-        match from {
-            0 if self.num_obs > 0 => metric.save_reservoir(self.layout.work_dir()),
-            _ => metric.save_reservoir_if_due(self.layout.work_dir()),
+    pub(super) fn save_auto_metric_sample(&mut self) -> Result<(), ENNError> {
+        match self.auto_metric.as_mut() {
+            Some(metric) if metric.num_seen() == self.num_obs => {
+                metric.save_reservoir(self.layout.work_dir())
+            }
+            _ => Ok(()),
         }
     }
 
@@ -84,7 +63,7 @@ impl EpistemicNearestNeighbors {
         if let Some(state) = &state {
             metric.apply_policy(state)?;
         }
-        self.replay_stored_rows(&mut metric)?;
+        metric.resume_reservoir(self.layout.work_dir(), self.num_obs);
         if let Some(scale) = self.metric_scale() {
             metric.restore_scale(&scale.to_vec(), state.as_ref());
         }
@@ -92,7 +71,7 @@ impl EpistemicNearestNeighbors {
             metric.restore_progress(state);
         }
         self.auto_metric = Some(metric);
-        Ok(())
+        self.save_auto_metric_sample()
     }
 
     pub fn enable_auto_metric(

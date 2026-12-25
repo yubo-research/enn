@@ -61,6 +61,9 @@ const STORE_FILES: &[&str] = &[
     RETIRED_INDEX_COUNT_FILE,
     "metadata.json",
     METRIC_MARKER_FILE,
+    crate::row_outputs::TRIALS_FILE,
+    crate::row_outputs::REPLACED_MARKER_FILE,
+    crate::row_outputs::REPLACEMENT_JOURNAL_FILE,
 ];
 const STORE_DIRS: &[&str] = &["index"];
 

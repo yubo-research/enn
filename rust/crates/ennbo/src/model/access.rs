@@ -1,3 +1,4 @@
+use crate::backend::StoredOutputs;
 use ndarray::{Array1, Array2, ArrayView2};
 
 use super::EpistemicNearestNeighbors;
@@ -90,6 +91,10 @@ impl<'a> EnnRowAccess<'a> {
 
     pub fn row_y(&self, i: usize) -> Result<Array1<f64>, ENNError> {
         self.model.backend.row_y(i)
+    }
+
+    pub fn row_trials(&self, i: usize) -> Result<u64, ENNError> {
+        Ok(StoredOutputs(&self.model.backend).trials_unless_all_one(std::iter::once(i))?.map_or(1, |t| t[0]))
     }
 
     pub fn row_yvar(&self, i: usize) -> Result<Option<Array1<f64>>, ENNError> {

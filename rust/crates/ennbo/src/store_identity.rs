@@ -10,6 +10,7 @@ use crate::likelihood::Likelihood;
 
 const STORE_METADATA_FILE: &str = "metadata.json";
 pub(crate) const STORE_VERSION: u32 = 2;
+const REVISED_STORE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StoreIdentity {
@@ -91,10 +92,10 @@ impl StoreIdentity {
                 work_dir.display()
             )));
         }
-        if identity.version != STORE_VERSION {
+        if ![STORE_VERSION, REVISED_STORE_VERSION].contains(&identity.version) {
             return Err(ENNError::InvalidParameter(format!(
                 "work_dir {} holds a store in format version {}, but this build reads only \
-                 version {STORE_VERSION} (per-metric likelihood families); rebuild the store",
+                 version {STORE_VERSION} or version {REVISED_STORE_VERSION} (per-metric likelihood families); rebuild the store",
                 work_dir.display(),
                 identity.version
             )));
@@ -109,6 +110,12 @@ impl StoreIdentity {
     pub(crate) fn record(&self, work_dir: &Path) -> Result<(), ENNError> {
         std::fs::create_dir_all(work_dir).map_err(|e| ENNError::io(work_dir.display(), e))?;
         bpann_write_json(&work_dir.join(STORE_IDENTITY_FILE), self).map_err(ENNError::from)
+    }
+
+    pub(crate) fn mark_revised(work_dir: &Path) -> Result<(), ENNError> {
+        let mut identity = Self::load(work_dir)?;
+        identity.version = REVISED_STORE_VERSION;
+        identity.record(work_dir)
     }
 
     pub(crate) fn commit(mut self, work_dir: &Path) -> Result<(), ENNError> {

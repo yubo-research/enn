@@ -1,7 +1,7 @@
 use crate::error::ENNError;
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
 use crate::metric_weights::{Dependence, DEPENDENCE_FLOOR};
-use crate::reservoir::RowReservoir;
+use crate::reservoir::{RowReservoir, SampleKey};
 use serde::{Deserialize, Serialize};
 
 mod confirm;
@@ -131,6 +131,7 @@ pub struct AutoMetric {
     method: Option<MetricMethod>,
     counters: MetricCounters,
     saved_seen: usize,
+    saved_sample: Option<SampleKey>,
     prev_fit: Option<PrevFit>,
     refit_seconds: f64,
 }
@@ -159,6 +160,7 @@ impl AutoMetric {
             method: None,
             counters: MetricCounters::default(),
             saved_seen: 0,
+            saved_sample: None,
             prev_fit: None,
             refit_seconds: 0.0,
         })
@@ -191,6 +193,11 @@ impl AutoMetric {
             self.reschedule_refit(growth);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refit_on_next_row(&mut self) {
+        self.next_refit = 0;
     }
 
     fn reschedule_refit(&mut self, growth: f64) {
@@ -334,21 +341,56 @@ impl AutoMetric {
         Ok(None)
     }
 
+    pub(crate) fn reread_sample_from_store(&mut self) {
+        self.rows.defer_values();
+    }
+
     pub fn observe(
         &mut self,
         x: &[f64],
         y: &[f64],
         n: usize,
     ) -> Result<Option<ScaleUpdate>, ENNError> {
+        let unavailable = |_: &[usize]| {
+            Err(ENNError::Internal("a sample without a store cannot read stored rows".into()))
+        };
+        self.observe_with_store(x, y, n, unavailable)
+    }
+
+    pub(crate) fn observe_with_store(
+        &mut self,
+        x: &[f64],
+        y: &[f64],
+        n: usize,
+        stored_rows: impl Fn(&[usize]) -> Result<(Vec<f64>, Vec<f64>), ENNError>,
+    ) -> Result<Option<ScaleUpdate>, ENNError> {
+        let (d, m) = (self.rows.num_dim(), self.rows.num_outputs());
+        let first_new = self.rows.num_seen();
         for i in 0..n {
-            let xr = &x[i * self.rows.num_dim()..(i + 1) * self.rows.num_dim()];
-            let yr = &y[i * self.rows.num_outputs()..(i + 1) * self.rows.num_outputs()];
-            self.rows.push_row(xr, yr)?;
+            self.rows
+                .push_row(&x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m])?;
         }
-        if self.num_seen() >= self.next_refit {
-            return self.refit();
+        if self.num_seen() < self.next_refit {
+            return Ok(None);
         }
-        Ok(None)
+        self.rows.load_deferred_values(|ids| {
+            let stored: Vec<usize> = ids.iter().copied().filter(|&id| id < first_new).collect();
+            let (sx, sy) = stored_rows(&stored)?;
+            let (mut xs, mut ys) = (Vec::with_capacity(ids.len() * d), Vec::with_capacity(ids.len() * m));
+            let mut at = 0;
+            for &id in ids {
+                let (from_x, from_y, i) = if id < first_new {
+                    at += 1;
+                    (sx.as_slice(), sy.as_slice(), at - 1)
+                } else {
+                    (x, y, id - first_new)
+                };
+                xs.extend_from_slice(&from_x[i * d..(i + 1) * d]);
+                ys.extend_from_slice(&from_y[i * m..(i + 1) * m]);
+            }
+            Ok((xs, ys))
+        })?;
+        self.refit()
     }
 }
 

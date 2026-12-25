@@ -75,6 +75,7 @@ pub(crate) fn compute_weighted_posterior(
         model,
         data.dist2s,
         data.y_neighbors,
+        neighbor_trials(model, data.idx, data.dist2s.ncols())?.as_deref(),
         data.params,
         prior,
         &mut stats,
@@ -96,6 +97,23 @@ pub(crate) fn compute_weighted_posterior(
         stats.se_epi,
         stats.se_ale,
     ))
+}
+
+fn neighbor_trials(
+    model: &EpistemicNearestNeighbors,
+    idx: &[Vec<usize>],
+    k: usize,
+) -> Result<Option<Vec<f64>>, ENNError> {
+    if model.moments().extra_trials() == 0 {
+        return Ok(None);
+    }
+    let mut out = vec![1.0; idx.len() * k];
+    for (i, ids) in idx.iter().enumerate() {
+        for (j, &row) in ids.iter().enumerate().filter(|&(_, &row)| row < model.num_obs()) {
+            out[i * k + j] = model.rows().row_trials(row)? as f64;
+        }
+    }
+    Ok(Some(out))
 }
 
 fn neighbor_yvars(
@@ -381,6 +399,7 @@ fn check_yvar_whatif(
         (_, Some(v)) if v.iter().any(|&e| !e.is_finite() || e < 0.0) => Err(
             ENNError::InvalidParameter("yvar_whatif must be finite and >= 0".into()),
         ),
+        (_, Some(v)) => crate::likelihood::check_count_yvar(model.families(), Some(v)),
         _ => Ok(()),
     }
 }

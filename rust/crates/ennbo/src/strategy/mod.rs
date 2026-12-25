@@ -4,7 +4,7 @@ use rand::Rng;
 use crate::candidates::{
     generate_candidates, generate_lhd, generate_sobol_masked, generate_uniform,
 };
-use crate::config::InitStrategy;
+use crate::config::{AcquisitionConfig, InitStrategy};
 use crate::error::ENNError;
 use crate::optimizer::{Optimizer, Telemetry};
 pub use crate::strategy_state::{InitStrategyState, Strategy, TurboStrategyState};
@@ -295,6 +295,22 @@ fn draw_turbo_candidates(
     )
 }
 
+fn tune_surrogate(
+    optimizer: &mut Optimizer,
+    telemetry: &mut Telemetry,
+    rng: &mut dyn Rng,
+) -> Result<(), ENNError> {
+    if matches!(optimizer.config().acquisition, AcquisitionConfig::Random) {
+        return Ok(());
+    }
+    if let Some(surrogate) = optimizer.surrogate_mut() {
+        let start = std::time::Instant::now();
+        surrogate.tune(rng)?;
+        telemetry.dt_tune = start.elapsed().as_secs_f64();
+    }
+    Ok(())
+}
+
 fn ask_turbo(
     optimizer: &mut Optimizer,
     num_arms: usize,
@@ -334,6 +350,8 @@ fn ask_turbo(
         num_candidates,
         rng,
     )?;
+
+    tune_surrogate(optimizer, telemetry, rng)?;
 
     let start = std::time::Instant::now();
     let selected = select_arms(optimizer, &x_cand_unit.view(), num_arms, rng)?;
@@ -400,3 +418,5 @@ mod tests_init;
 mod tests_morbo_acq;
 #[cfg(test)]
 mod tests_selection;
+#[cfg(test)]
+mod tests_tune;

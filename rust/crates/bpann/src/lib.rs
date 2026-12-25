@@ -12,6 +12,7 @@ pub mod neighbor_index;
 pub mod observation;
 pub mod ordered;
 pub mod page;
+pub mod row_outputs;
 pub mod store_file;
 pub mod tuning;
 
@@ -19,6 +20,7 @@ pub use bpann_backend::{BpannBackend, PAPER_TEX_PATH};
 pub use error::BpannError;
 pub use observation::{bpann_remove_store, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 pub use ordered::OrderedF32;
+pub use row_outputs::RowOutputs;
 pub use store_file::{
     bpann_lock_store, bpann_read_json, bpann_replace_json_text, bpann_write_json,
 };

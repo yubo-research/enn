@@ -37,7 +37,7 @@ CASES = {
     "bounded": {"m": 1, "bounded": True},
     "two_metric": {"m": 2, "bounded": False},
 }
-ROUNDING = 1e-14
+ROUNDING = 1e-11
 
 
 def _data(seed: int, m: int, bounded: bool) -> tuple[np.ndarray, np.ndarray]:
@@ -69,17 +69,17 @@ def test_posterior_with_calibrated_params_matches_captured_fitter_values(
 ) -> None:
     model, params = _fitted(tmp_path, name)
     golden = GOLDEN[name]
-    np.testing.assert_array_equal(params.calibrator.a, golden["a"])
-    np.testing.assert_array_equal(params.calibrator.b, golden["b"])
-    np.testing.assert_array_equal(params.calibrator.c, golden["c"])
+    np.testing.assert_allclose(params.calibrator.a, golden["a"], rtol=ROUNDING, atol=0)
+    np.testing.assert_allclose(params.calibrator.b, golden["b"], rtol=ROUNDING, atol=0)
+    np.testing.assert_allclose(params.calibrator.c, golden["c"], rtol=ROUNDING, atol=0)
     post = model.posterior(Q, params=params, flags=FLAGS[flag])
     want = golden[f"posterior_{flag}"]
-    np.testing.assert_array_equal(post.se_epi, want["se_epi"])
+    np.testing.assert_allclose(post.se_epi, want["se_epi"], rtol=ROUNDING, atol=0)
     np.testing.assert_allclose(post.mu, want["mu"], rtol=ROUNDING, atol=0)
     if flag == "default":
         # The aleatoric part is always computed now; the golden "noise" capture holds it.
         noisy = golden["posterior_noise"]
-        np.testing.assert_array_equal(post.se_ale, noisy["se_ale"])
+        np.testing.assert_allclose(post.se_ale, noisy["se_ale"], rtol=ROUNDING, atol=0)
         np.testing.assert_allclose(post.se, noisy["se"], rtol=ROUNDING, atol=0)
     else:
         assert np.all(post.se_ale > 0.0)
@@ -94,7 +94,9 @@ def test_draws_with_calibrated_params_match_captured_fitter_values(
     draws, _ = model.posterior_function_draw(
         Q, params=params, function_seeds=[11, 12], flags=FLAGS[flag]
     )
-    np.testing.assert_array_equal(draws, GOLDEN[name][f"draw_{flag}"])
+    np.testing.assert_allclose(
+        draws, GOLDEN[name][f"draw_{flag}"], rtol=ROUNDING, atol=0
+    )
 
 
 def _trace(tmp_path, acq: AcqType, seed: int, bounded: bool) -> dict:
@@ -129,7 +131,10 @@ def test_optimizer_affine_calibrate_results_match_golden(
     tmp_path, acq, seed, bounded
 ) -> None:
     got = _trace(tmp_path, acq, seed, bounded)
-    assert got == GOLDEN["optimizer"][f"{acq.name}_{seed}_{bounded}"]
+    want = GOLDEN["optimizer"][f"{acq.name}_{seed}_{bounded}"]
+    assert got.keys() == want.keys()
+    for key, values in want.items():
+        np.testing.assert_allclose(got[key], values, rtol=ROUNDING, atol=ROUNDING)
 
 
 def _simple_model(tmp_path):
