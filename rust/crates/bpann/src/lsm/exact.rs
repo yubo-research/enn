@@ -16,6 +16,11 @@ const GRAM_MIN_DIM: usize = 8;
 const GRAM_Q_BLOCK: usize = 128;
 const GRAM_BLOCK_BYTES: usize = 256 << 10;
 
+const PLAIN_ROW_NS: usize = 9;
+pub(crate) fn separate_scan_ns(num_rows: usize, num_dim: usize) -> Option<usize> {
+    (num_rows < GRAM_MIN_ROWS || num_dim < GRAM_MIN_DIM).then_some(num_rows * PLAIN_ROW_NS)
+}
+
 const COLS_Q_BLOCK: usize = 96;
 const CENTER_SAMPLE_ROWS: usize = 256;
 

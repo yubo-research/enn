@@ -7,9 +7,12 @@ use ndarray::{ArrayView1, ArrayView2};
 use crate::distance::HeavyDims;
 use crate::lsm::node_ref::NodeRef;
 use crate::lsm::prefetch::prefetch_coalesced;
+use crate::lsm::query_threads::{map_chunks, worthwhile_threads, ThreadLimit};
 use crate::lsm::run::LsmRun;
 use crate::lsm::topk::TopK;
 use crate::ordered::OrderedFloat;
+
+const ROUTE_QUERY_NS: usize = 3_000;
 
 type RouteEntry = Reverse<(OrderedFloat<f64>, u16, u16, NodeRef)>;
 const _: () = assert!(std::mem::size_of::<RouteEntry>() == 24);
@@ -237,8 +240,35 @@ pub(crate) fn new_routes(
         })
         .collect()
 }
-
 pub(crate) fn advance_routes(
+    ctx: &RouteCtx<'_, '_, '_>,
+    routes: &mut [Route],
+    tops: &[TopK],
+    requests: &mut Vec<(u16, u32, u32)>,
+    limit: ThreadLimit,
+) {
+    let threads = if ctx.runs.iter().all(|r| r.index_resident()) {
+        let active = routes.iter().filter(|r| !r.done).count();
+        worthwhile_threads(active, ROUTE_QUERY_NS, limit)
+    } else {
+        1
+    };
+    if threads == 1 {
+        advance_together(ctx, routes, tops, requests);
+        return;
+    }
+    requests.extend(
+        map_chunks(routes, threads, |_, chunk| {
+            let mut found = Vec::new();
+            advance_together(ctx, chunk, tops, &mut found);
+            found
+        })
+        .into_iter()
+        .flatten(),
+    );
+}
+
+fn advance_together(
     ctx: &RouteCtx<'_, '_, '_>,
     routes: &mut [Route],
     tops: &[TopK],

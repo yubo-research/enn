@@ -179,6 +179,7 @@ fn query_landing_in_an_empty_leaf_still_gets_k_neighbours() {
         indexed_rows: 50,
         metric: &crate::distance::ScaledMetric::unscaled(2),
         leaves_per_query: 1,
+        threads: crate::lsm::query_threads::ThreadLimit::AtMost(1),
     };
     let q = Array2::from_shape_vec((20, d), (0..40).map(|i| 0.6 + 0.01 * i as f64).collect())
         .unwrap();

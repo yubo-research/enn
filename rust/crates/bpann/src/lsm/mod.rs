@@ -23,6 +23,7 @@ mod index_cache;
 pub mod leaf;
 pub(crate) mod leaf_score;
 mod leaf_simd;
+mod leaf_wave;
 #[cfg(test)]
 mod merge_probe;
 pub mod node_id;
@@ -42,6 +43,9 @@ pub mod quant;
 pub mod query;
 #[cfg(test)]
 mod query_tests;
+mod query_threads;
+#[cfg(test)]
+mod query_threads_tests;
 mod rebuild;
 mod route;
 pub mod row_batch;
@@ -53,6 +57,7 @@ mod run_count_tests;
 mod run_reach_tests;
 pub mod sample_tree;
 pub mod scan;
+pub mod search_ctx;
 pub mod temp_rows;
 pub mod topk;
 
@@ -482,6 +487,7 @@ impl LsmKdIndex {
             indexed_rows: self.indexed_rows,
             metric,
             leaves_per_query: self.search_scope.leaves_per_query(),
+            threads: query_threads::ThreadLimit::IdleCpus,
         };
         search_batch(&ctx, queries, search_k, exclude_nearest)
     }

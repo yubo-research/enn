@@ -420,10 +420,11 @@ fn a_query_reads_at_most_its_large_run_allowance_of_large_run_leaves() {
     assert!(per_query <= allowance, "{per_query} large-run leaf reads per query for {} large runs", large.len());
 }
 
-// A leaf requested by many queries of one batch is read once and scored for all of them (`query::split_unique_pages`).
+// A leaf requested by many queries of one batch is read once per search thread and scored for all of that thread's
+// queries (`leaf_wave::split_unique_pages`); only the first of these reads can reach the disk.
 // Without this grouping, clustered batches made up to 7000x more leaf reads and ran about 10% slower (EC2, 2026-12-16).
 #[test]
-fn a_batch_of_identical_queries_reads_each_disk_leaf_once() {
+fn a_batch_of_identical_queries_reads_each_disk_leaf_at_most_once_per_thread() {
     let (d, n, batch) = (4, 30_000, 97);
     let x = uniform_rows(n, d, 73);
     let dir = TempDir::new().unwrap();
@@ -442,5 +443,9 @@ fn a_batch_of_identical_queries_reads_each_disk_leaf_once() {
     let batch_reads = reads(&copies);
     let single_reads = reads(&one);
     assert!(single_reads > 0, "premise: a query reads disk leaves");
-    assert_eq!(batch_reads, single_reads, "100 identical queries should read the leaves of one query");
+    let threads = crate::lsm::query_threads::available_threads();
+    assert!(
+        batch_reads.is_multiple_of(single_reads) && batch_reads <= threads * single_reads,
+        "100 identical queries on up to {threads} threads made {batch_reads} leaf reads; one query makes {single_reads}"
+    );
 }
