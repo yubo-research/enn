@@ -321,13 +321,17 @@ impl Surrogate for ENNSurrogate {
         if self.state.model().is_none() {
             return Ok(None);
         }
-        let fitter_params = match &self.state {
-            FitState::Searched { fit, .. } => fit.fitter.params().cloned(),
-            FitState::Frozen { .. } | FitState::Unfitted => None,
+        let (fitter_params, fitter_region) = match &self.state {
+            FitState::Searched { fit, .. } => (
+                fit.fitter.params().cloned(),
+                Some(fit.fitter.region.clone()),
+            ),
+            FitState::Frozen { .. } | FitState::Unfitted => (None, None),
         };
         Ok(Some(SurrogateState {
             params: self.state.params().cloned(),
             fitter_params,
+            fitter_region,
         }))
     }
 
@@ -350,9 +354,9 @@ impl Surrogate for ENNSurrogate {
                 wanted
             )));
         }
-        let (params, fitter_params) = match saved {
-            Some(saved) => (saved.params, saved.fitter_params),
-            None => (None, None),
+        let (params, fitter_params, fitter_region) = match saved {
+            Some(saved) => (saved.params, saved.fitter_params, saved.fitter_region),
+            None => (None, None, None),
         };
         self.state = match self.config.fit_samples {
             FitSamples::Frozen => FitState::Frozen {
@@ -366,6 +370,9 @@ impl Surrogate for ENNSurrogate {
                 let mut fitter = ENNFitter::new(self.config.k.get());
                 if let Some(saved) = fitter_params {
                     fitter.set_params(saved);
+                }
+                if let Some(saved) = fitter_region {
+                    fitter.region = saved;
                 }
                 FitState::Searched {
                     model,

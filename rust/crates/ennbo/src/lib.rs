@@ -103,6 +103,7 @@ pub mod philox_hash;
 pub mod posterior;
 #[allow(missing_docs)]
 pub mod reservoir;
+mod scale_trust_region;
 #[allow(missing_docs)]
 pub mod stats;
 

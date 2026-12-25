@@ -6,6 +6,7 @@ use crate::error::ENNError;
 use crate::fit_samples::ScaleSearch;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
+use crate::scale_trust_region::{ScaleTrustRegion, LOG10_SCALE_MAX, LOG10_SCALE_MIN};
 
 pub const COUNT_TEMPERATURE_GRID: [f64; 5] = [0.1, 0.3, 1.0, 3.0, 10.0];
 pub const COUNT_TAU_GRID: [f64; 6] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0];
@@ -13,11 +14,16 @@ pub const COUNT_TAU_GRID: [f64; 6] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0];
 pub struct ENNFitter {
     pub(crate) k: i32,
     pub(crate) params: Option<ENNParams>,
+    pub(crate) region: ScaleTrustRegion,
 }
 
 impl ENNFitter {
     pub fn new(k: i32) -> Self {
-        Self { k, params: None }
+        Self {
+            k,
+            params: None,
+            region: ScaleTrustRegion::new(),
+        }
     }
 
     pub fn params(&self) -> Option<&ENNParams> {
@@ -35,8 +41,7 @@ impl ENNFitter {
         infer_prior_precision: bool,
         rng: &mut R,
     ) -> Result<Vec<ENNParams>, ENNError> {
-        let log_min = -3.0;
-        let log_max = 3.0;
+        let (log_min, log_max) = (LOG10_SCALE_MIN, LOG10_SCALE_MAX);
         let epi: Vec<f64> = (0..num_random)
             .map(|_| 10f64.powf(rng.random_range(log_min..=log_max)))
             .collect();
@@ -111,6 +116,28 @@ impl ENNFitter {
         Ok(best)
     }
 
+    fn searchable(
+        &self,
+        params: ENNParams,
+        search: &ScaleSearch,
+        all_counts: bool,
+    ) -> Result<ENNParams, ENNError> {
+        if all_counts {
+            return Ok(params.with_calibrator(None));
+        }
+        let kept = |inferred: bool, value: f64| if inferred { value } else { 0.0 };
+        ENNParams::new(
+            self.k,
+            params.epistemic_variance_scale,
+            kept(
+                search.infer_aleatoric_variance,
+                params.aleatoric_variance_scale,
+            ),
+        )
+        .and_then(|p| p.with_tau(kept(search.infer_prior_precision, params.tau)))
+        .map_err(|e| ENNError::InvalidParameter(format!("Invalid warm-start params: {e}")))
+    }
+
     pub fn ask<R: RngExt>(
         &mut self,
         model: &EpistemicNearestNeighbors,
@@ -128,39 +155,23 @@ impl ENNFitter {
             })?;
             return self.commit_ask(model, best, num_fit_samples, rng, affine_calibrate);
         }
+        let num_candidates = search.num_fit_candidates.get();
         let all_counts = model.families().iter().all(|f| !f.is_closed_form());
-        let mut paramss = if all_counts {
-            self.count_param_candidates(search.num_fit_candidates.get(), rng)?
-        } else {
-            self.build_random_param_candidates(
-                search.num_fit_candidates.get(),
+        let incumbent = warm
+            .map(|w| self.searchable(w, search, all_counts))
+            .transpose()?;
+        let mut paramss = match &incumbent {
+            _ if all_counts => self.count_param_candidates(num_candidates, rng)?,
+            Some(incumbent) => self.region.propose(incumbent, search, rng)?,
+            None => self.build_random_param_candidates(
+                num_candidates,
                 search.infer_aleatoric_variance,
                 search.infer_prior_precision,
                 rng,
-            )?
+            )?,
         };
-        if let (true, Some(warm)) = (all_counts, warm.as_ref()) {
-            paramss.push(warm.clone().with_calibrator(None));
-        } else if let Some(warm) = warm {
-            let warm_params = ENNParams::new(
-                self.k,
-                warm.epistemic_variance_scale,
-                if search.infer_aleatoric_variance {
-                    warm.aleatoric_variance_scale
-                } else {
-                    0.0
-                },
-            )
-            .and_then(|p| {
-                p.with_tau(if search.infer_prior_precision {
-                    warm.tau
-                } else {
-                    0.0
-                })
-            })
-            .map_err(|e| ENNError::InvalidParameter(format!("Invalid warm-start params: {e}")))?;
-            paramss.push(warm_params);
-        }
+        let has_incumbent = incumbent.is_some();
+        paramss.extend(incumbent);
         let indices: Vec<usize> = {
             let n = model.len();
             let p_actual = num_fit_samples.min(n);
@@ -187,6 +198,16 @@ impl ENNFitter {
             .max_by(|(_, a), (_, b)| a.total_cmp(b))
             .map(|(idx, _)| idx)
             .unwrap_or(0);
+        if has_incumbent && !all_counts {
+            let (incumbent_score, candidate_scores) =
+                logliks.split_last().expect("the incumbent is scored last");
+            let best_score = candidate_scores
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            self.region
+                .record_round(*incumbent_score, best_score, candidate_scores.len())?;
+        }
         let best = paramss.swap_remove(best_idx);
         self.commit_ask(model, best, num_fit_samples, rng, affine_calibrate)
     }
@@ -200,32 +221,27 @@ mod tests {
     use rand::SeedableRng;
 
     #[test]
-    fn ask_uses_explicit_warm_start() {
+    fn an_explicit_warm_start_is_the_incumbent_and_the_centre_of_the_proposals() {
         let train_x = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
         let train_y = array![[0.0], [1.0], [1.0], [2.0]];
         let model = crate::test_helpers::test_model(train_x, train_y, None, false);
         let warm = ENNParams::new(2, 2.5, 0.3).unwrap();
         let search = crate::fit_samples::test_search(2, 1, true);
-        let ask = |seed: u64, warm: Option<&ENNParams>| {
-            ENNFitter::new(2)
-                .ask(&model, &search, warm, &mut StdRng::seed_from_u64(seed))
-                .unwrap()
-        };
-        let mut warm_won = false;
+        let (mut kept, mut moved) = (0, 0);
         for seed in 0..20 {
-            let cold = ask(seed, None);
-            let p = ask(seed, Some(&warm));
+            let p = ENNFitter::new(2)
+                .ask(&model, &search, Some(&warm), &mut StdRng::seed_from_u64(seed))
+                .unwrap();
             assert_eq!(p.k_num_neighbors, 2);
-            assert!(
-                p == cold || p == warm,
-                "seed {seed}: {p:?} is neither {cold:?} nor {warm:?}"
-            );
-            warm_won |= p == warm;
+            let decades = (p.epistemic_variance_scale / 2.5).log10().abs();
+            assert!(decades <= 2.4 + 1e-9, "seed {seed}: moved {decades} decades");
+            if p == warm {
+                kept += 1;
+            } else {
+                moved += 1;
+            }
         }
-        assert!(
-            warm_won,
-            "the warm start never beat the single random candidate"
-        );
+        assert!(kept > 0 && moved > 0, "kept {kept}, moved {moved}");
     }
 
     #[test]

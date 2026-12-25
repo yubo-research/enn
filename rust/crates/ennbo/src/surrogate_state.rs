@@ -2,6 +2,7 @@ use crate::fit_samples::ScaleSearch;
 use crate::fitter::ENNFitter;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
+use crate::scale_trust_region::ScaleTrustRegion;
 
 pub(crate) const BULK_DISK_TELL_SKIP_FIT_ROWS: usize = 4_096;
 
@@ -50,6 +51,8 @@ impl AppendPlan {
 pub struct SurrogateState {
     pub(crate) params: Option<ENNParams>,
     pub(crate) fitter_params: Option<ENNParams>,
+    #[serde(default)]
+    pub(crate) fitter_region: Option<ScaleTrustRegion>,
 }
 
 pub(crate) struct ScaleFit {
