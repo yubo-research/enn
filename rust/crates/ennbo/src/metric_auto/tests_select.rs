@@ -202,7 +202,9 @@ fn too_few_rows_give_unit_weights_and_no_method() {
 fn streaming_refit_records_the_method_chosen_on_its_reservoir() {
     let s = interaction();
     let mut metric = AutoMetric::new(s.d, 1, vec![], 0).unwrap();
+    let mut last_fit = None;
     for start in (0..s.n).step_by(50) {
+        let refits = metric.num_refits();
         metric
             .observe(
                 &s.x[start * s.d..(start + 50) * s.d],
@@ -210,9 +212,12 @@ fn streaming_refit_records_the_method_chosen_on_its_reservoir() {
                 50,
             )
             .unwrap();
+        if metric.num_refits() > refits {
+            last_fit = Some((metric.rows.x().unwrap().to_vec(), metric.rows.y().to_vec()));
+        }
     }
-    let rows = &metric.rows;
-    let batch = auto_fit(&rows.x().unwrap(), rows.len(), s.d, rows.y(), 1, AUTO_K, &[]).unwrap();
+    let (x, y) = last_fit.expect("the metric was fitted");
+    let batch = auto_fit(&x, y.len(), s.d, &y, 1, AUTO_K, &[]).unwrap();
     assert!(metric.num_refits() >= 2);
     let snap = metric.snapshot();
     assert_eq!(snap.method, Some(MetricMethod::Permutation));

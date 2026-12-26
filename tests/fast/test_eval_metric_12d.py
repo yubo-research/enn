@@ -61,7 +61,7 @@ def test_advance_adds_rows_in_batches_and_auto_refits_inside_add(
             assert streamed.advance(hi - lo, mod.make_data, rng) > 0
         assert len(streamed.model) == 260
         assert streamed.model.metric.num_seen == 260
-        assert streamed.model.metric.num_refits == 2
+        assert streamed.model.metric.num_refits == 3, "at 100, 140 and 220 rows"
 
 
 def test_format_eval_line_mean_pm_se() -> None:

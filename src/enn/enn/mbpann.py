@@ -7,7 +7,8 @@ from enn import _rust
 AUTO_MIN_HELDOUT_GAIN = float(_rust.AUTO_MIN_HELDOUT_GAIN)
 AUTO_RESERVOIR_CAPACITY = int(_rust.AUTO_RESERVOIR_CAPACITY)
 AUTO_K = int(_rust.AUTO_K)
-AUTO_REFIT_GROWTH = float(_rust.AUTO_REFIT_GROWTH)
+FIT_EVERY_CHANGE_MAX_ROWS = int(_rust.FIT_EVERY_CHANGE_MAX_ROWS)
+FIT_GROWTH = float(_rust.FIT_GROWTH)
 AUTO_RESCALE_TOL = float(_rust.AUTO_RESCALE_TOL)
 
 
@@ -20,7 +21,6 @@ class MBPANNMetric:
         self,
         model,
         *,
-        refit_growth: float | None = None,
         tied_dims=None,
         seed: int | None = None,
         reservoir_capacity: int | None = None,
@@ -29,7 +29,6 @@ class MBPANNMetric:
         groups = None if tied_dims is None else [list(map(int, g)) for g in tied_dims]
         _rust.metric_configure(
             self._inner,
-            None if refit_growth is None else float(refit_growth),
             None if seed is None else int(seed),
             None if reservoir_capacity is None else int(reservoir_capacity),
             groups,

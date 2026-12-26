@@ -48,14 +48,12 @@ fn morbo_noise_aware_incumbent_y_is_mu_row_used_for_selection() {
     let y = array![[2.0, 2.0], [50.0, 1.0], [1.0, 50.0], [3.0, 3.0],];
     opt.tell(&x.view(), &y.view(), None).unwrap();
 
-    let sur = opt.surrogate().expect("enn surrogate");
     let y_all = opt.y_obs().expect("y observations");
     let x_all = opt.x_obs().expect("x observations");
     let n = y_all.nrows();
     assert_eq!(n, 4);
 
-    let pred = sur.predict(&x_all.view()).expect("predict");
-    let mu = crate::distribution::as_matrix(pred.mean()).unwrap();
+    let mu = opt.posterior_mu(&x_all.view()).expect("predict");
 
     let scores_on_y = opt
         .trust_region()

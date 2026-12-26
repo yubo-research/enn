@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::backend::{EnnBackend, StoredOutputs};
 use crate::error::ENNError;
+use crate::fit_schedule::{DataVersion, StoreChanges};
 use crate::layout::EnnLayout;
 use crate::likelihood::{check_count_yvar, check_rows, resolve_families, Likelihood};
 use crate::metric_auto::AutoMetric;
@@ -46,6 +47,7 @@ pub struct EpistemicNearestNeighbors {
     moments_saved_obs: usize,
     pub(crate) auto_metric: Option<AutoMetric>,
     tied_groups: Vec<Vec<usize>>,
+    changes: StoreChanges,
 }
 
 impl EpistemicNearestNeighbors {
@@ -186,6 +188,7 @@ impl EpistemicNearestNeighbors {
             moments_saved_obs: 0,
             auto_metric: None,
             tied_groups: Vec::new(),
+            changes: StoreChanges::of_new_store(),
         };
         if let Some(rows) = unindexed {
             model.index_rows_after_metric(tied_dims.clone(), rows)?;
@@ -300,6 +303,14 @@ impl EpistemicNearestNeighbors {
 
     pub(crate) fn num_obs(&self) -> usize {
         self.num_obs
+    }
+
+    pub(crate) fn data_version(&self) -> DataVersion {
+        self.changes.version(self.num_obs)
+    }
+
+    pub(crate) fn store_instance(&self) -> u64 {
+        self.changes.store()
     }
 
     pub fn num_dim(&self) -> usize {

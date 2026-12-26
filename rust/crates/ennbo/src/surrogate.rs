@@ -12,7 +12,7 @@ use crate::fit_samples::FitSamples;
 use crate::fitter::ENNFitter;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::{ENNParams, PosteriorFlags};
-use crate::surrogate_state::{AppendInput, AppendPlan, FitState, ScaleFit, SurrogateState};
+use crate::surrogate_state::{FitSeed, FitState, ScaleFit, SurrogateState, BULK_APPEND_ROWS};
 
 fn next_function_seeds(rng: &mut dyn Rng, num_samples: usize) -> Vec<i64> {
     let mut seed_bytes = [0u8; 8];
@@ -21,10 +21,10 @@ fn next_function_seeds(rng: &mut dyn Rng, num_samples: usize) -> Vec<i64> {
     (0..num_samples as i64).map(|i| base_seed + i).collect()
 }
 
-fn derived_rng(rng: &mut dyn Rng) -> rand::rngs::StdRng {
-    let mut seed_bytes = [0u8; 32];
-    rng.fill_bytes(&mut seed_bytes);
-    rand::rngs::StdRng::from_seed(seed_bytes)
+fn draw_fit_seed(rng: &mut dyn Rng) -> FitSeed {
+    let mut seed = FitSeed::default();
+    rng.fill_bytes(&mut seed);
+    seed
 }
 
 pub struct ENNSurrogate {
@@ -56,11 +56,12 @@ impl ENNSurrogate {
             .ok_or_else(|| ENNError::InvalidParameter("Surrogate not fitted".to_string()))
     }
 
-    fn params_or_default(&self) -> Result<ENNParams, ENNError> {
-        match self.state.params() {
-            Some(p) => Ok(p.clone()),
-            None => self.config.default_params(),
-        }
+    fn fitted(&self) -> Result<(&EpistemicNearestNeighbors, &ENNParams), ENNError> {
+        let model = self.fitted_model()?;
+        let params = self
+            .params()
+            .ok_or_else(|| ENNError::Internal("a refreshed surrogate has no params".into()))?;
+        Ok((model, params))
     }
 
     fn construct_model(
@@ -79,63 +80,34 @@ impl ENNSurrogate {
         )
     }
 
-    fn search_scales(&mut self, rng: &mut rand::rngs::StdRng) -> Result<(), ENNError> {
-        if let FitState::Searched { model, fit } = &mut self.state {
-            let ScaleFit {
-                search,
-                fitter,
-                params,
-            } = fit.as_mut();
-            *params = Some(fitter.ask(model, search, params.as_ref(), rng)?);
-        }
-        Ok(())
+    fn settle_rows(&self) -> Result<(), ENNError> {
+        let model = self.fitted_model()?;
+        model.ensure_index_sync()?;
+        model.index_access().release_observation_pages()
     }
 
-    fn apply_plan(
-        &mut self,
-        plan: AppendPlan,
-        rng: &mut rand::rngs::StdRng,
-    ) -> Result<(), ENNError> {
-        if plan.sync {
-            self.fitted_model()?.ensure_index_sync()?;
-        }
-        if plan.search {
-            self.search_scales(rng)?;
-        }
-        if plan.release {
-            self.fitted_model()?
-                .index_access()
-                .release_observation_pages()?;
-        }
-        Ok(())
-    }
-
-    fn fit_append_internal(
+    fn append_rows(
         &mut self,
         x_new: &ArrayView2<f64>,
         y_new: &ArrayView2<f64>,
         yvar_new: Option<&ArrayView2<f64>>,
-        rng: &mut rand::rngs::StdRng,
+        seed: FitSeed,
     ) -> Result<(), ENNError> {
-        match &mut self.state {
-            FitState::Unfitted => return self.start_model(x_new, y_new, yvar_new, None, rng),
-            FitState::Frozen { model, .. } | FitState::Searched { model, .. } => {
-                if !self.replaying {
-                    model.add(x_new, y_new, yvar_new)?;
-                }
+        let model = match &mut self.state {
+            FitState::Unfitted => return self.start_model(x_new, y_new, yvar_new, None, seed),
+            FitState::Frozen { model, .. } => model,
+            FitState::Searched { model, fit } => {
+                fit.seed = seed;
+                model
             }
+        };
+        if !self.replaying {
+            model.add(x_new, y_new, yvar_new)?;
         }
-        let has_params = self.state.params().is_some();
-        let frozen = matches!(self.state, FitState::Frozen { .. });
-        self.apply_plan(
-            AppendPlan::new(AppendInput {
-                rows: x_new.nrows(),
-                frozen,
-                has_params,
-                initial: false,
-            }),
-            rng,
-        )
+        if x_new.nrows() >= BULK_APPEND_ROWS {
+            self.settle_rows()?;
+        }
+        Ok(())
     }
 
     fn start_model(
@@ -144,7 +116,7 @@ impl ENNSurrogate {
         y_new: &ArrayView2<f64>,
         yvar_new: Option<&ArrayView2<f64>>,
         warm: Option<ENNParams>,
-        rng: &mut rand::rngs::StdRng,
+        seed: FitSeed,
     ) -> Result<(), ENNError> {
         let model = self.construct_model(x_new, y_new, yvar_new)?;
         self.state = match self.config.fit_samples {
@@ -158,19 +130,11 @@ impl ENNSurrogate {
                     search,
                     fitter: ENNFitter::new(self.config.k.get()),
                     params: warm,
+                    seed,
                 }),
             },
         };
-        let frozen = self.config.fit_samples.is_frozen();
-        self.apply_plan(
-            AppendPlan::new(AppendInput {
-                rows: x_new.nrows(),
-                frozen,
-                has_params: false,
-                initial: true,
-            }),
-            rng,
-        )
+        self.settle_rows()
     }
 }
 
@@ -225,14 +189,14 @@ impl Surrogate for ENNSurrogate {
         yvar: Option<&ArrayView2<f64>>,
         rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
-        let mut local_rng = derived_rng(rng);
+        let seed = draw_fit_seed(rng);
         let warm = self
             .state
             .params()
             .cloned()
             .map(|p| p.with_calibrator(None));
         self.clear_observations()?;
-        self.start_model(x, y, yvar, warm, &mut local_rng)
+        self.start_model(x, y, yvar, warm, seed)
     }
 
     fn fit_append(
@@ -242,15 +206,24 @@ impl Surrogate for ENNSurrogate {
         yvar_new: Option<&ArrayView2<f64>>,
         rng: &mut dyn Rng,
     ) -> Result<(), ENNError> {
-        let mut local_rng = derived_rng(rng);
-        self.fit_append_internal(x_new, y_new, yvar_new, &mut local_rng)
+        let seed = draw_fit_seed(rng);
+        self.append_rows(x_new, y_new, yvar_new, seed)
     }
 
-    fn tune(&mut self, rng: &mut dyn Rng) -> Result<(), ENNError> {
-        match self.state {
-            FitState::Searched { .. } => self.search_scales(&mut derived_rng(rng)),
-            FitState::Frozen { .. } | FitState::Unfitted => Ok(()),
-        }
+    fn refresh_fit(&mut self) -> Result<bool, ENNError> {
+        let FitState::Searched { model, fit } = &mut self.state else {
+            return Ok(false);
+        };
+        let ScaleFit {
+            search,
+            fitter,
+            params,
+            seed,
+        } = fit.as_mut();
+        let before = fitter.schedule().clone();
+        let mut rng = rand::rngs::StdRng::from_seed(*seed);
+        *params = Some(fitter.ask(model, search, params.as_ref(), &mut rng)?);
+        Ok(*fitter.schedule() != before)
     }
 
     fn validate_append(
@@ -287,10 +260,10 @@ impl Surrogate for ENNSurrogate {
         Ok(())
     }
 
-    fn predict(&self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
-        let model = self.fitted_model()?;
-        let params = self.params_or_default()?;
-        model.posterior(x, &params, &PosteriorFlags::new())
+    fn predict(&mut self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
+        self.refresh_fit()?;
+        let (model, params) = self.fitted()?;
+        model.posterior(x, params, &PosteriorFlags::new())
     }
 
     fn families(&self) -> Vec<Likelihood> {
@@ -302,18 +275,17 @@ impl Surrogate for ENNSurrogate {
     }
 
     fn sample(
-        &self,
+        &mut self,
         x: &ArrayView2<f64>,
         num_samples: usize,
         rng: &mut dyn Rng,
     ) -> Result<Array3<f64>, ENNError> {
-        let model = self.fitted_model()?;
-        let params = self.params_or_default()?;
-
+        self.refresh_fit()?;
+        let (model, params) = self.fitted()?;
         let flags = PosteriorFlags::new();
         let function_seeds = next_function_seeds(rng, num_samples);
         let (draws, _) =
-            model.posterior_function_draw_latent(x, &params, &function_seeds, &flags)?;
+            model.posterior_function_draw_latent(x, params, &function_seeds, &flags)?;
         Ok(draws)
     }
 
@@ -321,18 +293,17 @@ impl Surrogate for ENNSurrogate {
         if self.state.model().is_none() {
             return Ok(None);
         }
-        let (fitter_params, fitter_region) = match &self.state {
-            FitState::Searched { fit, .. } => (
-                fit.fitter.params().cloned(),
-                Some(fit.fitter.region.clone()),
-            ),
-            FitState::Frozen { .. } | FitState::Unfitted => (None, None),
-        };
-        Ok(Some(SurrogateState {
+        let mut state = SurrogateState {
             params: self.state.params().cloned(),
-            fitter_params,
-            fitter_region,
-        }))
+            ..SurrogateState::default()
+        };
+        if let FitState::Searched { fit, .. } = &self.state {
+            state.fitter_params = fit.fitter.params().cloned();
+            state.fitter_region = Some(fit.fitter.region.clone());
+            state.fit_schedule = fit.fitter.schedule().clone();
+            state.fit_seed = fit.seed;
+        }
+        Ok(Some(state))
     }
 
     fn restore_state(&mut self, saved: Option<SurrogateState>) -> Result<(), ENNError> {
@@ -354,10 +325,13 @@ impl Surrogate for ENNSurrogate {
                 wanted
             )));
         }
-        let (params, fitter_params, fitter_region) = match saved {
-            Some(saved) => (saved.params, saved.fitter_params, saved.fitter_region),
-            None => (None, None, None),
-        };
+        let SurrogateState {
+            params,
+            fitter_params,
+            fitter_region,
+            fit_schedule,
+            fit_seed,
+        } = saved.unwrap_or_default();
         self.state = match self.config.fit_samples {
             FitSamples::Frozen => FitState::Frozen {
                 params: match params {
@@ -374,12 +348,14 @@ impl Surrogate for ENNSurrogate {
                 if let Some(saved) = fitter_region {
                     fitter.region = saved;
                 }
+                fitter.resume(fit_schedule, &model, &search);
                 FitState::Searched {
                     model,
                     fit: Box::new(ScaleFit {
                         search,
                         fitter,
                         params,
+                        seed: fit_seed,
                     }),
                 }
             }
@@ -432,6 +408,7 @@ mod tests {
 
         let mut rng = StdRng::seed_from_u64(42);
         surrogate.fit(&x.view(), &y.view(), None, &mut rng).unwrap();
+        surrogate.refresh_fit().unwrap();
 
         assert!(surrogate.model().is_some());
         assert!(surrogate.params().is_some());
@@ -628,9 +605,8 @@ mod tests {
         let mut sur = ENNSurrogate::new(config);
         sur.fit(&x.view(), &y.view(), None, &mut StdRng::seed_from_u64(7))
             .unwrap();
-        let model = sur.model().unwrap();
-        let params = sur.params().unwrap();
-        assert!(params.calibrator.is_some());
+        sur.refresh_fit().unwrap();
+        assert!(sur.params().unwrap().calibrator.is_some());
 
         let mut rng = StdRng::seed_from_u64(5);
         let mut expected_rng = StdRng::seed_from_u64(5);
@@ -638,6 +614,7 @@ mod tests {
         let latent = sur.sample(&query.view(), 2, &mut rng).unwrap();
         assert_eq!(rng.next_u64(), expected_rng.next_u64());
 
+        let (model, params) = sur.fitted().unwrap();
         let (published, _) = model
             .posterior_function_draw(&query.view(), params, &seeds, &PosteriorFlags::new())
             .unwrap();
@@ -673,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn fit_append_disk_drains_pending_before_search() {
+    fn a_bulk_append_indexes_every_row() {
         use ndarray::Array2;
         use tempfile::TempDir;
 
@@ -700,7 +677,7 @@ mod tests {
         assert_eq!(
             indexed_rows(&sur),
             model.len(),
-            "the index must cover num_obs after fit_append sync-before-fit"
+            "the index must cover num_obs after a bulk fit_append"
         );
     }
 
@@ -735,7 +712,7 @@ mod tests {
     }
 
     #[test]
-    fn fit_append_disk_streaming_skips_sync_when_params_exist() {
+    fn small_appends_keep_at_most_the_stored_rows_indexed() {
         use tempfile::TempDir;
 
         let dir = TempDir::new().unwrap();
@@ -751,7 +728,6 @@ mod tests {
         let x0 = array![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         let y0 = array![[0.0], [1.0], [0.5]];
         sur.fit(&x0.view(), &y0.view(), None, &mut rng).unwrap();
-        assert!(sur.params().is_some(), "initial fit must set params");
 
         let before = indexed_rows(&sur);
         for i in 0..20 {

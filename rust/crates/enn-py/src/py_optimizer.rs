@@ -198,7 +198,7 @@ impl PyOptimizer {
     }
 
     fn posterior_mu<'py>(
-        &self,
+        &mut self,
         py: Python<'py>,
         x: PyReadonlyArrayDyn<f64>,
     ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {

@@ -33,7 +33,7 @@ impl Surrogate for TieSurrogate {
         Ok(())
     }
 
-    fn predict(&self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
+    fn predict(&mut self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError> {
         let n = x.nrows();
         let m = 2usize;
         ENNDistribution::new(
@@ -46,7 +46,7 @@ impl Surrogate for TieSurrogate {
     }
 
     fn sample(
-        &self,
+        &mut self,
         x: &ArrayView2<f64>,
         num_samples: usize,
         _rng: &mut dyn Rng,
@@ -124,7 +124,7 @@ fn morbo_optimizer_scalarize_ready(seed: u64) -> Optimizer {
 fn morbo_thompson_tie_break_should_vary_with_rng() {
     let opt = morbo_optimizer_scalarize_ready(10);
     let x_cand = array![[0.11, 0.21], [0.12, 0.22], [0.13, 0.23], [0.14, 0.24],];
-    let sur = TieSurrogate {
+    let mut sur = TieSurrogate {
         sample_value: 1.0,
         mu: 0.0,
         se: 0.0,
@@ -132,7 +132,7 @@ fn morbo_thompson_tie_break_should_vary_with_rng() {
     let mut picks = Vec::new();
     for seed in 0..40u64 {
         let mut rng = StdRng::seed_from_u64(seed);
-        let out = select_with_thompson(&opt, &sur, &x_cand.view(), 2, &mut rng).unwrap();
+        let out = select_with_thompson(&opt, &mut sur, &x_cand.view(), 2, &mut rng).unwrap();
         picks.push(format!("{:.8},{:.8}", out[[0, 0]], out[[0, 1]]));
     }
     let unique: std::collections::HashSet<String> = picks.into_iter().collect();
@@ -153,7 +153,7 @@ fn morbo_ucb_equal_scores_should_vary_with_rng() {
         [0.15, 0.25],
         [0.16, 0.26],
     ];
-    let sur = TieSurrogate {
+    let mut sur = TieSurrogate {
         sample_value: 0.0,
         mu: 1.0,
         se: 0.0,
@@ -161,7 +161,7 @@ fn morbo_ucb_equal_scores_should_vary_with_rng() {
     let mut picks = Vec::new();
     for seed in 0..40u64 {
         let mut rng = StdRng::seed_from_u64(seed);
-        let out = select_with_ucb(&opt, &sur, &x_cand.view(), 2, 1.0, &mut rng).unwrap();
+        let out = select_with_ucb(&opt, &mut sur, &x_cand.view(), 2, 1.0, &mut rng).unwrap();
         picks.push(format!("{:.8},{:.8}", out[[0, 0]], out[[0, 1]]));
     }
     let unique: std::collections::HashSet<String> = picks.into_iter().collect();
@@ -331,7 +331,7 @@ fn morbo_on_propose_rescalarize_via_ask_turbo() {
 
 #[test]
 fn kiss_tie_surrogate_type() {
-    let sur = TieSurrogate {
+    let mut sur = TieSurrogate {
         sample_value: 0.0,
         mu: 0.0,
         se: 1.0,

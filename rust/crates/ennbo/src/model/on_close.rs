@@ -43,7 +43,7 @@ mod tests {
     fn create(dir: &Path, d: usize) -> EpistemicNearestNeighbors {
         let layout = EnnLayout::new(dir, true).unwrap();
         let mut model = EpistemicNearestNeighbors::new_empty(d, 1, layout).unwrap();
-        model.metric_configure(None, None, Some(CAPACITY)).unwrap();
+        model.metric_configure(None, Some(CAPACITY)).unwrap();
         model
     }
 

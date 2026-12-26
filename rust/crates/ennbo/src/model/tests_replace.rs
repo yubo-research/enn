@@ -152,7 +152,6 @@ fn the_metric_is_learned_from_replaced_values_in_open_and_reopened_models() {
         let dir = TempDir::new().unwrap();
         let layout = EnnLayout::new(dir.path(), true).unwrap();
         let mut model = EpistemicNearestNeighbors::new_empty(d, 1, layout).unwrap();
-        model.metric_configure(Some(1e9), None, None).unwrap();
         model.add(&x.slice(s![..300, ..]), &first_y.slice(s![..300, ..]), None).unwrap();
         if replaced {
             let rows: Vec<usize> = (0..300).collect();
@@ -163,7 +162,6 @@ fn the_metric_is_learned_from_replaced_values_in_open_and_reopened_models() {
             drop(model);
             model = EpistemicNearestNeighbors::open(dir.path()).unwrap();
         }
-        model.metric_configure(Some(1.000_001), None, None).unwrap();
         model.auto_metric.as_mut().unwrap().refit_on_next_row();
         model.add(&x.slice(s![300.., ..]), &new.slice(s![300.., ..]), None).unwrap();
         model.metric_weights().unwrap().to_vec()

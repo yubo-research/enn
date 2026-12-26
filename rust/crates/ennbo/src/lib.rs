@@ -41,6 +41,7 @@ pub mod file_config;
 pub mod fit;
 #[allow(missing_docs)]
 pub mod fit_samples;
+pub mod fit_schedule;
 #[allow(missing_docs)]
 pub mod fitter;
 #[cfg(test)]

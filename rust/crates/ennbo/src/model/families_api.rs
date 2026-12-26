@@ -34,6 +34,7 @@ impl EpistemicNearestNeighbors {
             moments_saved_obs: 0,
             auto_metric: None,
             tied_groups: Vec::new(),
+            changes: crate::fit_schedule::StoreChanges::of_new_store(),
         };
         if auto {
             model.enable_auto_metric(

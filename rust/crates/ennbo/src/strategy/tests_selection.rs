@@ -259,15 +259,15 @@ fn select_with_functions_direct_smoke() {
     let xf = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8]];
     let yf = array![[0.0], [1.0], [0.5]];
     opt.tell(&xf.view(), &yf.view(), None).unwrap();
-    let sur = opt.surrogate().expect("enn surrogate");
+    let mut sur = opt.surrogate.take().expect("enn surrogate");
 
-    let out_ts = select_with_thompson(&opt, sur, &x_cand.view(), 2, &mut rng).unwrap();
+    let out_ts = select_with_thompson(&opt, sur.as_mut(), &x_cand.view(), 2, &mut rng).unwrap();
     assert_eq!(out_ts.nrows(), 2);
 
-    let out_ucb = select_with_ucb(&opt, sur, &x_cand.view(), 2, 1.0, &mut rng).unwrap();
+    let out_ucb = select_with_ucb(&opt, sur.as_mut(), &x_cand.view(), 2, 1.0, &mut rng).unwrap();
     assert_eq!(out_ucb.nrows(), 2);
 
-    let out_pf = select_with_pareto(sur, &x_cand.view(), 2, &mut rng).unwrap();
+    let out_pf = select_with_pareto(sur.as_mut(), &x_cand.view(), 2, &mut rng).unwrap();
     assert_eq!(out_pf.nrows(), 2);
 }
 
@@ -302,7 +302,7 @@ fn select_with_pareto_scores_natural_mean_and_width_under_censoring() {
     let xf = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8], [0.7, 0.3]];
     let yf = array![[0.1], [0.9], [0.4], [0.6]];
     opt.tell(&xf.view(), &yf.view(), None).unwrap();
-    let sur = opt.surrogate().expect("enn surrogate");
+    let mut sur = opt.surrogate.take().expect("enn surrogate");
     let x_cand = array![
         [0.1, 0.2],
         [0.3, 0.4],
@@ -313,7 +313,7 @@ fn select_with_pareto_scores_natural_mean_and_width_under_censoring() {
     ];
     let mut rng_a = StdRng::seed_from_u64(404);
     let mut rng_b = StdRng::seed_from_u64(404);
-    let out = select_with_pareto(sur, &x_cand.view(), 2, &mut rng_a).unwrap();
+    let out = select_with_pareto(sur.as_mut(), &x_cand.view(), 2, &mut rng_a).unwrap();
     let pred = sur.predict(&x_cand.view()).unwrap();
     let width = pred
         .confidence_width(super::select::PARETO_LEVEL, crate::likelihood::Uncertainty::Epistemic)
@@ -357,10 +357,10 @@ fn select_with_thompson_scores_latent_draws_under_censoring() {
     let xf = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8], [0.7, 0.3]];
     let yf = array![[0.1], [0.9], [0.4], [0.6]];
     opt.tell(&xf.view(), &yf.view(), None).unwrap();
-    let sur = opt.surrogate().expect("enn surrogate");
+    let mut sur = opt.surrogate.take().expect("enn surrogate");
     let x_cand = array![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6], [0.7, 0.8]];
     let mut rng_sel = StdRng::seed_from_u64(606);
-    let out = select_with_thompson(&opt, sur, &x_cand.view(), 2, &mut rng_sel).unwrap();
+    let out = select_with_thompson(&opt, sur.as_mut(), &x_cand.view(), 2, &mut rng_sel).unwrap();
     assert_eq!(out.nrows(), 2);
 
     let n_cand = x_cand.nrows();
@@ -392,7 +392,7 @@ fn select_with_ucb_picks_the_largest_mu_plus_beta_epistemic_se() {
     let xf = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8], [0.9, 0.1], [0.5, 0.5]];
     let yf = array![[0.0], [1.0], [0.5], [0.2], [0.7]];
     opt.tell(&xf.view(), &yf.view(), None).unwrap();
-    let sur = opt.surrogate().expect("enn surrogate");
+    let mut sur = opt.surrogate.take().expect("enn surrogate");
     let mut x_cand = ndarray::Array2::from_shape_fn((40, 2), |(i, j)| {
         ((i * 7 + j * 13) % 40) as f64 / 40.0
     });
@@ -407,6 +407,6 @@ fn select_with_ucb_picks_the_largest_mu_plus_beta_epistemic_se() {
     };
     let best = score(1.0);
     assert_ne!(best, score(-1.0), "the fixture must separate UCB from LCB");
-    let out = select_with_ucb(&opt, sur, &x_cand.view(), 1, beta, &mut rng).unwrap();
+    let out = select_with_ucb(&opt, sur.as_mut(), &x_cand.view(), 1, beta, &mut rng).unwrap();
     assert_eq!(out.row(0), x_cand.row(best), "UCB must rank by the upper bound");
 }

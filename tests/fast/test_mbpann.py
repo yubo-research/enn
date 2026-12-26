@@ -7,8 +7,9 @@ from enn._rust import EpistemicNearestNeighbors as RustENN
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.mbpann import (
     AUTO_MIN_HELDOUT_GAIN,
-    AUTO_REFIT_GROWTH,
     AUTO_RESERVOIR_CAPACITY,
+    FIT_EVERY_CHANGE_MAX_ROWS,
+    FIT_GROWTH,
     MBPANNMetric,
     auto_uses_learned_metric,
 )
@@ -60,8 +61,10 @@ def test_set_weights_rescales_and_neighbors_follow_metric(tmp_path) -> None:
     )
 
 
-def test_retired_rebuild_drift_option_is_rejected(tmp_path) -> None:
+def test_retired_options_are_rejected(tmp_path) -> None:
     _, _, model = _model(tmp_path)
+    with pytest.raises(TypeError, match="refit_growth"):
+        MBPANNMetric(model, refit_growth=3.0)
     with pytest.raises(TypeError, match="rebuild_drift"):
         MBPANNMetric(model, rebuild_drift=0.3)
     with pytest.raises(AttributeError, match="missing_field"):
@@ -70,8 +73,6 @@ def test_retired_rebuild_drift_option_is_rejected(tmp_path) -> None:
 
 def test_mbpann_metric_validation(tmp_path) -> None:
     _, _, model = _model(tmp_path)
-    with pytest.raises(ValueError, match="refit_growth"):
-        MBPANNMetric(model, refit_growth=1.0)
     metric = model.metric
     with pytest.raises(ValueError, match="dimension"):
         metric.set_weights(np.ones(2))
@@ -183,8 +184,11 @@ def test_auto_refits_on_growth_schedule_and_applies_learned_weights(tmp_path) ->
     x, model, counts = _stream(tmp_path, lambda x: np.sin(6 * x[:, 0]), 600)
     metric = model.metric
     assert metric.method in ("sobol", "ridge", "permutation")
-    assert AUTO_REFIT_GROWTH == 1.5 and AUTO_RESERVOIR_CAPACITY == 10_000
-    assert counts == [0, 1, 2, 2, 3, 3, 3, 4, 4, 4, 4, 5]
+    assert (FIT_EVERY_CHANGE_MAX_ROWS, FIT_GROWTH) == (
+        100,
+        1.3,
+    ) and AUTO_RESERVOIR_CAPACITY == 10_000
+    assert counts == [0, 1, 2, 3, 3, 4, 4, 5, 5, 5, 6, 6]
     assert metric.uses_learned_metric and metric.heldout_gain > 0
     assert metric.weights[0] > 1e3 * metric.weights[1:].max()
     q = np.array([[0.3, 0.6, 0.9]])
@@ -193,23 +197,10 @@ def test_auto_refits_on_growth_schedule_and_applies_learned_weights(tmp_path) ->
     )
 
 
-def test_refit_growth_and_capacity_reach_the_rust_policy(tmp_path) -> None:
+def test_capacity_reaches_the_rust_policy(tmp_path) -> None:
     rng = np.random.default_rng(0)
     x = rng.random((600, 3))
     y = np.sin(6 * x[:, 0])[:, None]
-    model = EpistemicNearestNeighbors(
-        x[:50],
-        y[:50],
-        weighting=True,
-        work_dir=tmp_path,
-    )
-    MBPANNMetric(model, refit_growth=3.0)
-    counts = [model.metric.num_refits]
-    for lo in range(50, 600, 50):
-        model.add(x[lo : lo + 50], y[lo : lo + 50])
-        counts.append(model.metric.num_refits)
-    assert counts == [0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2]
-
     small = EpistemicNearestNeighbors(
         x[:5],
         y[:5],

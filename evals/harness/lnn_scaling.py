@@ -31,7 +31,6 @@ from ops.cgroup import cgroup_limits, cgroup_mib, cgroup_stall_seconds, cgroup_s
 from ops.stress import DRAW_FLAGS, STRESS_QUERY_N
 
 MODEL = "LNN"
-REFIT_GROWTH = 10.0
 RESERVOIR_CAPACITY = 3000
 PATTERN_KINDS = {"uniform": "uniform", "optimizer": "trajectory"}
 GRID_MAX_N = 10**9
@@ -185,7 +184,6 @@ class LnNRun:
         if self.config.weighting:
             MBPANNMetric(
                 model,
-                refit_growth=REFIT_GROWTH,
                 reservoir_capacity=max(RESERVOIR_CAPACITY, len(x)),
             )
         return model

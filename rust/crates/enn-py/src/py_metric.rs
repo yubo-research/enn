@@ -168,10 +168,9 @@ pub fn metric_tied(model: PyRef<'_, PyEpistemicNearestNeighbors>) -> PyResult<Ve
 }
 
 #[pyfunction]
-#[pyo3(signature = (model, refit_growth=None, seed=None, reservoir_capacity=None, tied_dims=None))]
+#[pyo3(signature = (model, seed=None, reservoir_capacity=None, tied_dims=None))]
 pub fn metric_configure(
     mut model: PyRefMut<'_, PyEpistemicNearestNeighbors>,
-    refit_growth: Option<f64>,
     seed: Option<i64>,
     reservoir_capacity: Option<usize>,
     tied_dims: Option<Vec<Vec<usize>>>,
@@ -199,7 +198,7 @@ pub fn metric_configure(
     }
     model
         .inner
-        .metric_configure(refit_growth, seed, reservoir_capacity)
+        .metric_configure(seed, reservoir_capacity)
         .map_err(crate::py_args::enn_err)
 }
 

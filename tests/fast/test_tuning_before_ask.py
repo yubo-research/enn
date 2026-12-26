@@ -1,4 +1,4 @@
-"""The optimizer compares new variance scales with the current ones before every model-based ask."""
+"""The optimizer updates the variance scales before a query, and only after new rows."""
 
 import json
 
@@ -7,7 +7,7 @@ import pytest
 
 from enn import ENNFitConfig, ENNSurrogateConfig, create_optimizer, turbo_enn_config
 
-NUM_ASKS = 20
+NUM_ROUNDS = 20
 
 
 def _optimizer_after_one_tell(work_dir, fit):
@@ -27,21 +27,26 @@ def _saved_scales(work_dir):
 
 
 @pytest.mark.parametrize("samples, tuned", [(5, True), (None, False)])
-def test_asks_tune_the_scales_unless_they_are_frozen(tmp_path, samples, tuned):
-    fit = ENNFitConfig(num_fit_samples=samples)
-    optimizer = _optimizer_after_one_tell(tmp_path / "run", fit)
-    seen = {_saved_scales(tmp_path / "run")}
-    for _ in range(NUM_ASKS):
+def test_new_rows_update_the_scales_unless_they_are_frozen(tmp_path, samples, tuned):
+    optimizer = _optimizer_after_one_tell(
+        tmp_path / "run", ENNFitConfig(num_fit_samples=samples)
+    )
+    seen = set()
+    for _ in range(NUM_ROUNDS):
+        x = optimizer.ask(1)
+        scales = _saved_scales(tmp_path / "run")
         optimizer.ask(1)
-        seen.add(_saved_scales(tmp_path / "run"))
+        assert _saved_scales(tmp_path / "run") == scales, "no rows were added"
+        seen.add(scales)
+        optimizer.tell(x, np.sin(5.0 * x[:, :1]) + x[:, 1:2])
     assert (len(seen) > 1) == tuned
 
 
-def test_telemetry_reports_the_tuning_time_of_the_last_ask(tmp_path):
+def test_telemetry_reports_the_tuning_time_since_the_last_tell(tmp_path):
     optimizer = _optimizer_after_one_tell(
         tmp_path / "run", ENNFitConfig(num_fit_samples=5)
     )
-    assert optimizer.telemetry().dt_tune == 0.0
+    spent = optimizer.telemetry().dt_tune
+    assert spent > 0.0, "tell returns predictions, which need the fit"
     optimizer.ask(1)
-    telemetry = optimizer.telemetry()
-    assert 0.0 < telemetry.dt_tune < telemetry.dt_gen
+    assert optimizer.telemetry().dt_tune >= spent

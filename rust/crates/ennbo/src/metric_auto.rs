@@ -1,4 +1,5 @@
 use crate::error::ENNError;
+use crate::fit_schedule::{DataVersion, FitSchedule};
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
 use crate::metric_weights::{Dependence, DEPENDENCE_FLOOR};
 use crate::reservoir::{RowReservoir, SampleKey};
@@ -17,7 +18,6 @@ pub const AUTO_RESERVOIR_CAPACITY: usize = 10_000;
 
 pub const DISK_RESERVOIR_ABOVE_NUM_DIM: usize = 256;
 pub const AUTO_K: usize = 10;
-pub const AUTO_REFIT_GROWTH: f64 = 1.5;
 pub const AUTO_RESCALE_TOL: f64 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -123,8 +123,8 @@ pub struct AutoMetric {
     rows: RowReservoir,
     tied: Vec<Vec<usize>>,
     weights: Vec<f64>,
-    refit_growth: f64,
-    next_refit: usize,
+    schedule: FitSchedule,
+    replacements: u64,
     pub heldout_gain: Option<f64>,
     pub gain_se: Option<f64>,
     learned: bool,
@@ -152,8 +152,8 @@ impl AutoMetric {
             rows: RowReservoir::new(AUTO_RESERVOIR_CAPACITY, num_dim, num_outputs, seed)?,
             tied,
             weights: vec![1.0; num_dim],
-            refit_growth: AUTO_REFIT_GROWTH,
-            next_refit: MIN_DEPENDENCE_ROWS,
+            schedule: FitSchedule::default(),
+            replacements: 0,
             heldout_gain: None,
             gain_se: None,
             learned: false,
@@ -172,40 +172,32 @@ impl AutoMetric {
 
     pub fn configure(
         &mut self,
-        refit_growth: Option<f64>,
         seed: Option<u64>,
         capacity: Option<usize>,
     ) -> Result<(), ENNError> {
-        if let Some(growth) = refit_growth {
-            if growth <= 1.0 {
-                return Err(ENNError::InvalidParameter(format!(
-                    "refit_growth must be > 1, got {growth}"
-                )));
-            }
-        }
         if seed.is_some() || capacity.is_some() {
             self.rows.configure(
                 seed.unwrap_or_else(|| self.rows.seed()),
                 capacity.unwrap_or_else(|| self.rows.capacity()),
             )?;
         }
-        if let Some(growth) = refit_growth {
-            self.reschedule_refit(growth);
-        }
         Ok(())
     }
 
     #[cfg(test)]
     pub(crate) fn refit_on_next_row(&mut self) {
-        self.next_refit = 0;
+        self.schedule = FitSchedule::default();
     }
 
-    fn reschedule_refit(&mut self, growth: f64) {
-        if self.counters.num_refits > 0 {
-            let rescaled = (self.next_refit as f64 * growth / self.refit_growth).ceil() as usize;
-            self.next_refit = rescaled.max(MIN_DEPENDENCE_ROWS);
+    fn data_version(&self) -> DataVersion {
+        DataVersion {
+            rows: self.num_seen(),
+            replacements: self.replacements,
         }
-        self.refit_growth = growth;
+    }
+
+    fn refit_is_due(&self) -> bool {
+        self.num_seen() >= MIN_DEPENDENCE_ROWS && self.schedule.is_due(self.data_version())
     }
 
     pub fn seed(&self) -> u64 {
@@ -303,8 +295,7 @@ impl AutoMetric {
         self.gain_se = Some(se);
         self.method = fit.method;
         self.counters.num_refits += 1;
-        let grown = (self.refit_growth * self.num_seen() as f64).ceil() as usize;
-        self.next_refit = grown.max(MIN_DEPENDENCE_ROWS);
+        self.schedule.record_fit(self.data_version());
         let z = gain_z(gain, se);
         let passed = fit.dependence.as_ref().map(Dependence::passed);
         let keep = match (self.confirming().cloned(), &passed) {
@@ -342,6 +333,7 @@ impl AutoMetric {
     }
 
     pub(crate) fn reread_sample_from_store(&mut self) {
+        self.replacements += 1;
         self.rows.defer_values();
     }
 
@@ -370,7 +362,7 @@ impl AutoMetric {
             self.rows
                 .push_row(&x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m])?;
         }
-        if self.num_seen() < self.next_refit {
+        if !self.refit_is_due() {
             return Ok(None);
         }
         self.rows.load_deferred_values(|ids| {
@@ -399,37 +391,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn configure_updates_growth_seed_and_capacity_before_replacement() {
+    fn configure_updates_seed_and_capacity_before_replacement() {
         let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
-        metric.configure(Some(3.0), Some(7), Some(4)).unwrap();
-        assert_eq!(metric.refit_growth, 3.0);
+        metric.configure(Some(7), Some(4)).unwrap();
         assert_eq!(metric.seed(), 7);
         assert_eq!(metric.capacity(), 4);
-        assert!(metric.configure(Some(3.0), Some(7), Some(0)).is_err());
+        assert!(metric.configure(Some(7), Some(0)).is_err());
         metric
             .observe(&[0.0, 1.0, 0.2, 0.3], &[0.0, 1.0], 2)
             .unwrap();
-        assert!(metric.configure(Some(3.0), Some(7), Some(1)).is_err());
+        assert!(metric.configure(Some(7), Some(1)).is_err());
     }
 
     #[test]
-    fn configure_growth_reschedules_a_pending_refit() {
-        let n = 600;
-        let x: Vec<f64> = (0..n * 2)
-            .map(|i| ((i * 7919) % 1000) as f64 / 1000.0)
-            .collect();
-        let y: Vec<f64> = (0..n).map(|i| x[2 * i]).collect();
-        let mut metric = AutoMetric::new(2, 1, vec![], 0).unwrap();
-        metric.observe(&x, &y, n).unwrap();
-        let fits = metric.counters.num_refits;
-        assert!(fits >= 1);
-        let pending = metric.next_refit;
-        metric.configure(Some(1e12), None, None).unwrap();
-        assert!(metric.next_refit > 1000 * pending);
-        metric.observe(&x, &y, n).unwrap();
-        assert_eq!(metric.counters.num_refits, fits);
-        metric.configure(Some(2.0), None, None).unwrap();
-        assert!(metric.next_refit >= MIN_DEPENDENCE_ROWS);
+    fn the_metric_is_refitted_at_100_rows_and_then_after_30_percent_growth() {
+        let (x, y) = one_axis_stream(400, 0);
+        let mut metric = AutoMetric::new(3, 1, vec![], 0).unwrap();
+        let mut fitted_at = Vec::new();
+        for i in 0..400 {
+            let before = metric.num_refits();
+            metric.observe(&x[3 * i..3 * i + 3], &y[i..i + 1], 1).unwrap();
+            if metric.num_refits() > before {
+                fitted_at.push(metric.num_seen());
+            }
+        }
+        assert_eq!(fitted_at, [100, 130, 169, 220, 286, 372]);
     }
 
     #[test]
@@ -458,12 +444,9 @@ mod tests {
         let mut metric = AutoMetric::new(2, 1, vec![], 4).unwrap();
         let seed = metric.seed();
         let capacity = metric.capacity();
-        metric.configure(Some(3.0), None, None).unwrap();
-        assert_eq!(metric.refit_growth, 3.0);
         assert_eq!(metric.seed(), seed);
         assert_eq!(metric.capacity(), capacity);
-        metric.configure(None, Some(seed + 1), None).unwrap();
-        assert_eq!(metric.refit_growth, 3.0);
+        metric.configure(Some(seed + 1), None).unwrap();
         assert_eq!(metric.seed(), seed + 1);
         assert_eq!(metric.capacity(), capacity);
     }
@@ -536,7 +519,7 @@ mod tests {
 
     fn metric_past_capacity(prev: PrevFit, learned: bool) -> (AutoMetric, AutoFit) {
         let mut metric = AutoMetric::new(3, 1, vec![], 5).unwrap();
-        metric.configure(None, None, Some(200)).unwrap();
+        metric.configure(None, Some(200)).unwrap();
         let (x, y) = one_axis_stream(300, 0);
         for i in 0..300 {
             metric

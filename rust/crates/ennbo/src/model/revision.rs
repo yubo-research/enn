@@ -45,6 +45,7 @@ impl EpistemicNearestNeighbors {
         let sum = |t: &Option<Vec<u64>>| t.as_ref().map_or(rows.len() as u64, |t| t.iter().sum());
         let old_trials = sum(&trials_in(self)?);
         self.mark_revised()?;
+        self.changes.note_replacement();
         YMoments::forget_saved(self.layout.work_dir())?;
         if let Some(metric) = self.auto_metric.as_mut() {
             metric.reread_sample_from_store();
@@ -59,7 +60,8 @@ impl EpistemicNearestNeighbors {
         self.y_moments
             .set_extra_trials(kept + sum(&new_trials) - rows.len() as u64);
         self.refresh_y_scale();
-        self.save_moments()
+        self.save_moments()?;
+        self.refit_auto_metric_if_due()
     }
 
     fn mark_revised(&self) -> Result<(), ENNError> {

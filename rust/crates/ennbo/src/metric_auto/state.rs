@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AutoMetric, MetricCounters, MetricMethod, PrevFit};
 use crate::error::ENNError;
+use crate::fit_schedule::FitSchedule;
 use crate::reservoir::ReservoirState;
 
 use crate::store_files::{METRIC_STATE_FILE, RESERVOIR_LIVE_FILE, RESERVOIR_STATE_FILE};
@@ -14,8 +15,8 @@ pub(crate) const RESERVOIR_SAVE_PERIODS: usize = 8;
 pub(crate) struct AutoMetricState {
     seed: u64,
     capacity: usize,
-    refit_growth: Option<f64>,
-    next_refit: usize,
+    #[serde(default)]
+    schedule: FitSchedule,
     heldout_gain: Option<f64>,
     #[serde(default)]
     method: Option<MetricMethod>,
@@ -41,8 +42,7 @@ impl AutoMetric {
         let state = AutoMetricState {
             seed: self.seed(),
             capacity: self.capacity(),
-            refit_growth: Some(self.refit_growth),
-            next_refit: self.next_refit,
+            schedule: self.schedule.clone(),
             heldout_gain: self.heldout_gain,
             method: self.method,
             counters: self.counters,
@@ -94,7 +94,6 @@ impl AutoMetric {
 
     pub(crate) fn apply_policy(&mut self, state: &AutoMetricState) -> Result<(), ENNError> {
         self.configure(
-            Some(state.refit_growth.unwrap_or(f64::INFINITY)),
             Some(state.seed),
             Some(state.capacity),
         )
@@ -111,7 +110,7 @@ impl AutoMetric {
     }
 
     pub(crate) fn restore_progress(&mut self, state: AutoMetricState) {
-        self.next_refit = state.next_refit;
+        self.schedule = state.schedule;
         self.heldout_gain = state.heldout_gain;
         self.gain_se = state.gain_se;
         self.learned = state.learned.unwrap_or_else(|| {
@@ -131,14 +130,14 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn state_round_trips_including_infinite_policy_and_gain() {
+    fn state_round_trips_including_an_infinite_gain() {
         let dir = TempDir::new().unwrap();
         let mut saved = AutoMetric::new(2, 1, vec![], 3).unwrap();
         saved
-            .configure(Some(f64::INFINITY), Some(9), Some(5))
+            .configure(Some(9), Some(5))
             .unwrap();
         saved.heldout_gain = Some(f64::NEG_INFINITY);
-        saved.next_refit = 77;
+        saved.schedule.record_fit(saved.data_version());
         saved.counters.num_refits = 4;
         let prev = PrevFit {
             z: gain_z_extreme(),
@@ -153,8 +152,8 @@ mod tests {
         restored.restore_progress(state);
         assert_eq!(restored.seed(), 9);
         assert_eq!(restored.capacity(), 5);
-        assert_eq!(restored.refit_growth, f64::INFINITY);
-        assert_eq!(restored.next_refit, 77);
+        assert_ne!(restored.schedule, FitSchedule::default());
+        assert_eq!(restored.schedule, saved.schedule);
         assert_eq!(restored.heldout_gain, None);
         assert_eq!(restored.counters.num_refits, 4);
         assert_eq!(restored.prev_fit, Some(prev));
@@ -172,7 +171,7 @@ mod tests {
 
     fn small_sample() -> AutoMetric {
         let mut metric = AutoMetric::new(2, 1, vec![], 1).unwrap();
-        metric.configure(None, None, Some(4)).unwrap();
+        metric.configure(None, Some(4)).unwrap();
         metric
     }
 
@@ -206,7 +205,7 @@ mod tests {
         metric.save_reservoir_if_due(dir.path()).unwrap();
         assert_eq!(metric.saved_reservoir(dir.path(), due), Some(metric.rows.state()));
         assert!(metric.saved_reservoir(dir.path(), due - 1).is_none());
-        metric.configure(None, None, Some(5)).unwrap();
+        metric.configure(None, Some(5)).unwrap();
         metric.save_reservoir(dir.path()).unwrap();
         assert!(metric.saved_reservoir(dir.path(), due).is_none(), "4 slots cannot fill 5 places");
     }
@@ -226,7 +225,7 @@ mod tests {
         let path = dir.path().join(METRIC_STATE_FILE);
         let text = std::fs::read_to_string(&path).unwrap();
         let old = text
-            .replacen("\"next_refit\"", "\"rebuild_drift\":0.3,\"next_refit\"", 1)
+            .replacen("\"schedule\"", "\"rebuild_drift\":0.3,\"refit_growth\":1.5,\"next_refit\":150,\"schedule\"", 1)
             .replacen("\"num_rescales\"", "\"num_rebuilds\":2,\"num_rescales\"", 1);
         assert!(old.contains("rebuild_drift") && old.contains("num_rebuilds"));
         std::fs::write(&path, old).unwrap();

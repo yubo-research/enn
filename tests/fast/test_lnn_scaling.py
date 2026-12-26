@@ -274,7 +274,6 @@ def test_build_applies_the_scaling_metric_policy(tmp_path, monkeypatch) -> None:
     assert run.build(x, x[:, :1]).weighting
     assert calls == [
         {
-            "refit_growth": mod.REFIT_GROWTH,
             "reservoir_capacity": mod.RESERVOIR_CAPACITY,
         }
     ]

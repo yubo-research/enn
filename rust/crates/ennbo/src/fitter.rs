@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::error::ENNError;
 use crate::fit_samples::ScaleSearch;
+use crate::fit_schedule::FitSchedule;
 use crate::model::EpistemicNearestNeighbors;
 use crate::params::ENNParams;
 use crate::scale_trust_region::{ScaleTrustRegion, LOG10_SCALE_MAX, LOG10_SCALE_MIN};
@@ -11,10 +12,18 @@ use crate::scale_trust_region::{ScaleTrustRegion, LOG10_SCALE_MAX, LOG10_SCALE_M
 pub const COUNT_TEMPERATURE_GRID: [f64; 5] = [0.1, 0.3, 1.0, 3.0, 10.0];
 pub const COUNT_TAU_GRID: [f64; 6] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FitSubject {
+    store: u64,
+    search: ScaleSearch,
+}
+
 pub struct ENNFitter {
     pub(crate) k: i32,
     pub(crate) params: Option<ENNParams>,
     pub(crate) region: ScaleTrustRegion,
+    schedule: FitSchedule,
+    subject: Option<FitSubject>,
 }
 
 impl ENNFitter {
@@ -23,6 +32,8 @@ impl ENNFitter {
             k,
             params: None,
             region: ScaleTrustRegion::new(),
+            schedule: FitSchedule::default(),
+            subject: None,
         }
     }
 
@@ -32,6 +43,23 @@ impl ENNFitter {
 
     pub fn set_params(&mut self, params: ENNParams) {
         self.params = Some(params);
+    }
+
+    pub(crate) fn schedule(&self) -> &FitSchedule {
+        &self.schedule
+    }
+
+    pub(crate) fn resume(
+        &mut self,
+        schedule: FitSchedule,
+        model: &EpistemicNearestNeighbors,
+        search: &ScaleSearch,
+    ) {
+        self.schedule = schedule;
+        self.subject = Some(FitSubject {
+            store: model.store_instance(),
+            search: *search,
+        });
     }
 
     pub(crate) fn build_random_param_candidates<R: RngExt>(
@@ -146,6 +174,29 @@ impl ENNFitter {
         rng: &mut R,
     ) -> Result<ENNParams, ENNError> {
         model.require_single_trials("ENNFitter::ask")?;
+        let subject = Some(FitSubject {
+            store: model.store_instance(),
+            search: *search,
+        });
+        let now = model.data_version();
+        if self.subject == subject && !self.schedule.is_due(now) {
+            if let Some(params) = &self.params {
+                return Ok(params.clone());
+            }
+        }
+        let params = self.search_scales(model, search, params_warm_start, rng)?;
+        self.subject = subject;
+        self.schedule.record_fit(now);
+        Ok(params)
+    }
+
+    fn search_scales<R: RngExt>(
+        &mut self,
+        model: &EpistemicNearestNeighbors,
+        search: &ScaleSearch,
+        params_warm_start: Option<&ENNParams>,
+        rng: &mut R,
+    ) -> Result<ENNParams, ENNError> {
         let num_fit_samples = search.num_fit_samples.get();
         let affine_calibrate = search.affine_calibrate;
         let warm = params_warm_start.or(self.params.as_ref()).cloned();
@@ -218,7 +269,7 @@ mod tests {
     use super::*;
     use ndarray::array;
     use rand::rngs::StdRng;
-    use rand::SeedableRng;
+    use rand::{Rng, SeedableRng};
 
     #[test]
     fn an_explicit_warm_start_is_the_incumbent_and_the_centre_of_the_proposals() {
@@ -261,6 +312,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(p.aleatoric_variance_scale, 0.0);
+    }
+
+    #[test]
+    fn params_are_reused_only_for_the_same_store_rows_and_settings() {
+        let x = ndarray::Array2::from_shape_fn((40, 1), |(i, _)| i as f64 / 40.0);
+        let y = x.mapv(|v| (5.0 * v).sin());
+        let new_model = || crate::test_helpers::test_model(x.clone(), y.clone(), None, false);
+        let (mut model, same_rows_elsewhere) = (new_model(), new_model());
+        let search = crate::fit_samples::test_search(20, 8, true);
+        let mut calibrated = search;
+        calibrated.affine_calibrate = true;
+        let mut fitter = ENNFitter::new(3);
+        let mut searches = |m: &EpistemicNearestNeighbors, s: &ScaleSearch| {
+            let mut rng = StdRng::seed_from_u64(4);
+            let params = fitter.ask(m, s, None, &mut rng).unwrap();
+            let used_random_numbers = rng.next_u64() != StdRng::seed_from_u64(4).next_u64();
+            (used_random_numbers, params)
+        };
+        let (first, params) = searches(&model, &search);
+        assert!(first);
+        assert_eq!(searches(&model, &search), (false, params));
+        let (again, params) = searches(&model, &calibrated);
+        assert!(again && params.calibrator.is_some());
+        assert!(!searches(&model, &calibrated).0);
+        assert!(searches(&same_rows_elsewhere, &calibrated).0);
+        assert!(searches(&model, &calibrated).0);
+        let new_y = array![[3.0]];
+        let outputs = ennbo_bpann::RowOutputs { y: new_y.view(), yvar: None, num_trials: None };
+        model.replace_rows(&[0], &outputs).unwrap();
+        assert!(searches(&model, &calibrated).0, "replaced values need a new fit");
     }
 
     #[test]

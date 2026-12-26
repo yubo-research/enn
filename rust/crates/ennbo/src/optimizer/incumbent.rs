@@ -76,18 +76,18 @@ impl Optimizer {
                     y_rows[[r, m]] = y_row[m];
                 }
             }
-            if self.config.noise_aware {
-                if let Some(surrogate) = self.surrogate.as_ref() {
-                    let mut x_cand = Array2::zeros((n_cand, self.num_dim));
-                    for (r, &idx) in candidate_indices.iter().enumerate() {
-                        let x_row = self.obs_access().obs_row_x(idx)?;
-                        for d in 0..self.num_dim {
-                            x_cand[[r, d]] = x_row[d];
-                        }
+            if self.config.noise_aware && self.has_surrogate() {
+                let mut x_cand = Array2::zeros((n_cand, self.num_dim));
+                for (r, &idx) in candidate_indices.iter().enumerate() {
+                    let x_row = self.obs_access().obs_row_x(idx)?;
+                    for d in 0..self.num_dim {
+                        x_cand[[r, d]] = x_row[d];
                     }
-
-                    y_rows = crate::distribution::as_matrix(surrogate.predict(&x_cand.view())?.mean())?;
                 }
+
+                y_rows = self.query_surrogate(|_, surrogate| {
+                    crate::distribution::as_matrix(surrogate.predict(&x_cand.view())?.mean())
+                })?;
             }
             let scores = self
                 .tr_state

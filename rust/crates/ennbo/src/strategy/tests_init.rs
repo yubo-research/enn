@@ -87,10 +87,10 @@ fn test_select_arms_acquisition_branches() {
 
     let mut cfg_random = turbo_zero_config();
     cfg_random.acquisition = AcquisitionConfig::Random;
-    let opt_random =
+    let mut opt_random =
         Optimizer::new_with_strategy(bounds.clone(), cfg_random, Strategy::turbo(), &mut rng)
             .unwrap();
-    let out_random = select_arms(&opt_random, &x_cand.view(), 2, &mut rng).unwrap();
+    let out_random = select_arms(&mut opt_random, &x_cand.view(), 2, &mut rng).unwrap();
     assert_eq!(out_random.nrows(), 2);
 
     let dir = tempfile::tempdir().unwrap();
@@ -101,7 +101,7 @@ fn test_select_arms_acquisition_branches() {
     let x_fit = array![[0.0, 0.0], [1.0, 1.0], [0.2, 0.8], [0.8, 0.2]];
     let y_fit = array![[0.0], [1.0], [0.5], [0.4]];
     opt_ucb.tell(&x_fit.view(), &y_fit.view(), None).unwrap();
-    let out_ucb = select_arms(&opt_ucb, &x_cand.view(), 2, &mut rng).unwrap();
+    let out_ucb = select_arms(&mut opt_ucb, &x_cand.view(), 2, &mut rng).unwrap();
     assert_eq!(out_ucb.nrows(), 2);
 
     let dir = tempfile::tempdir().unwrap();
@@ -110,7 +110,7 @@ fn test_select_arms_acquisition_branches() {
     let mut opt_ts =
         Optimizer::new_with_strategy(bounds.clone(), cfg_ts, Strategy::turbo(), &mut rng).unwrap();
     opt_ts.tell(&x_fit.view(), &y_fit.view(), None).unwrap();
-    let out_ts = select_arms(&opt_ts, &x_cand.view(), 2, &mut rng).unwrap();
+    let out_ts = select_arms(&mut opt_ts, &x_cand.view(), 2, &mut rng).unwrap();
     assert_eq!(out_ts.nrows(), 2);
 
     let dir = tempfile::tempdir().unwrap();
@@ -120,6 +120,6 @@ fn test_select_arms_acquisition_branches() {
     let mut opt_pareto =
         Optimizer::new_with_strategy(bounds, cfg_pareto, Strategy::turbo(), &mut rng).unwrap();
     opt_pareto.tell(&x_fit.view(), &y_fit.view(), None).unwrap();
-    let out_pareto = select_arms(&opt_pareto, &x_cand.view(), 2, &mut rng).unwrap();
+    let out_pareto = select_arms(&mut opt_pareto, &x_cand.view(), 2, &mut rng).unwrap();
     assert_eq!(out_pareto.nrows(), 2);
 }

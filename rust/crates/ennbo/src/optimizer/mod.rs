@@ -3,6 +3,7 @@ mod durable_sync;
 mod incumbent;
 pub mod obs_access;
 mod observation_delta;
+mod queries;
 mod restart;
 pub mod run_store;
 mod run_store_state;
@@ -63,7 +64,7 @@ pub struct Optimizer {
     num_dim: usize,
     config: OptimizerConfig,
     tr_state: TrustRegionState,
-    surrogate: Option<BoxedSurrogate>,
+    pub(crate) surrogate: Option<BoxedSurrogate>,
     strategy: Strategy,
     pub(crate) fallback_x: Vec<Array1<f64>>,
     pub(crate) fallback_y: Vec<Array1<f64>>,
@@ -183,7 +184,6 @@ impl Optimizer {
 
         let strategy = std::mem::replace(&mut self.strategy, Strategy::turbo());
         let mut telemetry = std::mem::take(&mut self.telemetry);
-        telemetry.dt_tune = 0.0;
         let result = strategy.ask(self, num_arms, &mut telemetry, &mut rng);
         self.strategy = strategy;
         self.telemetry = telemetry;
@@ -279,6 +279,7 @@ impl Optimizer {
 
         let mut strategy = std::mem::replace(&mut self.strategy, Strategy::turbo());
         let mut telemetry = std::mem::take(&mut self.telemetry);
+        telemetry.dt_tune = 0.0;
         let result = strategy.tell(self, x_unit, train_y, train_yvar, &mut telemetry, &mut rng);
         self.strategy = strategy;
         self.telemetry = telemetry;
@@ -288,21 +289,6 @@ impl Optimizer {
 
         self.telemetry.dt_tell = start.elapsed().as_secs_f64();
         result
-    }
-
-    pub fn posterior_mu(&self, x_natural: &ArrayView2<f64>) -> Result<Array2<f64>, ENNError> {
-        if x_natural.ncols() != self.num_dim {
-            return Err(ENNError::InvalidShape {
-                expected: vec![x_natural.nrows(), self.num_dim],
-                got: vec![x_natural.nrows(), x_natural.ncols()],
-            });
-        }
-        let surrogate = self
-            .surrogate
-            .as_ref()
-            .ok_or_else(|| ENNError::InvalidParameter("No surrogate".to_string()))?;
-        let x_unit = crate::candidates::to_unit(x_natural, &self.bounds.view());
-        crate::distribution::as_matrix(surrogate.predict(&x_unit.view())?.mean())
     }
 
     pub fn telemetry(&self) -> &Telemetry {

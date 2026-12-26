@@ -23,8 +23,8 @@ pub trait Surrogate: Send + Sync {
         rng: &mut dyn Rng,
     ) -> Result<(), ENNError>;
 
-    fn tune(&mut self, _rng: &mut dyn Rng) -> Result<(), ENNError> {
-        Ok(())
+    fn refresh_fit(&mut self) -> Result<bool, ENNError> {
+        Ok(false)
     }
 
     fn validate_append(
@@ -36,14 +36,14 @@ pub trait Surrogate: Send + Sync {
         Ok(())
     }
 
-    fn predict(&self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError>;
+    fn predict(&mut self, x: &ArrayView2<f64>) -> Result<ENNDistribution, ENNError>;
 
     fn families(&self) -> Vec<Likelihood> {
         Vec::new()
     }
 
     fn sample(
-        &self,
+        &mut self,
         x: &ArrayView2<f64>,
         num_samples: usize,
         rng: &mut dyn Rng,

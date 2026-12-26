@@ -96,7 +96,8 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ennbo::metric_auto::AUTO_RESERVOIR_CAPACITY,
     )?;
     m.add("AUTO_K", ennbo::metric_auto::AUTO_K)?;
-    m.add("AUTO_REFIT_GROWTH", ennbo::metric_auto::AUTO_REFIT_GROWTH)?;
+    m.add("FIT_EVERY_CHANGE_MAX_ROWS", ennbo::fit_schedule::FIT_EVERY_CHANGE_MAX_ROWS)?;
+    m.add("FIT_GROWTH", ennbo::fit_schedule::FIT_GROWTH)?;
     m.add("AUTO_RESCALE_TOL", ennbo::metric_auto::AUTO_RESCALE_TOL)?;
     m.add("DEPENDENCE_FLOOR", ennbo::metric_weights::DEPENDENCE_FLOOR)?;
     Ok(())

@@ -36,7 +36,7 @@ pub(super) fn pick_distinct_per_draw(scores: &Array2<f64>, rng: &mut dyn Rng) ->
 
 pub(super) fn select_with_thompson(
     optimizer: &Optimizer,
-    surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
+    surrogate: &mut (dyn crate::surrogate::Surrogate + Send + Sync),
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
     rng: &mut dyn Rng,
@@ -79,7 +79,7 @@ pub(super) fn select_with_thompson(
 
 pub(super) fn select_with_ucb(
     optimizer: &Optimizer,
-    surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
+    surrogate: &mut (dyn crate::surrogate::Surrogate + Send + Sync),
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
     beta: f64,
@@ -111,7 +111,7 @@ pub(super) fn select_with_ucb(
 pub(super) const PARETO_LEVEL: f64 = 0.95;
 
 pub(super) fn select_with_pareto(
-    surrogate: &(dyn crate::surrogate::Surrogate + Send + Sync),
+    surrogate: &mut (dyn crate::surrogate::Surrogate + Send + Sync),
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
     rng: &mut dyn Rng,
@@ -127,28 +127,25 @@ pub(super) fn select_with_pareto(
 }
 
 pub(super) fn select_arms(
-    optimizer: &Optimizer,
+    optimizer: &mut Optimizer,
     x_cand: &ArrayView2<f64>,
     num_arms: usize,
     rng: &mut dyn Rng,
 ) -> Result<Array2<f64>, ENNError> {
-    let config = optimizer.config().acquisition;
-
-    match config {
-        AcquisitionConfig::Random => select_with_random(x_cand, num_arms, rng),
-        AcquisitionConfig::Thompson => match optimizer.surrogate() {
-            Some(s) => select_with_thompson(optimizer, s, x_cand, num_arms, rng),
-            None => select_with_random(x_cand, num_arms, rng),
-        },
-        AcquisitionConfig::UCB { beta } => match optimizer.surrogate() {
-            Some(s) => select_with_ucb(optimizer, s, x_cand, num_arms, beta, rng),
-            None => select_with_random(x_cand, num_arms, rng),
-        },
-        AcquisitionConfig::Pareto => match optimizer.surrogate() {
-            Some(s) => select_with_pareto(s, x_cand, num_arms, rng),
-            None => select_with_random(x_cand, num_arms, rng),
-        },
+    let acquisition = optimizer.config().acquisition;
+    if matches!(acquisition, AcquisitionConfig::Random) || !optimizer.has_surrogate() {
+        return select_with_random(x_cand, num_arms, rng);
     }
+    optimizer.query_surrogate(|optimizer, surrogate| match acquisition {
+        AcquisitionConfig::Random => select_with_random(x_cand, num_arms, rng),
+        AcquisitionConfig::Thompson => {
+            select_with_thompson(optimizer, surrogate, x_cand, num_arms, rng)
+        }
+        AcquisitionConfig::UCB { beta } => {
+            select_with_ucb(optimizer, surrogate, x_cand, num_arms, beta, rng)
+        }
+        AcquisitionConfig::Pareto => select_with_pareto(surrogate, x_cand, num_arms, rng),
+    })
 }
 
 pub(super) fn select_by_indices(x: &ArrayView2<f64>, indices: &[usize]) -> Array2<f64> {

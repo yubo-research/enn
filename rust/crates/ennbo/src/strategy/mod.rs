@@ -295,19 +295,14 @@ fn draw_turbo_candidates(
     )
 }
 
-fn tune_surrogate(
+fn refresh_surrogate_fit(
     optimizer: &mut Optimizer,
     telemetry: &mut Telemetry,
-    rng: &mut dyn Rng,
 ) -> Result<(), ENNError> {
     if matches!(optimizer.config().acquisition, AcquisitionConfig::Random) {
         return Ok(());
     }
-    if let Some(surrogate) = optimizer.surrogate_mut() {
-        let start = std::time::Instant::now();
-        surrogate.tune(rng)?;
-        telemetry.dt_tune = start.elapsed().as_secs_f64();
-    }
+    telemetry.dt_tune += optimizer.refresh_fit()?.unwrap_or(0.0);
     Ok(())
 }
 
@@ -351,7 +346,7 @@ fn ask_turbo(
         rng,
     )?;
 
-    tune_surrogate(optimizer, telemetry, rng)?;
+    refresh_surrogate_fit(optimizer, telemetry)?;
 
     let start = std::time::Instant::now();
     let selected = select_arms(optimizer, &x_cand_unit.view(), num_arms, rng)?;

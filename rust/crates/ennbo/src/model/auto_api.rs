@@ -1,4 +1,4 @@
-use ndarray::{Array1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 
 use super::EpistemicNearestNeighbors;
 use crate::backend::StoredOutputs;
@@ -37,6 +37,11 @@ impl EpistemicNearestNeighbors {
             Some(metric) => metric.save_reservoir_if_due(self.layout.work_dir()),
             None => Ok(()),
         }
+    }
+
+    pub(super) fn refit_auto_metric_if_due(&mut self) -> Result<(), ENNError> {
+        let (no_x, no_y) = (Array2::zeros((0, self.num_dim)), Array2::zeros((0, self.num_metrics)));
+        self.observe_auto_metric(&no_x.view(), &no_y.view())
     }
 
     fn save_auto_metric_state(&self) -> Result<(), ENNError> {
@@ -119,15 +124,14 @@ impl EpistemicNearestNeighbors {
 
     pub fn metric_configure(
         &mut self,
-        refit_growth: Option<f64>,
         seed: Option<u64>,
         capacity: Option<usize>,
     ) -> Result<(), ENNError> {
         let metric = self.auto_metric.as_mut().ok_or_else(|| {
             ENNError::InvalidParameter("metric policy requires metric_learning=AUTO".into())
         })?;
-        metric.configure(refit_growth, seed, capacity)?;
-        if refit_growth.is_some() || seed.is_some() || capacity.is_some() {
+        metric.configure(seed, capacity)?;
+        if seed.is_some() || capacity.is_some() {
             self.save_auto_metric_state()?;
         }
         Ok(())
@@ -149,7 +153,6 @@ impl EpistemicNearestNeighbors {
 mod tests {
     use super::*;
     use crate::layout::EnnLayout;
-    use ndarray::Array2;
 
     fn uniform_rows(n: usize, d: usize, seed: u64) -> Array2<f64> {
         let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -241,14 +244,14 @@ mod tests {
         let sine_of_dim_0 = |x: &Array2<f64>| x.column(0).mapv(|v| (6.0 * v).sin()).insert_axis(ndarray::Axis(1));
         let x = uniform_rows(40_000, 4, 9);
         let mut model = EpistemicNearestNeighbors::new_empty(4, 1, EnnLayout::new(&work, true).unwrap()).unwrap();
-        model.metric_configure(None, None, Some(1_000)).unwrap();
+        model.metric_configure(None, Some(1_000)).unwrap();
         model.add(&x.view(), &sine_of_dim_0(&x).view(), None).unwrap();
         model.metric_set_weights(&[1e-4, 1.0, 1e2, 1.0]).unwrap();
         model.persist_index_to_disk().unwrap();
         let (before, rows_bytes) = largest_leaves_file(&work.join("index"));
         let scale_before = model.metric_scale().unwrap().to_vec();
         let refits_before = model.metric_snapshot().unwrap().counters.num_refits;
-        model.metric_configure(Some(1.001), None, None).unwrap();
+        model.auto_metric.as_mut().unwrap().refit_on_next_row();
         let x_new = uniform_rows(100, 4, 10);
         model.add(&x_new.view(), &sine_of_dim_0(&x_new).view(), None).unwrap();
         let scale_after = model.metric_scale().unwrap().to_vec();
