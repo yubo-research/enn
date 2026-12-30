@@ -1,14 +1,15 @@
 mod open;
 mod scan_copy;
+mod store_memory;
 mod stored_outputs;
 
 pub(crate) use scan_copy::ScanCopy;
+pub(crate) use store_memory::StoreMemory;
 pub(crate) use stored_outputs::StoredOutputs;
 
 pub use ennbo_bpann::mmap_store::MmapColumnStore;
 
 use ennbo_bpann::lsm::query::SearchWithYResult;
-use ennbo_bpann::neighbor_index::IndexKind;
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -195,18 +196,15 @@ impl EnnBackend {
     }
 }
 
-pub fn backend_index_kind(
-    backend: &EnnBackend,
-) -> Result<IndexKind, ENNError> {
-    Ok(backend.read()?.index_kind())
-}
-
 pub(crate) fn store_still_present(backend: &EnnBackend) -> bool {
     backend.read().is_ok_and(|g| g.store_still_present())
 }
 
 impl Drop for EnnBackend {
     fn drop(&mut self) {
+        if !self.read().is_ok_and(|store| store.saves_rows()) {
+            return;
+        }
         if let Err(e) = self.persist_index_to_disk() {
             eprintln!("ennbo: persist_index_to_disk on drop failed: {e}");
         }

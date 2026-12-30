@@ -6,7 +6,7 @@ use crate::lsm::query::SearchWithYResult;
 use crate::mmap_store::MmapColumnStore;
 use crate::observation as obs;
 use crate::row_outputs::{
-    check_replaced_rows, extra_trials_column, trials_of, Replacement, RowOutputs, REPLACED_MARKER_FILE,
+    check_replaced_rows, extra_trials_column, trials_of, NewRows, Replacement, RowOutputs, REPLACED_MARKER_FILE,
     TRIALS_FILE,
 };
 
@@ -16,6 +16,7 @@ impl BpannBackend {
         if rows.is_empty() {
             return Ok(());
         }
+        self.reserve_memory_for(NewRows { has_pooled_rows: outputs.has_pooled_rows(), ..NewRows::default() })?;
         if let Some(files) = self.files.as_ref().filter(|_| !self.outputs_replaced) {
             std::fs::write(files.work_dir.join(REPLACED_MARKER_FILE), "").map_err(crate::error::io_err)?;
         }

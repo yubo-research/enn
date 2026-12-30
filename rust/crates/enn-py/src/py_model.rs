@@ -1,6 +1,6 @@
 use ennbo::traits::PosteriorComputation;
 use numpy::{IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArrayDyn};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::py_args::{matrix_view, owned_matrix, row_outputs};
@@ -64,14 +64,8 @@ impl PyEpistemicNearestNeighbors {
     ) -> PyResult<Self> {
         let train_x = owned_matrix("train_x", &train_x)?;
         let train_y = owned_matrix("train_y", &train_y)?;
-        let store = ennbo::BackingStore::parse(backing_store)
-            .map_err(|e| crate::py_args::enn_err(e.into()))?;
-        if work_dir.is_none() && store.is_on_disk() {
-            return Err(PyTypeError::new_err(format!(
-                "backing_store={backing_store:?} requires work_dir; only backing_store=\"flat\" works without one"
-            )));
-        }
-        let layout = ennbo::EnnLayout::for_store(store, work_dir.map(Into::into), weighting)
+        let placement = crate::py_layout::placement_of(backing_store, work_dir)?;
+        let layout = ennbo::EnnLayout::for_store(placement, weighting)
             .map_err(crate::py_args::enn_err)?;
         let families = families_from_specs(families)?;
         let train_yvar = train_yvar
@@ -357,7 +351,7 @@ impl PyEpistemicNearestNeighbors {
 
     #[getter]
     fn backing_store(&self) -> &'static str {
-        self.inner.layout().backing_store().name()
+        self.inner.layout().placement().store_name()
     }
 
     #[getter]

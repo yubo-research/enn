@@ -69,6 +69,10 @@ pub fn pymodule_model(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::py_layout::validate_enn_placement_py,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(crate::py_layout::needs_work_dir_py, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::py_memory::set_memory_limit_py, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::py_memory::memory_limit_py, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::py_memory::memory_in_use_py, m)?)?;
     m.add_class::<crate::py_metric::MetricSnapshot>()?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(crate::py_metric::metric_set_weights, m)?)?;

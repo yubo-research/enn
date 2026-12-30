@@ -96,6 +96,11 @@ impl Panels {
         self.blocks.iter().map(|b| b.values.capacity() * std::mem::size_of::<f32>()).sum()
     }
 
+    pub(super) fn memory_bytes_for(&self, num_rows: usize) -> usize {
+        let cap = block_rows(self.num_dim);
+        num_rows.div_ceil(cap).saturating_mul(cap * self.num_dim * std::mem::size_of::<f32>())
+    }
+
     pub(super) fn clear(&mut self) {
         *self = Self::new(self.num_dim);
     }

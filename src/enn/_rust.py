@@ -71,6 +71,10 @@ open_optimizer = _ext.optimizer.open_optimizer
 require_num_fit_samples = _ext.optimizer.require_num_fit_samples
 validate_optimizer_rules = _ext.optimizer.validate_optimizer_rules
 validate_enn_placement = _ext.model.validate_enn_placement
+needs_work_dir = _ext.model.needs_work_dir
+set_memory_limit = _ext.model.set_memory_limit
+memory_limit = _ext.model.memory_limit
+memory_in_use = _ext.model.memory_in_use
 
 
 __all__ = [

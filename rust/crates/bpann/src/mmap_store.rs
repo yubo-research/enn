@@ -87,6 +87,15 @@ fn grow_anonymous(map: &mut MmapMut, new_len: usize) -> Result<(), BpannError> {
     Ok(())
 }
 
+fn grown_len(row_bytes: usize, (len, nrows): (usize, usize), need_rows: usize) -> usize {
+    if need_rows.saturating_mul(row_bytes) <= len {
+        return len;
+    }
+    let cap_rows = (MMAP_GROW_MAX_BYTES / row_bytes.max(1)).max(MMAP_GROW_ROWS);
+    let grow_rows = (need_rows - nrows).max(MMAP_GROW_ROWS).max((nrows / 8).min(cap_rows));
+    (nrows + grow_rows).saturating_mul(row_bytes)
+}
+
 pub struct MmapColumnStore {
     pub ncols: usize,
     pub nrows: usize,
@@ -103,16 +112,25 @@ impl MmapColumnStore {
         nrows.saturating_mul(self.row_bytes())
     }
 
+    pub(crate) fn mapped_bytes(&self) -> usize {
+        self.mmap.len()
+    }
+
+    pub(crate) fn mapped_bytes_for(&self, need_rows: usize) -> usize {
+        grown_len(self.row_bytes(), (self.mmap.len(), self.nrows), need_rows)
+    }
+
+    pub(crate) fn mapped_bytes_when_filled(ncols: usize, nrows: usize, added: usize) -> usize {
+        let row_bytes = ncols * std::mem::size_of::<f64>();
+        let filled = if nrows == 0 { 0 } else { grown_len(row_bytes, (0, 0), nrows) };
+        grown_len(row_bytes, (filled, nrows), nrows + added)
+    }
+
     pub(crate) fn ensure_capacity(&mut self, need_rows: usize) -> Result<(), BpannError> {
-        let need_bytes = self.bytes_for_rows(need_rows);
-        if need_bytes <= self.mmap.len() {
+        let new_len = self.mapped_bytes_for(need_rows);
+        if new_len <= self.mmap.len() {
             return Ok(());
         }
-        let cap_rows = (MMAP_GROW_MAX_BYTES / self.row_bytes().max(1)).max(MMAP_GROW_ROWS);
-        let grow_rows = (need_rows - self.nrows)
-            .max(MMAP_GROW_ROWS)
-            .max((self.nrows / 8).min(cap_rows));
-        let new_len = self.bytes_for_rows(self.nrows + grow_rows);
         let Some(file) = &self.file else {
             return grow_anonymous(&mut self.mmap, new_len);
         };

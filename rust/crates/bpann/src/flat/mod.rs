@@ -40,6 +40,10 @@ impl FlatIndex {
         self.panels.memory_bytes()
     }
 
+    pub(crate) fn memory_bytes_for(&self, num_rows: usize) -> usize {
+        self.panels.memory_bytes_for(num_rows)
+    }
+
     pub(crate) fn sync_from_stores(&mut self, train_x: &MmapColumnStore, metric: &ScaledMetric, end: usize) -> Result<(), BpannError> {
         self.panels.sync(train_x, metric, end)
     }

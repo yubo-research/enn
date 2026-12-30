@@ -1,71 +1,45 @@
 use crate::error::ENNError;
 use crate::metric_auto::MetricLearning;
-use ennbo_bpann::neighbor_index::{IndexKind, FLAT_HAS_NO_WORK_DIR};
+use ennbo_bpann::neighbor_index::DiskIndex;
+use ennbo_bpann::Placement;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnnLayout {
-    work_dir: Option<PathBuf>,
+    placement: Placement,
     weighting: bool,
-    backing_store: IndexKind,
-}
-
-fn invalid(message: impl Into<String>) -> ENNError {
-    ENNError::InvalidParameter(message.into())
 }
 
 impl EnnLayout {
     pub fn new(work_dir: impl Into<PathBuf>, weighting: bool) -> Result<Self, ENNError> {
-        let work_dir = work_dir.into();
-        if work_dir.as_os_str().is_empty() {
-            return Err(invalid("work_dir must not be empty"));
-        }
-        Ok(Self {
-            work_dir: Some(work_dir),
-            weighting,
-            backing_store: IndexKind::Lsm,
-        })
+        let placement = Placement::on_disk(work_dir.into(), DiskIndex::default())?;
+        Ok(Self { placement, weighting })
     }
 
     pub fn in_memory(weighting: bool) -> Self {
-        Self {
-            work_dir: None,
-            weighting,
-            backing_store: IndexKind::Flat,
-        }
+        Self { placement: Placement::InMemory, weighting }
     }
 
-    pub fn for_store(
-        backing_store: IndexKind,
-        work_dir: Option<PathBuf>,
-        weighting: bool,
-    ) -> Result<Self, ENNError> {
-        match (backing_store.is_on_disk(), work_dir) {
-            (true, Some(work_dir)) => {
-                let layout = Self { backing_store, ..Self::new(work_dir, weighting)? };
-                backing_store.check_metric_learning(weighting)?;
-                Ok(layout)
-            }
-            (true, None) => Err(invalid(format!(
-                "backing_store={:?} keeps its rows on disk and needs a work_dir; only backing_store=\"flat\" works without one",
-                backing_store.name()
-            ))),
-            (false, None) => Ok(Self::in_memory(weighting)),
-            (false, Some(_)) => Err(invalid(FLAT_HAS_NO_WORK_DIR)),
-        }
+    pub fn for_store(placement: Placement, weighting: bool) -> Result<Self, ENNError> {
+        let layout = Self { placement, weighting };
+        layout.validate()?;
+        Ok(layout)
     }
 
-    pub(crate) fn stored_as(self, backing_store: IndexKind) -> Self {
-        debug_assert_eq!(backing_store.is_on_disk(), self.work_dir.is_some());
-        Self { backing_store, ..self }
+    pub(crate) fn of_stored_rows(work_dir: PathBuf, weighting: bool) -> Result<Self, ENNError> {
+        let index = DiskIndex::load(&work_dir)?.unwrap_or_default();
+        Ok(Self { placement: Placement::on_disk(work_dir, index)?, weighting })
     }
 
-    pub fn backing_store(&self) -> IndexKind {
-        self.backing_store
+    pub fn placement(&self) -> &Placement {
+        &self.placement
     }
 
     pub fn validate(&self) -> Result<(), ENNError> {
-        Ok(self.backing_store.check_metric_learning(self.weighting)?)
+        match self.weighting {
+            true => Ok(self.placement.check_metric_learning()?),
+            false => Ok(()),
+        }
     }
 
     pub fn with_weighting(mut self, weighting: bool) -> Self {
@@ -78,7 +52,7 @@ impl EnnLayout {
     }
 
     pub fn work_dir(&self) -> Option<&Path> {
-        self.work_dir.as_deref()
+        self.placement.work_dir()
     }
 
     pub(crate) fn on_disk(&self, save: impl FnOnce(&Path) -> Result<(), ENNError>) -> Result<(), ENNError> {
@@ -117,11 +91,10 @@ mod tests {
 
     #[test]
     fn diskann_backing_store_rejects_metric_learning() {
-        let plain = EnnLayout::new("rows", false).unwrap();
-        assert_eq!(plain.backing_store(), IndexKind::Lsm);
-        let rows = || Some(PathBuf::from("rows"));
-        let diskann = EnnLayout::for_store(IndexKind::DiskAnn, rows(), false).unwrap();
-        assert!(EnnLayout::for_store(IndexKind::DiskAnn, rows(), true).is_err());
+        let placed = |name| Placement::new(name, Some(PathBuf::from("rows"))).unwrap();
+        assert_eq!(EnnLayout::new("rows", false).unwrap().placement(), &placed("lsm"));
+        let diskann = EnnLayout::for_store(placed("diskann"), false).unwrap();
+        assert!(EnnLayout::for_store(placed("diskann"), true).is_err());
         assert!(diskann.validate().is_ok());
         let err = diskann.with_weighting(true).validate().unwrap_err();
         assert!(err.to_string().contains("does not support metric learning"));
@@ -129,19 +102,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_store_in_memory_goes_without_a_work_dir() {
+    fn a_store_in_memory_saves_nothing_and_may_learn_a_metric() {
         for weighting in [false, true] {
-            let flat = EnnLayout::for_store(IndexKind::Flat, None, weighting).unwrap();
-            assert_eq!((flat.work_dir(), flat.backing_store(), flat.weighting()), (None, IndexKind::Flat, weighting));
-            assert!(flat.validate().is_ok());
+            let flat = EnnLayout::for_store(Placement::InMemory, weighting).unwrap();
+            assert_eq!(flat, EnnLayout::in_memory(weighting));
+            assert_eq!((flat.work_dir(), flat.weighting()), (None, weighting));
             flat.on_disk(|dir| panic!("nothing is saved, not even in {dir:?}")).unwrap();
         }
-        let message = |kind, dir: Option<&str>| {
-            EnnLayout::for_store(kind, dir.map(PathBuf::from), false).unwrap_err().to_string()
-        };
-        assert!(message(IndexKind::Flat, Some("rows")).contains("takes no work_dir"));
-        assert!(message(IndexKind::Lsm, None).contains("needs a work_dir"));
-        assert!(message(IndexKind::DiskAnn, None).contains("needs a work_dir"));
     }
 
     #[test]

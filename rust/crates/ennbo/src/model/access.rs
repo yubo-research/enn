@@ -19,7 +19,7 @@ impl<'a> EnnIndexAccess<'a> {
     }
 
     pub fn memory_bytes(&self) -> Result<usize, ENNError> {
-        self.model.backend.index_memory_bytes()
+        self.model.memory_bytes()
     }
 
     pub fn release_observation_pages(&self) -> Result<(), ENNError> {

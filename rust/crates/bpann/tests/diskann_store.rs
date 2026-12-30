@@ -1,4 +1,4 @@
-use ennbo_bpann::neighbor_index::{IndexKind, DISKANN_NO_METRIC_LEARNING};
+use ennbo_bpann::neighbor_index::{DiskIndex, DISKANN_NO_METRIC_LEARNING};
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2};
 use rand::rngs::ChaCha8Rng;
@@ -18,7 +18,7 @@ fn diskann_backend(dir: &TempDir, d: usize) -> BpannBackend {
         Array2::zeros((0, d)),
         Array2::zeros((0, 1)),
         None,
-        Some(IndexKind::DiskAnn),
+        Some(DiskIndex::DiskAnn),
     )
     .unwrap()
 }
@@ -52,7 +52,7 @@ fn diskann_store_recall_matches_exact_search() {
     let (x, y) = rows(n, d, 7);
     let mut b = diskann_backend(&dir, d);
     add_one_at_a_time(&mut b, &x, &y);
-    assert_eq!(b.index_kind(), IndexKind::DiskAnn);
+    assert_eq!(DiskIndex::load(dir.path()).unwrap(), Some(DiskIndex::DiskAnn));
     assert_eq!(b.indexed_rows(), n);
     let (qx, _) = rows(50, d, 99);
     let (_, idx, yn) = b.search_with_y(&qx.view(), k, false).unwrap();
@@ -79,7 +79,7 @@ fn diskann_store_reopens_and_excludes_own_row() {
         b.persist_index_to_disk().unwrap();
     }
     let mut b = BpannBackend::reopen(dir.path().to_path_buf()).unwrap();
-    assert_eq!((b.index_kind(), b.indexed_rows()), (IndexKind::DiskAnn, n));
+    assert_eq!((DiskIndex::load(dir.path()).unwrap(), b.indexed_rows()), (Some(DiskIndex::DiskAnn), n));
     let q = x.slice(ndarray::s![5..6, ..]);
     let (_, keep) = b.search(&q, 3, false).unwrap();
     let (_, skip) = b.search(&q, 3, true).unwrap();
@@ -102,11 +102,11 @@ fn backing_store_choice_is_fixed_per_work_dir() {
         Array2::zeros((0, 2)),
         Array2::zeros((0, 1)),
         None,
-        Some(IndexKind::Lsm),
+        Some(DiskIndex::Lsm),
     );
     assert!(err.is_err());
-    assert!(IndexKind::parse("btree").is_err());
-    assert_eq!(IndexKind::parse("diskann").unwrap().name(), "diskann");
-    assert!(IndexKind::DiskAnn.check_metric_learning(true).is_err());
-    assert!(IndexKind::Lsm.check_metric_learning(true).is_ok());
+    assert!(DiskIndex::parse("btree").is_err());
+    assert_eq!(DiskIndex::parse("diskann").unwrap().name(), "diskann");
+    assert!(DiskIndex::DiskAnn.check_metric_learning().is_err());
+    assert!(DiskIndex::Lsm.check_metric_learning().is_ok());
 }

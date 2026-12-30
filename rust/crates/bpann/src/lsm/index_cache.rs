@@ -1,6 +1,6 @@
 use crate::error::BpannError;
 use crate::lsm::pinned_index::{scale_to_batch, PinnedIndex};
-use crate::lsm::run::{blocks_path, io_err, LsmRun, NODE_PAGE_BYTES, SEQ_PAGES_PER_RANDOM_READ};
+use crate::lsm::run::{blocks_path, LsmRun, NODE_PAGE_BYTES, SEQ_PAGES_PER_RANDOM_READ};
 
 pub const INDEX_CACHE_BYTES: usize = 32 << 20;
 const MIN_PREFIX_BYTES: usize = 1 << 20;
@@ -30,7 +30,7 @@ impl LsmRun {
             return Ok(());
         }
         let blocks = blocks_path(&self.path_nodes);
-        let pinned = PinnedIndex::read((&self.path_nodes, nodes_len), (&blocks, blocks_len), limit).map_err(io_err)?;
+        let pinned = PinnedIndex::read((&self.path_nodes, nodes_len), (&blocks, blocks_len), limit)?;
         let _ = self.pinned.set(pinned);
         Ok(())
     }

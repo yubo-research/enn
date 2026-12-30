@@ -3,12 +3,16 @@ use crate::fit_schedule::{DataVersion, FitSchedule};
 use crate::metric_sobol::MIN_DEPENDENCE_ROWS;
 use crate::metric_weights::{Dependence, DEPENDENCE_FLOOR};
 use crate::reservoir::{RowReservoir, SampleKey};
+use ennbo_bpann::memory::Reservation;
 use serde::{Deserialize, Serialize};
 
 mod confirm;
+mod memory;
 mod select;
 mod state;
 use confirm::{gain_z, PrevFit};
+pub use memory::fit_workspace_bytes;
+pub(crate) use memory::MetricNeed;
 pub use select::{auto_fit, AutoFit, MetricMethod};
 pub(crate) use state::AutoMetricState;
 
@@ -196,8 +200,8 @@ impl AutoMetric {
         }
     }
 
-    fn refit_is_due(&self) -> bool {
-        self.num_seen() >= MIN_DEPENDENCE_ROWS && self.schedule.is_due(self.data_version())
+    fn refit_is_due_at(&self, version: DataVersion) -> bool {
+        version.rows >= MIN_DEPENDENCE_ROWS && self.schedule.is_due(version)
     }
 
     pub fn seed(&self) -> u64 {
@@ -275,6 +279,8 @@ impl AutoMetric {
 
     pub fn refit(&mut self) -> Result<Option<ScaleUpdate>, ENNError> {
         let start = std::time::Instant::now();
+        let mut workspace = Reservation::default();
+        workspace.record(self.workspace_bytes(0));
         let out = self.refit_untimed();
         self.refit_seconds += start.elapsed().as_secs_f64();
         out
@@ -362,7 +368,7 @@ impl AutoMetric {
             self.rows
                 .push_row(&x[i * d..(i + 1) * d], &y[i * m..(i + 1) * m])?;
         }
-        if !self.refit_is_due() {
+        if !self.refit_is_due_at(self.data_version()) {
             return Ok(None);
         }
         self.rows.load_deferred_values(|ids| {

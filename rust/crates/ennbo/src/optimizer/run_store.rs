@@ -59,7 +59,7 @@ impl RunRecipe {
         }
     }
 
-    fn build(&self, work_dir: &Path, seed: u64) -> Result<Optimizer, ENNError> {
+    pub(super) fn build(&self, layout: EnnLayout, seed: u64) -> Result<Optimizer, ENNError> {
         use crate::optimizer_factory::{
             create_optimizer_enn_with_overrides, create_optimizer_lhd_with_overrides,
             create_optimizer_zero_with_overrides,
@@ -69,7 +69,7 @@ impl RunRecipe {
         match self.kind {
             RunKind::Enn => create_optimizer_enn_with_overrides(
                 bounds,
-                EnnLayout::new(work_dir, false)?,
+                layout,
                 self.k,
                 self.num_init,
                 seed,
@@ -170,7 +170,7 @@ impl RunStore {
     }
 }
 
-pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Optimizer, ENNError> {
+pub(super) fn create_saved_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Optimizer, ENNError> {
     for name in [RUN_FILE, STATE_FILE] {
         if work_dir.join(name).exists() {
             return Err(ENNError::InvalidParameter(format!(
@@ -182,7 +182,7 @@ pub fn create_run(recipe: RunRecipe, seed: u64, work_dir: PathBuf) -> Result<Opt
     if recipe.kind == RunKind::Enn {
         crate::store_identity::claim_store_dir(&work_dir)?;
     }
-    let mut optimizer = recipe.build(&work_dir, seed)?;
+    let mut optimizer = recipe.build(EnnLayout::new(&work_dir, false)?, seed)?;
     std::fs::create_dir_all(&work_dir).map_err(|e| ENNError::io(work_dir.display(), e))?;
     bpann_write_json(&work_dir.join(RUN_FILE), &recipe).map_err(ENNError::from)?;
     optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
@@ -215,7 +215,7 @@ impl Optimizer {
                 work_dir.display()
             )));
         }
-        let mut optimizer = recipe.build(&work_dir, 0)?;
+        let mut optimizer = recipe.build(EnnLayout::new(&work_dir, false)?, 0)?;
         optimizer.run_store = Some(RunStore::new(work_dir, STATE_FILE));
         optimizer.restore(state)?;
         Ok(optimizer)
@@ -401,9 +401,9 @@ mod tests {
 
     fn run_with_reopen(kind: RunKind) {
         let dir = tempfile::tempdir().unwrap();
-        let mut kept = create_run(recipe(kind), 7, dir.path().join("kept")).unwrap();
+        let mut kept = create_saved_run(recipe(kind), 7, dir.path().join("kept")).unwrap();
         let resumed_dir = dir.path().join("resumed");
-        let mut resumed = create_run(recipe(kind), 7, resumed_dir.clone()).unwrap();
+        let mut resumed = create_saved_run(recipe(kind), 7, resumed_dir.clone()).unwrap();
         for _ in 0..6 {
             let x = kept.ask(2).unwrap();
             assert_eq!(resumed.ask(2).unwrap(), x);
@@ -442,7 +442,7 @@ mod tests {
     }
 
     fn told_best_survives_restarts_and_reopen(work_dir: PathBuf, recipe: RunRecipe) {
-        let mut run = create_run(recipe, 3, work_dir.clone()).unwrap();
+        let mut run = create_saved_run(recipe, 3, work_dir.clone()).unwrap();
         let mut best = f64::NEG_INFINITY;
         let mut best_x = None;
         for _ in 0..200 {
@@ -474,7 +474,7 @@ mod tests {
     fn a_snapshot_written_before_the_best_record_existed_recovers_it_from_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("w");
-        let mut run = create_run(recipe(RunKind::Zero), 7, path.clone()).unwrap();
+        let mut run = create_saved_run(recipe(RunKind::Zero), 7, path.clone()).unwrap();
         let x = run.ask(3).unwrap();
         let y = objective(&x);
         run.tell(&x.view(), &y.view(), None).unwrap();
@@ -489,9 +489,9 @@ mod tests {
     fn a_used_work_dir_and_an_empty_work_dir_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("w");
-        let run = create_run(recipe(RunKind::Zero), 1, path.clone()).unwrap();
+        let run = create_saved_run(recipe(RunKind::Zero), 1, path.clone()).unwrap();
         drop(run);
-        let used = create_run(recipe(RunKind::Zero), 1, path).err().unwrap();
+        let used = create_saved_run(recipe(RunKind::Zero), 1, path).err().unwrap();
         assert!(used.to_string().contains("Optimizer.open"), "{used}");
         let empty = Optimizer::open(dir.path()).err().unwrap();
         assert!(empty.to_string().contains("create_optimizer"), "{empty}");

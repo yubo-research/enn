@@ -20,7 +20,7 @@ impl EpistemicNearestNeighbors {
         let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &[], &families);
         layout.on_disk(|dir| identity.record(dir))?;
         let no_rows = (Array2::zeros((0, num_dim)), Array2::zeros((0, num_metrics)), None);
-        let backend = EnnBackend::open(&layout, no_rows, false)?;
+        let backend = EnnBackend::open(&layout, no_rows)?;
         let auto = layout.metric_learning() == MetricLearning::Auto;
         let mut model = Self {
             layout,

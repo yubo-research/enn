@@ -104,7 +104,7 @@ impl StoreIdentity {
     }
 
     pub(crate) fn layout(&self, work_dir: PathBuf) -> Result<EnnLayout, ENNError> {
-        EnnLayout::new(work_dir, self.weighting)
+        EnnLayout::of_stored_rows(work_dir, self.weighting)
     }
 
     pub(crate) fn record(&self, work_dir: &Path) -> Result<(), ENNError> {

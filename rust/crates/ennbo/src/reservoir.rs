@@ -6,9 +6,11 @@ use ndarray::ArrayView2;
 
 use crate::error::ENNError;
 use crate::numpy_pcg::NumpyPcg64;
+use ennbo_bpann::memory::Reservation;
 use serde::{Deserialize, Serialize};
 
 mod in_store;
+mod memory;
 
 fn f64_as_bytes(vals: &[f64]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(vals.as_ptr() as *const u8, std::mem::size_of_val(vals)) }
@@ -80,14 +82,6 @@ pub(crate) struct ReservoirState {
     pub slots: Vec<usize>,
 }
 
-fn reserve_rows(v: &mut Vec<f64>, width: usize, next_rows: usize, max_rows: usize) {
-    if v.capacity() >= next_rows * width {
-        return;
-    }
-    let target = (v.capacity() / width.max(1)).saturating_mul(2).max(next_rows).max(256).min(max_rows);
-    v.reserve_exact(target * width - v.len());
-}
-
 enum XRows {
     Memory(Vec<f64>),
     Disk(File),
@@ -110,6 +104,7 @@ pub struct RowReservoir {
     slots: Vec<usize>,
     values_deferred: bool,
     values_kept_by_store: bool,
+    memory: Reservation,
 }
 
 impl RowReservoir {
@@ -137,6 +132,7 @@ impl RowReservoir {
             slots: Vec::new(),
             values_deferred: false,
             values_kept_by_store: false,
+            memory: Reservation::default(),
         })
     }
 
@@ -156,6 +152,7 @@ impl RowReservoir {
             }
         }
         self.xs = XRows::Disk(file);
+        self.record_memory();
         Ok(())
     }
 
@@ -253,6 +250,7 @@ impl RowReservoir {
                 self.ys.shrink_to(max_y);
             }
             self.capacity = capacity;
+            self.record_memory();
         }
         Ok(())
     }
@@ -284,13 +282,6 @@ impl RowReservoir {
             self.push_row(&xr, &yr)?;
         }
         Ok(())
-    }
-
-    fn ensure_row_capacity(&mut self, next_rows: usize) {
-        if let XRows::Memory(xs) = &mut self.xs {
-            reserve_rows(xs, self.num_dim, next_rows, self.capacity);
-        }
-        reserve_rows(&mut self.ys, self.num_outputs, next_rows, self.capacity);
     }
 
     fn put_x(&mut self, slot: usize, x: &[f64]) -> Result<(), ENNError> {
@@ -373,6 +364,10 @@ impl RowReservoir {
         self.ys.clear();
         if let XRows::Memory(xs) = &mut self.xs {
             xs.clear();
+            if self.values_kept_by_store {
+                xs.reserve_exact(self.len * d);
+                self.ys.reserve_exact(self.len * m);
+            }
         }
         let slots = self.slots.clone();
         for (c, ids) in slots.chunks(READ_CHUNK_ROWS).enumerate() {

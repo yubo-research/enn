@@ -14,23 +14,19 @@ pub const INDEX_KIND_FILE: &str = "neighbor_index.json";
 
 pub const DISKANN_NO_METRIC_LEARNING: &str = "backing_store='diskann' does not support metric learning (weighting=True / ENNMetricLearning.AUTO). DiskANN builds its search graph for one fixed distance, and every change of the learned metric would require rebuilding the whole graph on disk. Use backing_store='lsm' for metric learning, or set weighting=False.";
 
-pub const FLAT_HAS_NO_WORK_DIR: &str = "backing_store='flat' keeps everything in memory and saves nothing, so it takes no work_dir. Omit work_dir, or use backing_store='lsm' to keep the rows on disk.";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum IndexKind {
+pub enum DiskIndex {
     #[default]
     Lsm,
     DiskAnn,
-    Flat,
 }
 
-impl IndexKind {
+impl DiskIndex {
     pub fn parse(name: &str) -> Result<Self, BpannError> {
         match name {
             "lsm" => Ok(Self::Lsm),
             "diskann" => Ok(Self::DiskAnn),
-            "flat" => Ok(Self::Flat),
             other => Err(BpannError::InvalidParameter(format!(
                 "backing_store must be 'lsm', 'diskann' or 'flat', got {other:?}"
             ))),
@@ -41,25 +37,14 @@ impl IndexKind {
         match self {
             Self::Lsm => "lsm",
             Self::DiskAnn => "diskann",
-            Self::Flat => "flat",
         }
     }
 
-    pub fn is_on_disk(self) -> bool {
-        self != Self::Flat
-    }
-
-    pub fn supports_metric_learning(self) -> bool {
-        self != Self::DiskAnn
-    }
-
-    pub fn check_metric_learning(self, metric_learning: bool) -> Result<(), BpannError> {
-        if metric_learning && !self.supports_metric_learning() {
-            return Err(BpannError::InvalidParameter(
-                DISKANN_NO_METRIC_LEARNING.to_string(),
-            ));
+    pub fn check_metric_learning(self) -> Result<(), BpannError> {
+        match self {
+            Self::Lsm => Ok(()),
+            Self::DiskAnn => Err(BpannError::InvalidParameter(DISKANN_NO_METRIC_LEARNING.to_string())),
         }
-        Ok(())
     }
 
     pub fn load(work_dir: &Path) -> Result<Option<Self>, BpannError> {
@@ -125,11 +110,29 @@ impl NeighborIndex {
         )?)))
     }
 
-    pub(crate) fn kind(&self) -> IndexKind {
+    pub(crate) fn check_metric_learning(&self) -> Result<(), BpannError> {
         match self {
-            Self::Lsm(_) => IndexKind::Lsm,
-            Self::DiskAnn(_) => IndexKind::DiskAnn,
-            Self::Flat(_) => IndexKind::Flat,
+            Self::Lsm(_) => DiskIndex::Lsm.check_metric_learning(),
+            Self::DiskAnn(_) => DiskIndex::DiskAnn.check_metric_learning(),
+            Self::Flat(_) => Ok(()),
+        }
+    }
+
+    pub(crate) fn rebuild_scan_copy(
+        &mut self,
+        train_x: &MmapColumnStore,
+        metric: &ScaledMetric,
+    ) -> Result<(), BpannError> {
+        match self {
+            Self::Flat(flat) => flat.sync_from_stores(train_x, metric, train_x.nrows),
+            Self::Lsm(_) | Self::DiskAnn(_) => Ok(()),
+        }
+    }
+
+    pub(crate) fn free_scan_copy(&mut self) {
+        match self {
+            Self::Flat(flat) => flat.reset(),
+            Self::Lsm(_) | Self::DiskAnn(_) => {}
         }
     }
 
@@ -215,6 +218,24 @@ impl NeighborIndex {
             Self::Lsm(lsm) => lsm.memory_bytes(),
             Self::DiskAnn(_) => 0,
             Self::Flat(flat) => flat.memory_bytes(),
+        }
+    }
+
+    pub(crate) fn page_memory_bytes(&self) -> usize {
+        self.lsm().map_or(0, LsmKdIndex::page_memory_bytes)
+    }
+
+    pub(crate) fn scan_copy_bytes(&self) -> usize {
+        match self {
+            Self::Flat(flat) => flat.memory_bytes(),
+            Self::Lsm(_) | Self::DiskAnn(_) => 0,
+        }
+    }
+
+    pub(crate) fn scan_copy_bytes_for(&self, num_rows: usize) -> usize {
+        match self {
+            Self::Flat(flat) => flat.memory_bytes_for(num_rows),
+            Self::Lsm(_) | Self::DiskAnn(_) => 0,
         }
     }
 }

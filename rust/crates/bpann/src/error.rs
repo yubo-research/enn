@@ -9,6 +9,10 @@ pub enum BpannError {
     },
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
+    #[error("Invalid work_dir: {0}")]
+    WorkDirMismatch(String),
+    #[error("Memory limit reached: {0}")]
+    MemoryLimit(String),
     #[error("I/O error: {0}")]
     Io(String),
 }

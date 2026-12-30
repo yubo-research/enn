@@ -8,8 +8,9 @@ use super::BpannBackend;
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
+use crate::memory::Reservation;
 use crate::mmap_store::MmapColumnStore;
-use crate::neighbor_index::{IndexKind, NeighborIndex, FLAT_HAS_NO_WORK_DIR};
+use crate::neighbor_index::{DiskIndex, NeighborIndex};
 use crate::row_outputs::{REPLACED_MARKER_FILE, TRIALS_FILE};
 use crate::observation as obs;
 
@@ -28,7 +29,7 @@ impl BpannBackend {
         train_x: Array2<f64>,
         train_y: Array2<f64>,
         train_yvar: Option<Array2<f64>>,
-        index: Option<IndexKind>,
+        index: Option<DiskIndex>,
     ) -> Result<Self, BpannError> {
         Self::open_stores(work_dir, (train_x, train_y, train_yvar), index)?.finish_open()
     }
@@ -51,12 +52,9 @@ impl BpannBackend {
     fn open_stores(
         work_dir: PathBuf,
         (train_x, train_y, train_yvar): (Array2<f64>, Array2<f64>, Option<Array2<f64>>),
-        requested: Option<IndexKind>,
+        requested: Option<DiskIndex>,
     ) -> Result<Self, BpannError> {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
-        if requested == Some(IndexKind::Flat) {
-            return Err(flat_on_disk());
-        }
         crate::heap::bound_heap_retention();
         crate::fd_limit::raise_open_file_limit();
         let files = StoreFiles::open(work_dir.clone())?;
@@ -74,8 +72,8 @@ impl BpannBackend {
             num_metrics,
             known_nrows,
         )?;
-        let kind = IndexKind::resolve(&work_dir, requested, train_x_store.nrows > 0)?;
-        if kind != IndexKind::Lsm {
+        let kind = DiskIndex::resolve(&work_dir, requested, train_x_store.nrows > 0)?;
+        if kind != DiskIndex::Lsm {
             kind.record(&work_dir)?;
         }
         if train_x_store.nrows > 0 && train_x.nrows() > 0 {
@@ -107,11 +105,10 @@ impl BpannBackend {
         let outputs_replaced = work_dir.join(REPLACED_MARKER_FILE).exists();
         let index_dir = work_dir.join("index");
         let index = match kind {
-            IndexKind::Lsm => {
+            DiskIndex::Lsm => {
                 NeighborIndex::lsm_index(open_lsm_index(index_dir, num_dim, num_metrics, n)?)
             }
-            IndexKind::DiskAnn => NeighborIndex::open_diskann(&work_dir, num_dim, n)?,
-            IndexKind::Flat => return Err(flat_on_disk()),
+            DiskIndex::DiskAnn => NeighborIndex::open_diskann(&work_dir, num_dim, n)?,
         };
         let indexed_rows = index.indexed_rows().min(n);
         Ok(Self {
@@ -127,6 +124,7 @@ impl BpannBackend {
             index,
             rows_since_release: 0,
             unpersisted_changes: indexed_rows < n,
+            memory: Reservation::default(),
         })
     }
 
@@ -163,6 +161,7 @@ impl BpannBackend {
             index: NeighborIndex::flat(num_dim),
             rows_since_release: 0,
             unpersisted_changes: false,
+            memory: Reservation::default(),
         };
         let yvar = train_yvar.map(|v| v.view());
         backend.append_rows(&train_x.view(), &train_y.view(), yvar.as_ref())?;
@@ -182,10 +181,6 @@ impl BpannBackend {
         )
     }
 
-}
-
-fn flat_on_disk() -> BpannError {
-    BpannError::InvalidParameter(FLAT_HAS_NO_WORK_DIR.to_string())
 }
 
 fn read_reopen_metadata(work_dir: &std::path::Path) -> Result<(usize, usize), BpannError> {

@@ -32,18 +32,34 @@ impl Tile<'_> {
     }
 
     fn dists_portable(&self, panel: &[f32], out: &mut TileDists) -> bool {
-        let mut any = false;
-        for (i, &limit) in self.limits.iter().enumerate() {
-            let query = &self.queries[i * self.num_dim..(i + 1) * self.num_dim];
-            out[i] = [0.0; LANES];
-            for (&q, xs) in query.iter().zip(panel.as_chunks::<LANES>().0) {
-                for (acc, &x) in out[i].iter_mut().zip(xs) {
-                    *acc += (q - x) * (q - x);
-                }
-            }
-            any |= out[i].iter().any(|&d| within(d, limit));
+        match self.limits.len() {
+            1 => self.scan_portable::<1>(panel, out),
+            2 => self.scan_portable::<2>(panel, out),
+            3 => self.scan_portable::<3>(panel, out),
+            _ => self.scan_portable::<TILE_QUERIES>(panel, out),
         }
-        any
+    }
+
+    fn scan_portable<const Q: usize>(&self, panel: &[f32], out: &mut TileDists) -> bool {
+        let (columns, d) = (panel.as_chunks::<LANES>().0, self.num_dim);
+        let mut acc = [[0.0f32; LANES]; Q];
+        let (mut start, mut end) = (0, first_check(d));
+        loop {
+            for (i, sums) in acc.iter_mut().enumerate() {
+                let query = &self.queries[i * d..(i + 1) * d];
+                *sums = add_squares(*sums, &query[start..end], &columns[start..end]);
+            }
+            let near = acc.iter().zip(self.limits).any(|(sums, &limit)| any_within(sums, limit));
+            if !near {
+                return false;
+            }
+            if end == d {
+                break;
+            }
+            (start, end) = (end, next_check(end, d));
+        }
+        out[..Q].copy_from_slice(&acc);
+        true
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -54,7 +70,7 @@ impl Tile<'_> {
         let limits: [__m256; Q] = std::array::from_fn(|i| _mm256_set1_ps(self.limits[i]));
         let mut acc = [[_mm256_setzero_ps(); 2]; Q];
         let mut j = 0;
-        let mut end = FIRST_CHECK_DIMS.min(d);
+        let mut end = first_check(d);
         loop {
             while j < end {
                 let x0 = _mm256_loadu_ps(xs.add(j * LANES));
@@ -80,7 +96,7 @@ impl Tile<'_> {
             if end == d {
                 break;
             }
-            end = (end + CHECK_EVERY_DIMS).min(d);
+            end = next_check(end, d);
         }
         for (o, a) in out.iter_mut().zip(&acc) {
             _mm256_storeu_ps(o.as_mut_ptr(), a[0]);
@@ -88,6 +104,31 @@ impl Tile<'_> {
         }
         true
     }
+}
+
+#[inline(always)]
+fn first_check(num_dim: usize) -> usize {
+    FIRST_CHECK_DIMS.min(num_dim)
+}
+
+#[inline(always)]
+fn next_check(checked_dims: usize, num_dim: usize) -> usize {
+    (checked_dims + CHECK_EVERY_DIMS).min(num_dim)
+}
+
+#[inline(always)]
+fn add_squares(mut sums: [f32; LANES], query: &[f32], columns: &[[f32; LANES]]) -> [f32; LANES] {
+    for (&q, xs) in query.iter().zip(columns) {
+        for (sum, &x) in sums.iter_mut().zip(xs) {
+            *sum += (q - x) * (q - x);
+        }
+    }
+    sums
+}
+
+#[inline(always)]
+fn any_within(sums: &[f32; LANES], limit: f32) -> bool {
+    sums.iter().fold(false, |any, &sum| any | within(sum, limit))
 }
 
 #[inline(always)]
@@ -130,6 +171,18 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn both_kernels_stop_before_reading_coordinates_after_a_failed_check() {
+        for d in [9, 41, 100] {
+            let mut panel = vec![1.0; d * LANES];
+            panel[FIRST_CHECK_DIMS * LANES..].fill(f32::NAN);
+            for fast in [false, has_fast_kernel()] {
+                let tile = Tile { queries: &vec![0.0; d], num_dim: d, limits: &[1.0] };
+                assert!(!tile.dists(&panel, fast, &mut [[0.0; LANES]; TILE_QUERIES]), "D={d} fast={fast}");
             }
         }
     }

@@ -1,4 +1,5 @@
 use ndarray::{Array1, Array2, ArrayView2};
+use ennbo_bpann::memory::Reservation;
 use ennbo_bpann::RowOutputs;
 use std::path::PathBuf;
 
@@ -20,6 +21,7 @@ pub(crate) fn stats_chunk_rows(row_width: usize) -> usize {
 mod access;
 mod auto_api;
 mod families_api;
+mod memory;
 mod metric;
 mod on_close;
 mod outputs_api;
@@ -85,6 +87,8 @@ impl EpistemicNearestNeighbors {
         crate::metric_weights::require_weighting_for_ties(&tied_dims, layout.weighting())?;
         crate::metric_weights::validate_tied_dims(&tied_dims, train_x.ncols())?;
         let yvar_view = train_yvar.as_ref().map(|v| v.view());
+        let given_values = train_x.len() + train_y.len() + train_yvar.as_ref().map_or(0, Array2::len);
+        let _given_rows = Reservation::new(given_values * std::mem::size_of::<f64>())?;
         Self::validate_shapes(&train_x.view(), &train_y.view(), yvar_view.as_ref())?;
         layout.on_disk(claim_store_dir)?;
         Self::assemble(
@@ -157,7 +161,6 @@ impl EpistemicNearestNeighbors {
                         Array2::zeros((0, num_metrics)),
                         None,
                     ),
-                    reopen,
                 )?,
                 Some(ModelRows {
                     train_x,
@@ -166,12 +169,11 @@ impl EpistemicNearestNeighbors {
                 }),
             ),
             false => (
-                EnnBackend::open(&layout, (train_x, train_y, train_yvar), reopen)?,
+                EnnBackend::open(&layout, (train_x, train_y, train_yvar))?,
                 None,
             ),
         };
 
-        let layout = layout.stored_as(crate::backend::backend_index_kind(&backend)?);
         let mut model = Self {
             layout,
             backend,
@@ -229,11 +231,6 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn persist_index_to_disk(&self) -> Result<(), ENNError> {
-        if self.layout.work_dir().is_none() {
-            return Err(ENNError::InvalidParameter(
-                "backing_store='flat' keeps everything in memory and cannot be saved; use backing_store='lsm' to keep the rows on disk".into(),
-            ));
-        }
         self.write_moments()?;
         self.backend.persist_index_to_disk()
     }

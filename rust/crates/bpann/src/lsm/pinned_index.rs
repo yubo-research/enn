@@ -2,23 +2,28 @@ use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+use crate::error::{io_err, BpannError};
 use crate::lsm::advise::fadvise_dontneed;
 use crate::lsm::page_range::{RunFile, NODE_PAGE_BYTES};
+use crate::memory::Reservation;
 
 pub(crate) struct PinnedIndex {
     nodes: Vec<u8>,
     blocks: Vec<u8>,
     whole: bool,
+    _memory: Reservation,
 }
 
 impl PinnedIndex {
-    pub(crate) fn read(nodes: (&Path, usize), blocks: (&Path, usize), limit: usize) -> std::io::Result<Self> {
+    pub(crate) fn read(nodes: (&Path, usize), blocks: (&Path, usize), limit: usize) -> Result<Self, BpannError> {
         let nodes_take = prefix_len(nodes.1, limit);
         let blocks_take = prefix_len(blocks.1, limit - nodes_take);
+        let memory = Reservation::new(nodes_take + blocks_take)?;
         Ok(Self {
-            nodes: read_and_release(nodes.0, nodes_take)?,
-            blocks: read_and_release(blocks.0, blocks_take)?,
+            nodes: read_and_release(nodes.0, nodes_take).map_err(io_err)?,
+            blocks: read_and_release(blocks.0, blocks_take).map_err(io_err)?,
             whole: nodes_take == nodes.1 && blocks_take == blocks.1,
+            _memory: memory,
         })
     }
 
@@ -79,7 +84,7 @@ mod tests {
 
     #[test]
     fn a_pinned_prefix_covers_exactly_its_own_bytes_of_each_index_file() {
-        let p = PinnedIndex { nodes: vec![0; 4096], blocks: vec![0; 8192], whole: false };
+        let p = PinnedIndex { nodes: vec![0; 4096], blocks: vec![0; 8192], whole: false, _memory: Default::default() };
         assert!(p.covers(RunFile::Nodes, 4096) && !p.covers(RunFile::Nodes, 4097));
         assert!(p.covers(RunFile::Blocks, 8192) && !p.covers(RunFile::Blocks, 8193));
         assert!(!p.covers(RunFile::Leaves, 1));

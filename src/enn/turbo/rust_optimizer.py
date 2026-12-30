@@ -6,7 +6,6 @@ from typing import Any
 import numpy as np
 
 from .. import _rust
-from .config.enn_surrogate_config import validate_enn_placement
 from .config.optimizer_config import OptimizerConfig
 from .config.surrogate import ENNSurrogateConfig, NoSurrogateConfig
 from .rust_optimizer_helpers import (
@@ -119,15 +118,15 @@ def create_optimizer(
     bounds: np.ndarray,
     config: OptimizerConfig,
     seed: int,
-    work_dir: str | os.PathLike[str],
+    work_dir: str | os.PathLike[str] | None = None,
 ) -> Optimizer:
     if not is_rust_supported_config(config):
         raise ValueError(f"Unsupported optimizer config: {type(config.surrogate)}")
 
     bounds_arr = np.asarray(bounds, dtype=float)
     seed = int(seed)
-    work_dir = os.fspath(work_dir)
-    validate_enn_placement(work_dir)
+    if work_dir is not None:
+        work_dir = os.fspath(work_dir)
     num_init = config.init.num_init
     overrides = _config_to_rust_overrides(config)
 
@@ -149,5 +148,6 @@ def create_optimizer(
         num_init,
         seed,
         config_overrides=overrides,
+        backing_store=getattr(config.surrogate, "backing_store", "lsm"),
     )
     return Optimizer(inner)

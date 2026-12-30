@@ -1,3 +1,4 @@
+use ennbo_bpann::NewRows;
 use ndarray::{Array1, Array2, ArrayView2};
 
 use super::EpistemicNearestNeighbors;
@@ -20,8 +21,7 @@ impl EpistemicNearestNeighbors {
         let y_flat: Vec<f64> = y.iter().copied().collect();
         let (backend, families) = (&self.backend, &self.families);
         let stored_rows = |ids: &[usize]| {
-            ScanCopy(backend).free_for_metric_fit()?;
-            let (x, y) = backend.scattered_rows(ids)?;
+            let (x, y) = ScanCopy(backend).free_and_read_rows(ids)?;
             let trials = StoredOutputs(backend).trials_unless_all_one(ids.iter().copied())?;
             let y = super::revision::outcomes_per_trial(families, &y.view(), trials.as_deref()).unwrap_or(y);
             Ok((x.iter().copied().collect(), y.iter().copied().collect()))
@@ -90,6 +90,12 @@ impl EpistemicNearestNeighbors {
         x: &ArrayView2<f64>,
         y: &ArrayView2<f64>,
     ) -> Result<(), ENNError> {
+        self.start_auto_metric(tied)?;
+        self.require_memory_for(NewRows { count: x.nrows(), ..NewRows::default() }, false)?;
+        self.observe_auto_metric(x, y)
+    }
+
+    fn start_auto_metric(&mut self, tied: Vec<Vec<usize>>) -> Result<(), ENNError> {
         if !self.layout.weighting() {
             return Err(ENNError::InvalidParameter(
                 "enable_auto_metric requires weighting".into(),
@@ -104,7 +110,7 @@ impl EpistemicNearestNeighbors {
             }
         }
         self.auto_metric = Some(metric);
-        self.observe_auto_metric(x, y)
+        Ok(())
     }
 
     pub(super) fn index_rows_after_metric(
@@ -112,7 +118,10 @@ impl EpistemicNearestNeighbors {
         tied: Vec<Vec<usize>>,
         rows: super::ModelRows,
     ) -> Result<(), ENNError> {
-        self.enable_auto_metric(tied, &rows.train_x.view(), &rows.train_y.view())?;
+        self.start_auto_metric(tied)?;
+        let new = NewRows { count: rows.train_x.nrows(), has_yvar: rows.train_yvar.is_some(), has_pooled_rows: false };
+        self.require_memory_for(new, false)?;
+        self.observe_auto_metric(&rows.train_x.view(), &rows.train_y.view())?;
         let yvar = rows.train_yvar.as_ref().map(|v| v.view());
         self.backend
             .append_rows(&rows.train_x.view(), &rows.train_y.view(), yvar.as_ref())

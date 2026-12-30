@@ -10,7 +10,7 @@ from typing import TextIO
 
 import numpy as np
 
-from enn._rust import metric_snapshot, set_config_path
+from enn._rust import metric_snapshot, needs_work_dir, set_config_path
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_fitter import ENNStatefulFitter
 from enn.enn.mbpann import MBPANNMetric
@@ -80,7 +80,6 @@ TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
 
 
 BACKING_STORES = ("lsm", "diskann", "flat")
-IN_MEMORY_STORES = frozenset({"flat"})
 
 
 @dataclass(frozen=True)
@@ -171,7 +170,7 @@ class LnNRun:
         self.warm_model = None
 
     def model_dir(self, parent: str) -> str | None:
-        if self.config.backing_store in IN_MEMORY_STORES:
+        if not needs_work_dir(self.config.backing_store):
             return None
         path = os.path.join(parent, self.config.model_name)
         os.makedirs(path, exist_ok=True)

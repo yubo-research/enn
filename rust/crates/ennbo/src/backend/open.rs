@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::RwLock;
 
-use ennbo_bpann::neighbor_index::IndexKind;
-use ennbo_bpann::BpannBackend;
+use ennbo_bpann::neighbor_index::DiskIndex;
+use ennbo_bpann::{BpannBackend, Placement};
 use ndarray::Array2;
 
 use super::EnnBackend;
@@ -24,7 +24,7 @@ impl EnnBackend {
     pub fn new_disk(
         work_dir: PathBuf,
         (train_x, train_y, train_yvar): (Array2<f64>, Array2<f64>, Option<Array2<f64>>),
-        backing_store: Option<IndexKind>,
+        index: Option<DiskIndex>,
     ) -> Result<Self, ENNError> {
         install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
         let reopen = train_x.nrows() == 0
@@ -33,7 +33,7 @@ impl EnnBackend {
         let store = if reopen {
             BpannBackend::reopen(work_dir)?
         } else {
-            BpannBackend::new_with_index(work_dir, train_x, train_y, train_yvar, backing_store)?
+            BpannBackend::new_with_index(work_dir, train_x, train_y, train_yvar, index)?
         };
         Ok(Self::from_store(store))
     }
@@ -41,14 +41,10 @@ impl EnnBackend {
     pub(crate) fn open(
         layout: &EnnLayout,
         rows: (Array2<f64>, Array2<f64>, Option<Array2<f64>>),
-        reopen: bool,
     ) -> Result<Self, ENNError> {
-        match layout.work_dir() {
-            Some(work_dir) => {
-                let store = (!reopen).then(|| layout.backing_store());
-                Self::new_disk(work_dir.to_path_buf(), rows, store)
-            }
-            None => {
+        match layout.placement() {
+            Placement::OnDisk { work_dir, index } => Self::new_disk(work_dir.clone(), rows, Some(*index)),
+            Placement::InMemory => {
                 install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
                 let store = BpannBackend::new_in_memory(&rows.0, &rows.1, rows.2.as_ref())?;
                 Ok(Self::from_store(store))

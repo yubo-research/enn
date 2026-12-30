@@ -4,6 +4,9 @@ from ._lazy import lazy_getattr
 
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "EpistemicNearestNeighbors": (".enn.enn_class", "EpistemicNearestNeighbors"),
+    "set_memory_limit": ("._rust", "set_memory_limit"),
+    "memory_limit": ("._rust", "memory_limit"),
+    "memory_in_use": ("._rust", "memory_in_use"),
     "ENNStatefulFitter": (".enn.enn_fitter", "ENNStatefulFitter"),
     "AffineCalibrator": (".enn.affine_calibrator", "AffineCalibrator"),
     "fit_affine_calibrator": (".enn.affine_calibrator", "fit_affine_calibrator"),

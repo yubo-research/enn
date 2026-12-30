@@ -115,10 +115,18 @@ def run_in_cgroup(pattern: str, options: dict[str, object]) -> int:
         raise click.ClickException(f"cannot launch systemd-run: {exc}") from exc
 
 
+def set_memory_limit_from_cgroup() -> None:
+    """Let ennbo use the whole memory cap of this scope; its own default is half of it."""
+    cap = cgroup_caps.read_cgroup_file("memory.max")
+    if cap.isdigit():
+        importlib.import_module("enn").set_memory_limit(int(cap))
+
+
 def run_here(pattern: str, options: dict[str, object]) -> None:
     out, parent = options.pop("out"), options.pop("work_parent")
     max_n = options.pop("num_obs")
     config = harness.LnNConfig(pattern=pattern, max_n=max_n, **options)
+    set_memory_limit_from_cgroup()
     harness.run_lnn_scaling(config, out_path=out, parent=parent)
 
 

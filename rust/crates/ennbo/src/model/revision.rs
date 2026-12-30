@@ -1,8 +1,8 @@
-use ennbo_bpann::RowOutputs;
+use ennbo_bpann::{NewRows, RowOutputs};
 use ndarray::{Array2, ArrayView2};
 
 use super::{stats_chunk_rows, sync_obs_stats_from_backend, EpistemicNearestNeighbors, YMoments};
-use crate::backend::StoredOutputs;
+use crate::backend::{StoreMemory, StoredOutputs};
 use crate::error::ENNError;
 use crate::likelihood::Likelihood;
 use crate::store_identity::StoreIdentity;
@@ -13,6 +13,7 @@ impl EpistemicNearestNeighbors {
         if x.nrows() == 0 {
             return Ok(());
         }
+        StoreMemory(&self.backend).reserve_for(NewRows::of(x.nrows(), outputs))?;
         let extra: u64 = outputs.num_trials.map_or(0, |t| t.iter().map(|n| n - 1).sum());
         if extra > 0 {
             self.mark_revised()?;

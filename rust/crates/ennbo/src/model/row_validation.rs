@@ -1,4 +1,4 @@
-use ennbo_bpann::RowOutputs;
+use ennbo_bpann::{NewRows, RowOutputs};
 use ndarray::ArrayView2;
 
 use super::EpistemicNearestNeighbors;
@@ -68,7 +68,8 @@ impl EpistemicNearestNeighbors {
     pub(super) fn check_new_rows(&self, x: &ArrayView2<f64>, outputs: &RowOutputs) -> Result<(), ENNError> {
         self.validate_add(x, &outputs.y, outputs.yvar.as_ref())?;
         outputs.check_trials()?;
-        self.check_outputs(outputs, outputs.num_trials)
+        self.check_outputs(outputs, outputs.num_trials)?;
+        self.require_memory_for(NewRows::of(x.nrows(), outputs), false)
     }
 
     pub(super) fn check_replacement(&self, rows: &[usize], outputs: &RowOutputs) -> Result<(), ENNError> {
@@ -79,7 +80,8 @@ impl EpistemicNearestNeighbors {
             Some(_) => None,
             None => StoredOutputs(&self.backend).trials_unless_all_one(rows.iter().copied())?,
         };
-        self.check_outputs(outputs, outputs.num_trials.or(kept.as_deref()))
+        self.check_outputs(outputs, outputs.num_trials.or(kept.as_deref()))?;
+        self.require_memory_for(NewRows::of(0, outputs), !rows.is_empty())
     }
 
     fn check_outputs(&self, outputs: &RowOutputs, num_trials: Option<&[u64]>) -> Result<(), ENNError> {

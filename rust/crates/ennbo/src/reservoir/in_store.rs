@@ -11,6 +11,7 @@ impl RowReservoir {
             self.values_deferred = true;
             self.xs = XRows::Memory(Vec::new());
             self.ys = Vec::new();
+            self.record_memory();
         }
     }
 }

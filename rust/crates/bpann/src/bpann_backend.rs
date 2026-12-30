@@ -3,13 +3,16 @@ use ndarray::{Array1, Array2, ArrayView2};
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::io_pacer::IoPacer;
+use crate::memory::Reservation;
 use crate::mmap_store::MmapColumnStore;
-use crate::neighbor_index::{IndexKind, NeighborIndex};
-use crate::row_outputs::RowOutputs;
+use crate::neighbor_index::NeighborIndex;
+use crate::placement::IN_MEMORY_CANNOT_BE_SAVED;
+use crate::row_outputs::{NewRows, RowOutputs};
 use files::StoreFiles;
 use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
 pub(crate) mod files;
+mod memory;
 mod open;
 mod outputs;
 
@@ -34,6 +37,7 @@ pub struct BpannBackend {
     pub(crate) index: NeighborIndex,
     rows_since_release: usize,
     unpersisted_changes: bool,
+    memory: Reservation,
 }
 
 impl BpannBackend {
@@ -91,10 +95,6 @@ impl BpannBackend {
         Ok(())
     }
 
-    pub fn index_kind(&self) -> IndexKind {
-        self.index.kind()
-    }
-
     pub fn indexed_rows(&self) -> usize {
         self.index.indexed_rows()
     }
@@ -133,6 +133,7 @@ impl BpannBackend {
         obs::bpann_check_append(self.append_layout(), x, y, yvar)?;
         outputs.check_trials()?;
         obs::bpann_check_append_row_limit(self.len() + x.nrows())?;
+        self.reserve_memory_for(NewRows::of(x.nrows(), outputs))?;
         let window = self.io_pacer().map(IoPacer::start);
         let mapped = x.nrows() * self.mapped_row_bytes();
         self.train_x.mmap_append(x)?;
@@ -167,6 +168,7 @@ impl BpannBackend {
         if self.rows_since_release >= release_rows {
             self.release_observation_pages()?;
         }
+        self.record_memory();
         Ok(())
     }
 
@@ -203,14 +205,22 @@ impl BpannBackend {
         Ok(())
     }
 
+    pub fn saves_rows(&self) -> bool {
+        self.files.is_some()
+    }
+
     pub fn store_still_present(&self) -> bool {
         self.files.as_ref().is_some_and(StoreFiles::still_present)
     }
 
     pub fn persist_index_to_disk(&mut self) -> Result<(), BpannError> {
-        let Some(work_dir) = self.files.as_ref().filter(|f| f.still_present()).map(|f| f.work_dir.clone()) else {
-            return Ok(());
+        let Some(files) = self.files.as_ref() else {
+            return Err(BpannError::InvalidParameter(IN_MEMORY_CANNOT_BE_SAVED.to_string()));
         };
+        if !files.still_present() {
+            return Ok(());
+        }
+        let work_dir = files.work_dir.clone();
         if !self.unpersisted_changes && self.pending_rows() == 0 {
             return Ok(());
         }
@@ -272,10 +282,6 @@ impl BpannBackend {
             Some(store) => Some(store.mmap_row_slice(i)?),
         };
         Ok((y, yvar))
-    }
-
-    pub fn index_memory_bytes(&self) -> usize {
-        self.index.memory_bytes()
     }
 }
 

@@ -14,6 +14,7 @@ fn between_share(count: &[f64], total: &[f64], ss_tot: f64, n: usize) -> f64 {
     (ss_between - (b - 1) as f64 * ms_within).max(0.0) / ss_tot
 }
 
+pub(crate) const SOBOL_STRIP: usize = 64;
 const SOBOL_BUCKETS: usize = 256;
 
 #[inline]
@@ -139,7 +140,7 @@ pub fn sobol_index(x: &[f64], n: usize, d: usize, y: &[f64], num_bins: Option<us
         return vec![0.0; d];
     }
     let mut out = vec![0.0; d];
-    let strip = 64usize.min(d.max(1));
+    let strip = SOBOL_STRIP.min(d.max(1));
     let mut cols = vec![0.0; n * strip];
     let mut keyed: Vec<(u64, usize)> = Vec::with_capacity(n);
     let mut b_idx = vec![0u8; n];

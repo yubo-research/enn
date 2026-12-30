@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
+from enn import set_memory_limit
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from enn.enn.enn_params import ENNParams
 from ops import cgroup
@@ -13,6 +14,7 @@ BATCH_VALUES = 100_000
 
 
 def fill(dim, weighting):
+    set_memory_limit(cgroup.EVAL_MEMORY_BYTES)
     rng = np.random.default_rng(0)
     model = EpistemicNearestNeighbors(
         np.zeros((0, dim)),

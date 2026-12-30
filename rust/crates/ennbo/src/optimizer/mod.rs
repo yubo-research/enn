@@ -5,6 +5,7 @@ pub mod obs_access;
 mod observation_delta;
 mod queries;
 mod restart;
+pub mod placed_run;
 pub mod run_store;
 mod run_store_state;
 mod tr_state;

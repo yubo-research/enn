@@ -41,6 +41,19 @@ impl RowOutputs<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewRows {
+    pub count: usize,
+    pub has_yvar: bool,
+    pub has_pooled_rows: bool,
+}
+
+impl NewRows {
+    pub fn of(count: usize, outputs: &RowOutputs) -> Self {
+        Self { count, has_yvar: outputs.yvar.is_some(), has_pooled_rows: outputs.has_pooled_rows() }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Replacement {
     pub(crate) rows: Vec<usize>,

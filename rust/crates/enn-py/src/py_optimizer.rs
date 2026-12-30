@@ -2,6 +2,8 @@ use numpy::{IntoPyArray, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use crate::py_layout::placement_of;
+
 use crate::py_args::{matrix_view, optional_bool, optional_f64, optional_usize};
 
 macro_rules! scalar_overrides {
@@ -332,16 +334,19 @@ pub fn validate_optimizer_rules_py(
 }
 
 #[pyfunction(name = "create_optimizer_run")]
-#[pyo3(signature = (kind, bounds, work_dir, k=None, num_init=None, seed=42, config_overrides=None))]
+#[pyo3(signature = (kind, bounds, work_dir=None, k=None, num_init=None, seed=42, config_overrides=None, backing_store="lsm"))]
+#[allow(clippy::too_many_arguments)]
 pub fn create_optimizer_run_py(
     kind: &str,
     bounds: PyReadonlyArray2<f64>,
-    work_dir: &str,
+    work_dir: Option<&str>,
     k: Option<i32>,
     num_init: Option<usize>,
     seed: u64,
     config_overrides: Option<Bound<'_, pyo3::types::PyDict>>,
+    backing_store: &str,
 ) -> PyResult<PyOptimizer> {
+    let placement = placement_of(backing_store, work_dir)?;
     let overrides = config_overrides
         .as_ref()
         .map(|d| parse_config_overrides_from_dict(d))
@@ -353,7 +358,7 @@ pub fn create_optimizer_run_py(
         _ => return Err(PyValueError::new_err(format!("Unknown run kind: {kind}"))),
     };
     let recipe = ennbo::RunRecipe::new(kind, bounds.as_array().to_owned(), k, num_init, overrides);
-    let inner = ennbo::create_run(recipe, seed, work_dir.into())
+    let inner = ennbo::create_run(recipe, seed, placement)
         .map_err(crate::py_args::enn_err)?;
     Ok(PyOptimizer { inner })
 }

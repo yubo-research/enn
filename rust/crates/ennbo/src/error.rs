@@ -9,6 +9,10 @@ pub enum ENNError {
     },
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
+    #[error("Invalid work_dir: {0}")]
+    WorkDirMismatch(String),
+    #[error("Memory limit reached: {0}")]
+    MemoryLimit(String),
     #[error("Not enough observations: got {0}, need at least {1}")]
     NotEnoughObservations(usize, usize),
     #[error("Shape error: {0}")]
@@ -44,6 +48,8 @@ impl From<ennbo_bpann::BpannError> for ENNError {
                 ENNError::InvalidShape { expected, got }
             }
             ennbo_bpann::BpannError::InvalidParameter(s) => ENNError::InvalidParameter(s),
+            ennbo_bpann::BpannError::WorkDirMismatch(s) => ENNError::WorkDirMismatch(s),
+            ennbo_bpann::BpannError::MemoryLimit(s) => ENNError::MemoryLimit(s),
             ennbo_bpann::BpannError::Io(s) => ENNError::Io(s),
         }
     }

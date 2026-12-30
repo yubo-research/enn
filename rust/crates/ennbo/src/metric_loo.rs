@@ -45,6 +45,10 @@ fn scan_gram_slice(
     }
 }
 
+pub(crate) fn gram_block_rows(num_dim: usize) -> usize {
+    (GRAM_BLOCK_BYTES / (num_dim.max(1) * 8)).clamp(64, GRAM_BLOCK_ROWS)
+}
+
 fn standardize_row(src: &[f64], mean: &[f64], w: &[f64], dst: &mut [f64]) -> f64 {
     let mut s = 0.0;
     for ((o, &v), (&mu, &wj)) in dst.iter_mut().zip(src).zip(mean.iter().zip(w)) {
@@ -76,7 +80,7 @@ fn gram_neighbors(
         );
     }
     let q = Array2::from_shape_vec((qn, d), q_buf).expect("q shape");
-    let block_rows = (GRAM_BLOCK_BYTES / (d.max(1) * 8)).clamp(64, GRAM_BLOCK_ROWS);
+    let block_rows = gram_block_rows(d);
     let mut zs_buf = vec![0.0; block_rows * d];
     let mut norms = vec![0.0; block_rows];
     let mut bests: Vec<Vec<(f64, usize)>> = vec![Vec::with_capacity(k + 1); qn];

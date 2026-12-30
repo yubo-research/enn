@@ -181,11 +181,16 @@ impl LsmKdIndex {
     }
 
     pub fn memory_bytes(&self) -> usize {
+        let pinned: usize = self.all_runs().iter().map(|r| r.pinned_index_bytes()).sum();
+        self.page_memory_bytes() + pinned
+    }
+
+    pub fn page_memory_bytes(&self) -> usize {
         let l0_bytes = self.l0.len() * (4 + 8 * self.layout.num_dim + 8 * self.layout.num_metrics);
         let runs_bytes: usize = self
             .all_runs()
             .iter()
-            .map(|r| r.nodes_bytes() + r.memory_page_bytes())
+            .map(|r| r.memory_page_bytes())
             .sum();
         l0_bytes + runs_bytes
     }

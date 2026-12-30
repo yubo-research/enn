@@ -69,7 +69,7 @@ def test_flat_creates_no_file_and_opens_none(tmp_path, monkeypatch):
 
 def test_flat_takes_no_work_dir_and_says_that_it_cannot_be_saved(tmp_path):
     x, y, _ = _data(20, 2)
-    with pytest.raises(ValueError, match="takes no work_dir"):
+    with pytest.raises(TypeError, match="takes no work_dir"):
         EpistemicNearestNeighbors(x, y, work_dir=tmp_path / "w", backing_store="flat")
     assert not (tmp_path / "w").exists()
     model = EpistemicNearestNeighbors(x, y, backing_store="flat")

@@ -3,7 +3,6 @@ use ndarray::Array1;
 use crate::bpann_backend::BpannBackend;
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
-use crate::neighbor_index::IndexKind;
 use crate::store_file::{bpann_read_json, bpann_write_json};
 
 pub use crate::observation::METRIC_MARKER_FILE;
@@ -35,14 +34,11 @@ impl BpannBackend {
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
-        self.index_kind().check_metric_learning(true)?;
+        self.index.check_metric_learning()?;
         self.validate_metric_scale(x_scale)?;
         self.write_metric_marker(x_scale.as_slice().unwrap())?;
         self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
-        if self.index_kind() == IndexKind::Flat {
-            self.insert_unindexed_rows()?;
-        }
-        Ok(())
+        self.index.rebuild_scan_copy(&self.train_x, &self.metric)
     }
 
     pub(crate) fn load_metric_marker(&mut self) -> Result<bool, BpannError> {
@@ -67,6 +63,14 @@ impl BpannBackend {
             Some(lsm) => lsm.rebuild_stale_runs(self.metric.inv_scale()),
             None => Ok(()),
         }
+    }
+
+    pub fn free_scan_copy(&mut self) {
+        self.index.free_scan_copy();
+    }
+
+    pub fn rebuild_scan_copy(&mut self) -> Result<(), BpannError> {
+        self.index.rebuild_scan_copy(&self.train_x, &self.metric)
     }
 
     pub fn stale_index_rows(&self) -> usize {

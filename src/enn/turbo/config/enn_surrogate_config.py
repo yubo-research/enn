@@ -21,6 +21,7 @@ class ENNSurrogateConfig:
     weighting: bool = False
     tied_dims: tuple = ()
     families: Any = None
+    backing_store: str = "lsm"
 
     def __post_init__(self) -> None:
         self._check_tied_dims()

@@ -1,3 +1,4 @@
+use ennbo_bpann::NewRows;
 use ndarray::{Array1, Array2, Array3, ArrayView2};
 use rand::Rng;
 use rand::SeedableRng;
@@ -233,11 +234,16 @@ impl Surrogate for ENNSurrogate {
         yvar_new: Option<&ArrayView2<f64>>,
     ) -> Result<(), ENNError> {
         let Some(model) = self.state.model() else {
-            return EpistemicNearestNeighbors::validate_first_rows(
+            EpistemicNearestNeighbors::validate_first_rows(
                 x_new,
                 y_new,
                 yvar_new,
                 self.config.families.as_deref(),
+            )?;
+            return EpistemicNearestNeighbors::require_memory_for_first_rows(
+                &self.config.layout,
+                (x_new.ncols(), y_new.ncols()),
+                NewRows { count: x_new.nrows(), has_yvar: yvar_new.is_some(), has_pooled_rows: false },
             );
         };
         model.prepare_new_rows(x_new, y_new, yvar_new).map(|_| ())

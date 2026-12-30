@@ -4,7 +4,6 @@ use rand::{RngExt, SeedableRng};
 use tempfile::TempDir;
 
 use crate::distance::ScaledMetric;
-use crate::neighbor_index::IndexKind;
 use crate::{BpannBackend, RowOutputs};
 
 fn uniform(n: usize, d: usize, seed: u64) -> Array2<f64> {
@@ -172,17 +171,11 @@ fn empty_stores_and_empty_batches_find_nothing() {
 }
 
 #[test]
-fn a_flat_store_has_no_directory_and_a_directory_never_holds_one() {
-    let dir = TempDir::new().unwrap();
+fn a_flat_store_has_no_directory_and_cannot_be_saved() {
     let mut b = flat(&uniform(10, 2, 1));
-    assert_eq!(b.index_kind(), IndexKind::Flat);
     assert!(!b.store_still_present());
-    b.persist_index_to_disk().unwrap();
+    assert!(b.persist_index_to_disk().unwrap_err().to_string().contains("cannot be saved"));
     assert!(b.index_memory_bytes() > 0);
-    let none = Array2::zeros((0, 2));
-    let refused = BpannBackend::new_with_index(dir.path().join("w"), none.clone(), none, None, Some(IndexKind::Flat));
-    assert!(refused.err().unwrap().to_string().contains("takes no work_dir"));
-    assert!(!dir.path().join("w").exists());
 }
 
 #[test]
