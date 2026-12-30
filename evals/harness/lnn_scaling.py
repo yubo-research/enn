@@ -79,7 +79,8 @@ DECADE_METRICS = (
 TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
 
 
-BACKING_STORES = ("lsm", "diskann")
+BACKING_STORES = ("lsm", "diskann", "flat")
+IN_MEMORY_STORES = frozenset({"flat"})
 
 
 @dataclass(frozen=True)
@@ -169,10 +170,16 @@ class LnNRun:
         )
         self.warm_model = None
 
+    def model_dir(self, parent: str) -> str | None:
+        if self.config.backing_store in IN_MEMORY_STORES:
+            return None
+        path = os.path.join(parent, self.config.model_name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
     def build(self, x: np.ndarray, y: np.ndarray, parent: str | None = None):
         parent = parent or self.work_dir
-        model_dir = os.path.join(parent, self.config.model_name)
-        os.makedirs(model_dir, exist_ok=True)
+        model_dir = self.model_dir(parent)
         with store_tuning(parent, self.config.io_pace):
             model = EpistemicNearestNeighbors(
                 x,

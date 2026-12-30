@@ -1,6 +1,6 @@
 use ennbo::traits::PosteriorComputation;
 use numpy::{IntoPyArray, PyArray2, PyArrayDyn, PyReadonlyArray1, PyReadonlyArrayDyn};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
 use crate::py_args::{matrix_view, owned_matrix, row_outputs};
@@ -50,12 +50,12 @@ pub struct PyEpistemicNearestNeighbors {
 #[pymethods]
 impl PyEpistemicNearestNeighbors {
     #[new]
-    #[pyo3(signature = (train_x, train_y, work_dir, train_yvar=None, weighting=false, families=None, tied_dims=None, backing_store="lsm"))]
+    #[pyo3(signature = (train_x, train_y, work_dir=None, train_yvar=None, weighting=false, families=None, tied_dims=None, backing_store="lsm"))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         train_x: PyReadonlyArrayDyn<f64>,
         train_y: PyReadonlyArrayDyn<f64>,
-        work_dir: &str,
+        work_dir: Option<&str>,
         train_yvar: Option<PyReadonlyArrayDyn<f64>>,
         weighting: bool,
         families: Option<Vec<FamilySpec>>,
@@ -66,9 +66,13 @@ impl PyEpistemicNearestNeighbors {
         let train_y = owned_matrix("train_y", &train_y)?;
         let store = ennbo::BackingStore::parse(backing_store)
             .map_err(|e| crate::py_args::enn_err(e.into()))?;
-        let layout = ennbo::EnnLayout::new(work_dir, weighting)
-            .map_err(crate::py_args::enn_err)?
-            .with_backing_store(store);
+        if work_dir.is_none() && store.is_on_disk() {
+            return Err(PyTypeError::new_err(format!(
+                "backing_store={backing_store:?} requires work_dir; only backing_store=\"flat\" works without one"
+            )));
+        }
+        let layout = ennbo::EnnLayout::for_store(store, work_dir.map(Into::into), weighting)
+            .map_err(crate::py_args::enn_err)?;
         let families = families_from_specs(families)?;
         let train_yvar = train_yvar
             .as_ref()

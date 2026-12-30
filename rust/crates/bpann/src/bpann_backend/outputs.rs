@@ -16,16 +16,19 @@ impl BpannBackend {
         if rows.is_empty() {
             return Ok(());
         }
-        if !self.outputs_replaced {
-            std::fs::write(self.work_dir.join(REPLACED_MARKER_FILE), "").map_err(crate::error::io_err)?;
-            self.outputs_replaced = true;
+        if let Some(files) = self.files.as_ref().filter(|_| !self.outputs_replaced) {
+            std::fs::write(files.work_dir.join(REPLACED_MARKER_FILE), "").map_err(crate::error::io_err)?;
         }
+        self.outputs_replaced = true;
         if outputs.has_pooled_rows() {
             self.ensure_trials_column()?;
         }
         let replacement = Replacement::new(rows, outputs);
-        replacement.record(&self.work_dir)?;
-        self.apply_replacement(&replacement)
+        let Some(files) = &self.files else {
+            return self.apply_replacement(&replacement);
+        };
+        replacement.record(&files.work_dir)?;
+        self.finish_interrupted_replacement()
     }
 
     pub fn check_replacement(&self, rows: &[usize], outputs: &RowOutputs) -> Result<(), BpannError> {
@@ -36,10 +39,14 @@ impl BpannBackend {
     }
 
     pub(super) fn finish_interrupted_replacement(&mut self) -> Result<(), BpannError> {
-        match Replacement::load(&self.work_dir)? {
-            Some(replacement) => self.apply_replacement(&replacement),
-            None => Ok(()),
-        }
+        let Some(work_dir) = self.files.as_ref().map(|f| f.work_dir.clone()) else {
+            return Ok(());
+        };
+        let Some(replacement) = Replacement::load(&work_dir)? else {
+            return Ok(());
+        };
+        self.apply_replacement(&replacement)?;
+        Replacement::forget(&work_dir)
     }
 
     fn apply_replacement(&mut self, new: &Replacement) -> Result<(), BpannError> {
@@ -53,7 +60,7 @@ impl BpannBackend {
                 store.write_row(row, &extra)?;
             }
         }
-        Replacement::forget(&self.work_dir)
+        Ok(())
     }
 
     pub fn has_revised_rows(&self) -> bool {
@@ -62,10 +69,26 @@ impl BpannBackend {
 
     fn ensure_trials_column(&mut self) -> Result<(), BpannError> {
         if self.extra_trials.is_none() {
-            let path = self.work_dir.join(TRIALS_FILE);
-            self.extra_trials = Some(MmapColumnStore::open_zero_filled(path, 1, self.train_y.nrows)?);
+            let n = self.train_y.nrows;
+            self.extra_trials = Some(match &self.files {
+                Some(files) => MmapColumnStore::open_zero_filled(files.work_dir.join(TRIALS_FILE), 1, n)?,
+                None => MmapColumnStore::in_memory_zero_filled(1, n)?,
+            });
         }
         Ok(())
+    }
+
+    pub(super) fn append_yvar(&mut self, yvar: Option<&ArrayView2<f64>>) -> Result<(), BpannError> {
+        if let Some(files) = &self.files {
+            return obs::bpann_append_yvar_on_add(&files.work_dir, self.num_metrics, &mut self.train_yvar, yvar);
+        }
+        let Some(yvar) = yvar else {
+            return Ok(());
+        };
+        if self.train_yvar.is_none() {
+            self.train_yvar = Some(MmapColumnStore::in_memory(self.num_metrics)?);
+        }
+        self.train_yvar.as_mut().map_or(Ok(()), |store| store.mmap_append(yvar))
     }
 
     pub(super) fn append_trials(&mut self, outputs: &RowOutputs) -> Result<(), BpannError> {

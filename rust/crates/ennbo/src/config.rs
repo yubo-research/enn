@@ -510,7 +510,7 @@ mod tests {
         let SurrogateConfig::ENN(enn) = applied.surrogate else {
             panic!("expected ENN surrogate");
         };
-        assert_eq!(enn.layout.work_dir(), Path::new("/tmp/enn_work"));
+        assert_eq!(enn.layout.work_dir(), Some(Path::new("/tmp/enn_work")));
         assert!(enn.layout.weighting());
     }
 

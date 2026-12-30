@@ -1,11 +1,14 @@
 mod open;
+mod scan_copy;
 mod stored_outputs;
 
+pub(crate) use scan_copy::ScanCopy;
 pub(crate) use stored_outputs::StoredOutputs;
 
 pub use ennbo_bpann::mmap_store::MmapColumnStore;
 
 use ennbo_bpann::lsm::query::SearchWithYResult;
+use ennbo_bpann::neighbor_index::IndexKind;
 use ennbo_bpann::BpannBackend;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -194,7 +197,7 @@ impl EnnBackend {
 
 pub fn backend_index_kind(
     backend: &EnnBackend,
-) -> Result<ennbo_bpann::neighbor_index::IndexKind, ENNError> {
+) -> Result<IndexKind, ENNError> {
     Ok(backend.read()?.index_kind())
 }
 

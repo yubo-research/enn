@@ -65,6 +65,10 @@ impl AutoMetric {
         self.rows.attach_disk_x(&work_dir.join(RESERVOIR_LIVE_FILE))
     }
 
+    pub(crate) fn sample_from_store(&mut self) {
+        self.rows.leave_values_in_store();
+    }
+
     pub(crate) fn save_reservoir(&mut self, work_dir: &Path) -> Result<(), ENNError> {
         if self.saved_sample == Some(self.rows.key()) {
             return Ok(());

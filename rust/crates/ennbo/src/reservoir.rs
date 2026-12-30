@@ -8,6 +8,8 @@ use crate::error::ENNError;
 use crate::numpy_pcg::NumpyPcg64;
 use serde::{Deserialize, Serialize};
 
+mod in_store;
+
 fn f64_as_bytes(vals: &[f64]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(vals.as_ptr() as *const u8, std::mem::size_of_val(vals)) }
 }
@@ -107,6 +109,7 @@ pub struct RowReservoir {
     num_seen: usize,
     slots: Vec<usize>,
     values_deferred: bool,
+    values_kept_by_store: bool,
 }
 
 impl RowReservoir {
@@ -133,6 +136,7 @@ impl RowReservoir {
             num_seen: 0,
             slots: Vec::new(),
             values_deferred: false,
+            values_kept_by_store: false,
         })
     }
 

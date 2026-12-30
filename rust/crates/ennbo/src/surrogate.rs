@@ -255,7 +255,7 @@ impl Surrogate for ENNSurrogate {
         let had_model = self.state.model().is_some();
         self.state = FitState::Unfitted;
         if had_model {
-            crate::store_files::remove_store(self.config.layout.work_dir())?;
+            self.config.layout.on_disk(crate::store_files::remove_store)?;
         }
         Ok(())
     }
@@ -307,7 +307,9 @@ impl Surrogate for ENNSurrogate {
     }
 
     fn restore_state(&mut self, saved: Option<SurrogateState>) -> Result<(), ENNError> {
-        let work_dir = self.config.layout.work_dir();
+        let Some(work_dir) = self.config.layout.work_dir() else {
+            return Ok(());
+        };
         if !crate::store_identity::holds_committed_store(work_dir)? {
             return Ok(());
         }

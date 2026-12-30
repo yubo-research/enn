@@ -210,8 +210,8 @@ def experiment_options(grid: bool) -> tuple:
             type=click.Choice(harness.BACKING_STORES),
             default=DEFAULTS.backing_store,
             show_default=True,
-            help="Nearest-neighbour index: lsm (default, supports --weighting) or diskann "
-            "(Microsoft DiskANN graph on disk; requires --no-weighting).",
+            help="Nearest-neighbour index: lsm (default, on disk), diskann (Microsoft DiskANN graph "
+            "on disk; requires --no-weighting) or flat (exact brute-force scan, in memory only).",
         ),
         click.option(
             "--cold-queries/--no-cold-queries",

@@ -94,7 +94,7 @@ class EpistemicNearestNeighbors(_EnnRustView):
         train_yvar: np.ndarray | None = None,
         tied_dims: Sequence[Sequence[int]] | None = None,
         *,
-        work_dir: str | os.PathLike[str],
+        work_dir: str | os.PathLike[str] | None = None,
         weighting: bool = False,
         families: FamilyLike | Sequence[FamilyLike] | None = None,
         backing_store: str = "lsm",
@@ -102,13 +102,14 @@ class EpistemicNearestNeighbors(_EnnRustView):
         from .likelihood import resolve_specs
 
         groups = [list(map(int, g)) for g in tied_dims or ()]
-        validate_enn_placement(work_dir)
+        if work_dir is not None:
+            validate_enn_placement(work_dir)
         train_x, train_y, train_yvar = self._coerce_inputs(train_x, train_y, train_yvar)
         specs = resolve_specs(families, train_y.shape[1] if train_y.ndim == 2 else 1)
         rust_kwargs: dict[str, Any] = {
             "train_x": train_x,
             "train_y": train_y,
-            "work_dir": os.fspath(work_dir),
+            "work_dir": None if work_dir is None else os.fspath(work_dir),
             "train_yvar": train_yvar,
             "weighting": weighting,
             "tied_dims": groups,

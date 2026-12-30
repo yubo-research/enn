@@ -7,6 +7,7 @@ use ndarray::Array2;
 
 use super::EnnBackend;
 use crate::error::ENNError;
+use crate::layout::EnnLayout;
 use crate::file_config::install_bpann_tuning_from_config;
 
 fn apply_config_tuning(inner: BpannBackend) -> BpannBackend {
@@ -35,6 +36,24 @@ impl EnnBackend {
             BpannBackend::new_with_index(work_dir, train_x, train_y, train_yvar, backing_store)?
         };
         Ok(Self::from_store(store))
+    }
+
+    pub(crate) fn open(
+        layout: &EnnLayout,
+        rows: (Array2<f64>, Array2<f64>, Option<Array2<f64>>),
+        reopen: bool,
+    ) -> Result<Self, ENNError> {
+        match layout.work_dir() {
+            Some(work_dir) => {
+                let store = (!reopen).then(|| layout.backing_store());
+                Self::new_disk(work_dir.to_path_buf(), rows, store)
+            }
+            None => {
+                install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
+                let store = BpannBackend::new_in_memory(&rows.0, &rows.1, rows.2.as_ref())?;
+                Ok(Self::from_store(store))
+            }
+        }
     }
 
     pub fn new_empty_disk(

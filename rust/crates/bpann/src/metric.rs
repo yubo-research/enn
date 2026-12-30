@@ -3,6 +3,7 @@ use ndarray::Array1;
 use crate::bpann_backend::BpannBackend;
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
+use crate::neighbor_index::IndexKind;
 use crate::store_file::{bpann_read_json, bpann_write_json};
 
 pub use crate::observation::METRIC_MARKER_FILE;
@@ -24,10 +25,13 @@ impl BpannBackend {
     }
 
     fn write_metric_marker(&self, x_scale: &[f64]) -> Result<(), BpannError> {
+        let Some(files) = &self.files else {
+            return Ok(());
+        };
         let marker = ScaleMarker::Bits {
             x_scale_bits: x_scale.iter().map(|v| v.to_bits()).collect(),
         };
-        bpann_write_json(&self.work_dir.join(METRIC_MARKER_FILE), &marker)
+        bpann_write_json(&files.work_dir.join(METRIC_MARKER_FILE), &marker)
     }
 
     pub fn rescale_metric(&mut self, x_scale: &Array1<f64>) -> Result<(), BpannError> {
@@ -35,12 +39,17 @@ impl BpannBackend {
         self.validate_metric_scale(x_scale)?;
         self.write_metric_marker(x_scale.as_slice().unwrap())?;
         self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
+        if self.index_kind() == IndexKind::Flat {
+            self.insert_unindexed_rows()?;
+        }
         Ok(())
     }
 
     pub(crate) fn load_metric_marker(&mut self) -> Result<bool, BpannError> {
-        let marker = self.work_dir.join(METRIC_MARKER_FILE);
-        let Some(marker) = bpann_read_json::<ScaleMarker>(&marker)? else {
+        let Some(files) = &self.files else {
+            return Ok(false);
+        };
+        let Some(marker) = bpann_read_json::<ScaleMarker>(&files.work_dir.join(METRIC_MARKER_FILE))? else {
             return Ok(false);
         };
         let x_scale = Array1::from(marker.into_scale());

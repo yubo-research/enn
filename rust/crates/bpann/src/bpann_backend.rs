@@ -1,6 +1,3 @@
-use std::fs;
-use std::path::PathBuf;
-
 use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::distance::ScaledMetric;
@@ -9,8 +6,10 @@ use crate::io_pacer::IoPacer;
 use crate::mmap_store::MmapColumnStore;
 use crate::neighbor_index::{IndexKind, NeighborIndex};
 use crate::row_outputs::RowOutputs;
+use files::StoreFiles;
 use crate::observation::{self as obs, TrainRowsAt, MAX_NUM_DIM, MAX_RECORD_STRIDE};
 
+pub(crate) mod files;
 mod open;
 mod outputs;
 
@@ -23,7 +22,7 @@ pub const RELEASE_AFTER_APPENDED_ROWS: usize = 3000;
 pub const RELEASE_ON_SYNC_MIN_STORE_BYTES: usize = 8 << 20;
 
 pub struct BpannBackend {
-    pub(crate) work_dir: PathBuf,
+    pub(crate) files: Option<StoreFiles>,
     pub(crate) train_x: MmapColumnStore,
     train_y: MmapColumnStore,
     train_yvar: Option<MmapColumnStore>,
@@ -35,15 +34,18 @@ pub struct BpannBackend {
     pub(crate) index: NeighborIndex,
     rows_since_release: usize,
     unpersisted_changes: bool,
-    num_obs_counter: obs::NumObsCounter,
-    store_lock: fs::File,
-    io_pacer: Option<IoPacer>,
 }
 
 impl BpannBackend {
     pub fn with_io_pace(mut self, bytes_per_s: u64) -> Self {
-        self.io_pacer = IoPacer::open(bytes_per_s, &self.work_dir);
+        if let Some(files) = self.files.as_mut() {
+            files.io_pacer = IoPacer::open(bytes_per_s, &files.work_dir);
+        }
         self
+    }
+
+    fn io_pacer(&self) -> Option<&IoPacer> {
+        self.files.as_ref()?.io_pacer.as_ref()
     }
 
     pub fn with_search_scope(mut self, scope: crate::lsm::profile::SearchScope) -> Self {
@@ -131,21 +133,19 @@ impl BpannBackend {
         obs::bpann_check_append(self.append_layout(), x, y, yvar)?;
         outputs.check_trials()?;
         obs::bpann_check_append_row_limit(self.len() + x.nrows())?;
-        let window = self.io_pacer.as_ref().map(IoPacer::start);
+        let window = self.io_pacer().map(IoPacer::start);
         let mapped = x.nrows() * self.mapped_row_bytes();
         self.train_x.mmap_append(x)?;
         self.append_trials(outputs)?;
         self.train_y.mmap_append(y)?;
-        obs::bpann_append_yvar_on_add(
-            &self.work_dir,
-            self.num_metrics,
-            &mut self.train_yvar,
-            yvar,
-        )?;
+        self.append_yvar(yvar)?;
         self.unpersisted_changes = true;
-        self.num_obs_counter.set(self.len());
+        let num_rows = self.len();
+        if let Some(files) = self.files.as_mut() {
+            files.count_rows(num_rows);
+        }
         let inserted = self.insert_unindexed_rows();
-        if let (Some(pacer), Some(window)) = (self.io_pacer.as_ref(), window) {
+        if let (Some(pacer), Some(window)) = (self.io_pacer(), window) {
             pacer.finish(window, mapped as u64);
         }
         inserted
@@ -156,7 +156,7 @@ impl BpannBackend {
         self.train_x.row_bytes() + self.train_y.row_bytes() + yvar
     }
 
-    fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
+    pub(crate) fn insert_unindexed_rows(&mut self) -> Result<(), BpannError> {
         let end = self.len();
         let x_rows_inserted = end.saturating_sub(self.indexed_rows());
         self.index
@@ -172,9 +172,9 @@ impl BpannBackend {
 
     pub fn ensure_index_sync(&mut self) -> Result<(), BpannError> {
         if self.indexed_rows() < self.len() {
-            let window = self.io_pacer.as_ref().map(IoPacer::start);
+            let window = self.io_pacer().map(IoPacer::start);
             self.insert_unindexed_rows()?;
-            if let (Some(pacer), Some(window)) = (self.io_pacer.as_ref(), window) {
+            if let (Some(pacer), Some(window)) = (self.io_pacer(), window) {
                 pacer.finish(window, 0);
             }
         }
@@ -188,6 +188,9 @@ impl BpannBackend {
 
     pub fn release_observation_pages(&mut self) -> Result<(), BpannError> {
         self.rows_since_release = 0;
+        if self.files.is_none() {
+            return Ok(());
+        }
         self.train_x.release_resident_pages()?;
         self.train_y.release_resident_pages()?;
         if let Some(store) = self.train_yvar.as_mut() {
@@ -201,20 +204,20 @@ impl BpannBackend {
     }
 
     pub fn store_still_present(&self) -> bool {
-        crate::store_file::bpann_store_still_present(&self.work_dir, &self.store_lock)
+        self.files.as_ref().is_some_and(StoreFiles::still_present)
     }
 
     pub fn persist_index_to_disk(&mut self) -> Result<(), BpannError> {
-        if !self.store_still_present() {
+        let Some(work_dir) = self.files.as_ref().filter(|f| f.still_present()).map(|f| f.work_dir.clone()) else {
             return Ok(());
-        }
+        };
         if !self.unpersisted_changes && self.pending_rows() == 0 {
             return Ok(());
         }
         self.insert_unindexed_rows()?;
         self.index.persist()?;
         obs::bpann_write_metadata(
-            &self.work_dir,
+            &work_dir,
             self.train_x.nrows,
             self.num_dim,
             self.num_metrics,

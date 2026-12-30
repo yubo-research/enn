@@ -13,7 +13,7 @@ pub mod cell_plan;
 pub mod compact;
 pub mod coords;
 pub mod dyadic;
-mod exact;
+pub(crate) mod exact;
 mod exact_cols;
 #[cfg(test)]
 mod exact_scan_tests;
@@ -43,11 +43,11 @@ pub mod quant;
 pub mod query;
 #[cfg(test)]
 mod query_tests;
-mod query_threads;
+pub(crate) mod query_threads;
 #[cfg(test)]
 mod query_threads_tests;
 mod rebuild;
-mod route;
+pub(crate) mod route;
 pub mod row_batch;
 pub mod row_stream;
 pub mod run;

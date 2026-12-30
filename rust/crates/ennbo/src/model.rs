@@ -26,6 +26,8 @@ mod outputs_api;
 mod revision;
 mod row_validation;
 mod y_moments;
+#[cfg(test)]
+mod tests_flat;
 pub use access::{EnnIndexAccess, EnnRowAccess};
 pub(crate) use y_moments::{y_scale, YMoments};
 
@@ -84,7 +86,7 @@ impl EpistemicNearestNeighbors {
         crate::metric_weights::validate_tied_dims(&tied_dims, train_x.ncols())?;
         let yvar_view = train_yvar.as_ref().map(|v| v.view());
         Self::validate_shapes(&train_x.view(), &train_y.view(), yvar_view.as_ref())?;
-        claim_store_dir(layout.work_dir())?;
+        layout.on_disk(claim_store_dir)?;
         Self::assemble(
             ModelRows {
                 train_x,
@@ -132,7 +134,6 @@ impl EpistemicNearestNeighbors {
         let auto_rows = (auto && !index_after_metric).then(|| (train_x.clone(), train_y.clone()));
         let num_dim = train_x.ncols();
         let num_metrics = train_y.ncols();
-        let work_dir = layout.work_dir();
         let families = resolve_families(families, num_metrics)?;
 
         if !reopen {
@@ -145,19 +146,18 @@ impl EpistemicNearestNeighbors {
         let y_scale = y_moments.scale(&families);
         let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &tied_dims, &families);
         if !reopen {
-            identity.record(work_dir)?;
+            layout.on_disk(|dir| identity.record(dir))?;
         }
-        let requested_store = (!reopen).then(|| layout.backing_store());
         let (backend, unindexed) = match index_after_metric {
             true => (
-                EnnBackend::new_disk(
-                    work_dir.to_path_buf(),
+                EnnBackend::open(
+                    &layout,
                     (
                         Array2::zeros((0, num_dim)),
                         Array2::zeros((0, num_metrics)),
                         None,
                     ),
-                    requested_store,
+                    reopen,
                 )?,
                 Some(ModelRows {
                     train_x,
@@ -166,16 +166,12 @@ impl EpistemicNearestNeighbors {
                 }),
             ),
             false => (
-                EnnBackend::new_disk(
-                    work_dir.to_path_buf(),
-                    (train_x, train_y, train_yvar),
-                    requested_store,
-                )?,
+                EnnBackend::open(&layout, (train_x, train_y, train_yvar), reopen)?,
                 None,
             ),
         };
 
-        let layout = layout.with_backing_store(crate::backend::backend_index_kind(&backend)?);
+        let layout = layout.stored_as(crate::backend::backend_index_kind(&backend)?);
         let mut model = Self {
             layout,
             backend,
@@ -205,7 +201,7 @@ impl EpistemicNearestNeighbors {
             }
         }
         if !reopen {
-            identity.commit(model.layout.work_dir())?;
+            model.layout.on_disk(|dir| identity.commit(dir))?;
         }
         Ok(model)
     }
@@ -233,6 +229,11 @@ impl EpistemicNearestNeighbors {
     }
 
     pub fn persist_index_to_disk(&self) -> Result<(), ENNError> {
+        if self.layout.work_dir().is_none() {
+            return Err(ENNError::InvalidParameter(
+                "backing_store='flat' keeps everything in memory and cannot be saved; use backing_store='lsm' to keep the rows on disk".into(),
+            ));
+        }
         self.write_moments()?;
         self.backend.persist_index_to_disk()
     }
@@ -343,7 +344,7 @@ fn sync_obs_stats_from_backend(model: &mut EpistemicNearestNeighbors) -> Result<
     if n == 0 {
         return Ok(());
     }
-    let saved = YMoments::load(model.layout.work_dir(), n, model.num_metrics);
+    let saved = model.layout.work_dir().and_then(|dir| YMoments::load(dir, n, model.num_metrics));
     let mut y_moments = saved.unwrap_or_else(|| YMoments::empty(model.num_metrics));
     let chunk = stats_chunk_rows(model.num_metrics);
     for start in (y_moments.num_obs()..n).step_by(chunk) {
@@ -366,7 +367,7 @@ impl EpistemicNearestNeighbors {
     }
 
     fn write_moments(&self) -> Result<(), ENNError> {
-        self.y_moments.save(self.layout.work_dir())
+        self.layout.on_disk(|dir| self.y_moments.save(dir))
     }
 }
 
@@ -395,7 +396,7 @@ mod tests {
             EnnLayout::new(&store, false).unwrap(),
         )
         .unwrap();
-        assert_eq!(model.layout.work_dir(), store);
+        assert_eq!(model.layout.work_dir(), Some(store.as_path()));
         assert!(store.join("metadata.json").exists());
         drop(model);
         assert!(store.join("metadata.json").exists());

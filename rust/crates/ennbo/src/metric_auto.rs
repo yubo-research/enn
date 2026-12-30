@@ -382,7 +382,9 @@ impl AutoMetric {
             }
             Ok((xs, ys))
         })?;
-        self.refit()
+        let update = self.refit();
+        self.rows.drop_stored_values();
+        update
     }
 }
 

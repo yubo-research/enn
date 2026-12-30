@@ -66,11 +66,31 @@ fn write_zeros(file: &File, start: u64, end: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+fn map_anonymous(len: usize) -> Result<MmapMut, BpannError> {
+    MmapMut::map_anon(len).map_err(crate::error::io_err)
+}
+
+#[cfg(target_os = "linux")]
+fn grow_anonymous(map: &mut MmapMut, new_len: usize) -> Result<(), BpannError> {
+    if map.is_empty() {
+        *map = map_anonymous(new_len)?;
+        return Ok(());
+    }
+    unsafe { map.remap(new_len, memmap2::RemapOptions::new().may_move(true)) }.map_err(crate::error::io_err)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn grow_anonymous(map: &mut MmapMut, new_len: usize) -> Result<(), BpannError> {
+    let mut grown = map_anonymous(new_len)?;
+    grown[..map.len()].copy_from_slice(map);
+    *map = grown;
+    Ok(())
+}
+
 pub struct MmapColumnStore {
-    pub path: PathBuf,
     pub ncols: usize,
     pub nrows: usize,
-    file: File,
+    file: Option<File>,
     mmap: MmapMut,
 }
 
@@ -93,10 +113,24 @@ impl MmapColumnStore {
             .max(MMAP_GROW_ROWS)
             .max((self.nrows / 8).min(cap_rows));
         let new_len = self.bytes_for_rows(self.nrows + grow_rows);
-        reserve_tail(&self.file, new_len as u64)
+        let Some(file) = &self.file else {
+            return grow_anonymous(&mut self.mmap, new_len);
+        };
+        reserve_tail(file, new_len as u64)
             .map_err(crate::error::io_err)?;
-        self.mmap = map_random(&self.file)?;
+        self.mmap = map_random(file)?;
         Ok(())
+    }
+
+    pub fn in_memory(ncols: usize) -> Result<Self, BpannError> {
+        Ok(Self { ncols, nrows: 0, file: None, mmap: map_anonymous(0)? })
+    }
+
+    pub(crate) fn in_memory_zero_filled(ncols: usize, nrows: usize) -> Result<Self, BpannError> {
+        let mut store = Self::in_memory(ncols)?;
+        store.ensure_capacity(nrows)?;
+        store.nrows = nrows;
+        Ok(store)
     }
 
     pub fn mmap_open_or_create(
@@ -132,20 +166,19 @@ impl MmapColumnStore {
         }
         let mmap = map_random(&file)?;
         Ok(Self {
-            path,
             ncols,
             nrows,
-            file,
+            file: Some(file),
             mmap,
         })
     }
 
     pub(crate) fn open_zero_filled(path: PathBuf, ncols: usize, nrows: usize) -> Result<Self, BpannError> {
         let mut store = Self::mmap_open_or_create(path, ncols, None)?;
-        let need = store.bytes_for_rows(nrows) as u64;
-        if store.file.metadata().map_err(crate::error::io_err)?.len() < need {
-            store.file.set_len(need).map_err(crate::error::io_err)?;
-            store.mmap = map_random(&store.file)?;
+        let need = store.bytes_for_rows(nrows);
+        if let Some(file) = store.file.as_ref().filter(|_| store.mmap.len() < need) {
+            file.set_len(need as u64).map_err(crate::error::io_err)?;
+            store.mmap = map_random(file)?;
         }
         store.nrows = nrows;
         Ok(store)
@@ -217,11 +250,14 @@ impl MmapColumnStore {
     }
 
     pub fn release_resident_pages(&mut self) -> Result<(), BpannError> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
         if self.mmap.len() > (8 << 20) {
-            crate::lsm::run::advise_writeback(&self.file);
-            crate::lsm::run::fadvise_dontneed(&self.file, 0, self.mmap.len() as u64);
+            crate::lsm::run::advise_writeback(file);
+            crate::lsm::run::fadvise_dontneed(file, 0, self.mmap.len() as u64);
         }
-        self.mmap = map_random(&self.file)?;
+        self.mmap = map_random(file)?;
         Ok(())
     }
 
@@ -253,10 +289,13 @@ impl MmapColumnStore {
                 got: vec![dst.len()],
             });
         }
+        let Some(file) = &self.file else {
+            dst.copy_from_slice(self.mmap_row_slice(i)?);
+            return Ok(());
+        };
         let rb = self.row_bytes();
         let bytes = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, rb) };
-        self.file
-            .read_exact_at(bytes, (i * rb) as u64)
+        file.read_exact_at(bytes, (i * rb) as u64)
             .map_err(crate::error::io_err)
     }
 
@@ -290,8 +329,8 @@ impl MmapColumnStore {
 
     fn advise_willneed(&self, start: usize, end: usize) {
         let end = end.min(self.nrows * self.row_bytes());
-        if start < end {
-            crate::lsm::advise::fadvise_willneed(&self.file, start as u64, (end - start) as u64);
+        if let Some(file) = self.file.as_ref().filter(|_| start < end) {
+            crate::lsm::advise::fadvise_willneed(file, start as u64, (end - start) as u64);
         }
     }
 
@@ -348,6 +387,25 @@ mod tests {
         assert_eq!(head, [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0]);
         reserve_tail(&f, 100).unwrap();
         assert_eq!(f.metadata().unwrap().len(), 200_000, "reserve never shrinks a file");
+    }
+
+    #[test]
+    fn rows_in_memory_survive_growth_and_have_no_file() {
+        let mut store = MmapColumnStore::in_memory(100).unwrap();
+        assert!(store.file.is_none());
+        for i in 0..20_000 {
+            store.mmap_append(&Array2::from_elem((1, 100), i as f64).view()).unwrap();
+        }
+        store.write_row(7, &[-1.0; 100]).unwrap();
+        store.release_resident_pages().unwrap();
+        let mut buf = [0.0; 100];
+        for (row, want) in [(0, 0.0), (7, -1.0), (19_999, 19_999.0)] {
+            store.read_row_into(row, &mut buf).unwrap();
+            assert_eq!((buf, store.mmap_row_slice(row).unwrap()), ([want; 100], &[want; 100][..]));
+        }
+        assert!(store.mmap_row_slice(20_000).is_err());
+        let zeros = MmapColumnStore::in_memory_zero_filled(1, 3).unwrap();
+        assert_eq!(zeros.mmap_gather(&[0, 2]).unwrap(), array![[0.0], [0.0]]);
     }
 
     #[test]

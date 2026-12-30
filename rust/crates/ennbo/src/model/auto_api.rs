@@ -1,7 +1,7 @@
 use ndarray::{Array1, Array2, ArrayView2};
 
 use super::EpistemicNearestNeighbors;
-use crate::backend::StoredOutputs;
+use crate::backend::{ScanCopy, StoredOutputs};
 use crate::error::ENNError;
 use crate::metric_auto::{AutoMetric, AutoMetricState, MetricSnapshot};
 use crate::metric_weights::validate_tied_dims;
@@ -20,6 +20,7 @@ impl EpistemicNearestNeighbors {
         let y_flat: Vec<f64> = y.iter().copied().collect();
         let (backend, families) = (&self.backend, &self.families);
         let stored_rows = |ids: &[usize]| {
+            ScanCopy(backend).free_for_metric_fit()?;
             let (x, y) = backend.scattered_rows(ids)?;
             let trials = StoredOutputs(backend).trials_unless_all_one(ids.iter().copied())?;
             let y = super::revision::outcomes_per_trial(families, &y.view(), trials.as_deref()).unwrap_or(y);
@@ -31,10 +32,11 @@ impl EpistemicNearestNeighbors {
             self.set_metric_scale_deferring_rebuild(Array1::from(update.x_scale))?;
         }
         if refitted {
+            ScanCopy(&self.backend).restore()?;
             self.save_auto_metric_state()?;
         }
         match self.auto_metric.as_mut() {
-            Some(metric) => metric.save_reservoir_if_due(self.layout.work_dir()),
+            Some(metric) => self.layout.on_disk(|dir| metric.save_reservoir_if_due(dir)),
             None => Ok(()),
         }
     }
@@ -46,7 +48,7 @@ impl EpistemicNearestNeighbors {
 
     fn save_auto_metric_state(&self) -> Result<(), ENNError> {
         match &self.auto_metric {
-            Some(metric) => metric.save_state(self.layout.work_dir()),
+            Some(metric) => self.layout.on_disk(|dir| metric.save_state(dir)),
             None => Ok(()),
         }
     }
@@ -54,21 +56,24 @@ impl EpistemicNearestNeighbors {
     pub(super) fn save_auto_metric_sample(&mut self) -> Result<(), ENNError> {
         match self.auto_metric.as_mut() {
             Some(metric) if metric.num_seen() == self.num_obs => {
-                metric.save_reservoir(self.layout.work_dir())
+                self.layout.on_disk(|dir| metric.save_reservoir(dir))
             }
             _ => Ok(()),
         }
     }
 
     pub(crate) fn restore_auto_metric(&mut self) -> Result<(), ENNError> {
+        let Some(work_dir) = self.layout.work_dir() else {
+            return Ok(());
+        };
         let Some(mut metric) = self.auto_metric.take() else {
             return Ok(());
         };
-        let state = AutoMetricState::load(self.layout.work_dir())?;
+        let state = AutoMetricState::load(work_dir)?;
         if let Some(state) = &state {
             metric.apply_policy(state)?;
         }
-        metric.resume_reservoir(self.layout.work_dir(), self.num_obs);
+        metric.resume_reservoir(work_dir, self.num_obs);
         if let Some(scale) = self.metric_scale() {
             metric.restore_scale(&scale.to_vec(), state.as_ref());
         }
@@ -93,7 +98,10 @@ impl EpistemicNearestNeighbors {
         validate_tied_dims(&tied, self.num_dim)?;
         let mut metric = AutoMetric::new(self.num_dim, self.num_metrics, tied, 0)?;
         if self.num_dim > crate::metric_auto::DISK_RESERVOIR_ABOVE_NUM_DIM {
-            metric.attach_disk_reservoir(self.layout.work_dir())?;
+            match self.layout.work_dir() {
+                Some(dir) => metric.attach_disk_reservoir(dir)?,
+                None => metric.sample_from_store(),
+            }
         }
         self.auto_metric = Some(metric);
         self.observe_auto_metric(x, y)

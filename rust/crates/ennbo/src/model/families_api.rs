@@ -15,12 +15,12 @@ impl EpistemicNearestNeighbors {
         layout: EnnLayout,
         families: Option<Vec<Likelihood>>,
     ) -> Result<Self, ENNError> {
-        let work_dir = layout.work_dir();
-        claim_store_dir(work_dir)?;
+        layout.on_disk(claim_store_dir)?;
         let families = resolve_families(families, num_metrics)?;
         let identity = StoreIdentity::of(&layout, (num_dim, num_metrics), &[], &families);
-        identity.record(work_dir)?;
-        let backend = EnnBackend::new_empty_disk(work_dir.to_path_buf(), num_dim, num_metrics)?;
+        layout.on_disk(|dir| identity.record(dir))?;
+        let no_rows = (Array2::zeros((0, num_dim)), Array2::zeros((0, num_metrics)), None);
+        let backend = EnnBackend::open(&layout, no_rows, false)?;
         let auto = layout.metric_learning() == MetricLearning::Auto;
         let mut model = Self {
             layout,
@@ -43,7 +43,7 @@ impl EpistemicNearestNeighbors {
                 &Array2::zeros((0, num_metrics)).view(),
             )?;
         }
-        identity.commit(model.layout.work_dir())?;
+        model.layout.on_disk(|dir| identity.commit(dir))?;
         Ok(model)
     }
 

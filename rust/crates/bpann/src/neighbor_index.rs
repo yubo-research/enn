@@ -5,6 +5,7 @@ use ndarray::ArrayView2;
 use crate::diskann_graph::{DiskAnnIndex, DISKANN_INDEX_DIR};
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
+use crate::flat::FlatIndex;
 use crate::lsm::query::SearchWithYResult;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
@@ -13,12 +14,15 @@ pub const INDEX_KIND_FILE: &str = "neighbor_index.json";
 
 pub const DISKANN_NO_METRIC_LEARNING: &str = "backing_store='diskann' does not support metric learning (weighting=True / ENNMetricLearning.AUTO). DiskANN builds its search graph for one fixed distance, and every change of the learned metric would require rebuilding the whole graph on disk. Use backing_store='lsm' for metric learning, or set weighting=False.";
 
+pub const FLAT_HAS_NO_WORK_DIR: &str = "backing_store='flat' keeps everything in memory and saves nothing, so it takes no work_dir. Omit work_dir, or use backing_store='lsm' to keep the rows on disk.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IndexKind {
     #[default]
     Lsm,
     DiskAnn,
+    Flat,
 }
 
 impl IndexKind {
@@ -26,8 +30,9 @@ impl IndexKind {
         match name {
             "lsm" => Ok(Self::Lsm),
             "diskann" => Ok(Self::DiskAnn),
+            "flat" => Ok(Self::Flat),
             other => Err(BpannError::InvalidParameter(format!(
-                "backing_store must be 'lsm' or 'diskann', got {other:?}"
+                "backing_store must be 'lsm', 'diskann' or 'flat', got {other:?}"
             ))),
         }
     }
@@ -36,11 +41,16 @@ impl IndexKind {
         match self {
             Self::Lsm => "lsm",
             Self::DiskAnn => "diskann",
+            Self::Flat => "flat",
         }
     }
 
+    pub fn is_on_disk(self) -> bool {
+        self != Self::Flat
+    }
+
     pub fn supports_metric_learning(self) -> bool {
-        self == Self::Lsm
+        self != Self::DiskAnn
     }
 
     pub fn check_metric_learning(self, metric_learning: bool) -> Result<(), BpannError> {
@@ -90,11 +100,16 @@ impl IndexKind {
 pub(crate) enum NeighborIndex {
     Lsm(Box<LsmKdIndex>),
     DiskAnn(Box<DiskAnnIndex>),
+    Flat(FlatIndex),
 }
 
 impl NeighborIndex {
     pub(crate) fn lsm_index(lsm: LsmKdIndex) -> Self {
         Self::Lsm(Box::new(lsm))
+    }
+
+    pub(crate) fn flat(num_dim: usize) -> Self {
+        Self::Flat(FlatIndex::new(num_dim))
     }
 
     pub(crate) fn open_diskann(
@@ -114,20 +129,21 @@ impl NeighborIndex {
         match self {
             Self::Lsm(_) => IndexKind::Lsm,
             Self::DiskAnn(_) => IndexKind::DiskAnn,
+            Self::Flat(_) => IndexKind::Flat,
         }
     }
 
     pub(crate) fn lsm_mut(&mut self) -> Option<&mut LsmKdIndex> {
         match self {
             Self::Lsm(lsm) => Some(lsm.as_mut()),
-            Self::DiskAnn(_) => None,
+            Self::DiskAnn(_) | Self::Flat(_) => None,
         }
     }
 
     pub(crate) fn lsm(&self) -> Option<&LsmKdIndex> {
         match self {
             Self::Lsm(lsm) => Some(lsm.as_ref()),
-            Self::DiskAnn(_) => None,
+            Self::DiskAnn(_) | Self::Flat(_) => None,
         }
     }
 
@@ -135,6 +151,7 @@ impl NeighborIndex {
         match self {
             Self::Lsm(lsm) => lsm.indexed_rows(),
             Self::DiskAnn(g) => g.indexed_rows(),
+            Self::Flat(flat) => flat.indexed_rows(),
         }
     }
 
@@ -145,6 +162,10 @@ impl NeighborIndex {
                 Ok(())
             }
             Self::DiskAnn(g) => g.reset(),
+            Self::Flat(flat) => {
+                flat.reset();
+                Ok(())
+            }
         }
     }
 
@@ -157,6 +178,7 @@ impl NeighborIndex {
         match self {
             Self::Lsm(lsm) => lsm.sync_from_stores(train_x, train_y, metric, end),
             Self::DiskAnn(g) => g.sync_from_stores(train_x, end),
+            Self::Flat(flat) => flat.sync_from_stores(train_x, metric, end),
         }
     }
 
@@ -164,6 +186,7 @@ impl NeighborIndex {
         match self {
             Self::Lsm(lsm) => lsm.persist(),
             Self::DiskAnn(g) => g.persist(),
+            Self::Flat(_) => Ok(()),
         }
     }
 
@@ -183,6 +206,7 @@ impl NeighborIndex {
             Self::DiskAnn(g) => {
                 g.search_trimmed(train_x, train_y, queries, search_k, exclude_nearest, metric)
             }
+            Self::Flat(flat) => flat.search_trimmed(stores, queries, search_k, exclude_nearest, metric),
         }
     }
 
@@ -190,6 +214,7 @@ impl NeighborIndex {
         match self {
             Self::Lsm(lsm) => lsm.memory_bytes(),
             Self::DiskAnn(_) => 0,
+            Self::Flat(flat) => flat.memory_bytes(),
         }
     }
 }

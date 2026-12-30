@@ -46,7 +46,7 @@ impl EpistemicNearestNeighbors {
         let old_trials = sum(&trials_in(self)?);
         self.mark_revised()?;
         self.changes.note_replacement();
-        YMoments::forget_saved(self.layout.work_dir())?;
+        self.layout.on_disk(YMoments::forget_saved)?;
         if let Some(metric) = self.auto_metric.as_mut() {
             metric.reread_sample_from_store();
         }
@@ -68,7 +68,7 @@ impl EpistemicNearestNeighbors {
         if StoredOutputs(&self.backend).has_revised_rows()? {
             return Ok(());
         }
-        StoreIdentity::mark_revised(self.layout.work_dir())
+        self.layout.on_disk(StoreIdentity::mark_revised)
     }
 
     pub(crate) fn require_single_trials(&self, what: &str) -> Result<(), ENNError> {

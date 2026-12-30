@@ -3,14 +3,15 @@ use std::path::PathBuf;
 
 use ndarray::Array2;
 
+use super::files::StoreFiles;
 use super::BpannBackend;
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
-use crate::neighbor_index::{IndexKind, NeighborIndex};
+use crate::neighbor_index::{IndexKind, NeighborIndex, FLAT_HAS_NO_WORK_DIR};
 use crate::row_outputs::{REPLACED_MARKER_FILE, TRIALS_FILE};
-use crate::observation::{self as obs, INDEX_BACKEND};
+use crate::observation as obs;
 
 impl BpannBackend {
     pub fn new(
@@ -53,12 +54,12 @@ impl BpannBackend {
         requested: Option<IndexKind>,
     ) -> Result<Self, BpannError> {
         obs::bpann_validate_dim_limits(train_x.ncols())?;
+        if requested == Some(IndexKind::Flat) {
+            return Err(flat_on_disk());
+        }
         crate::heap::bound_heap_retention();
         crate::fd_limit::raise_open_file_limit();
-        fs::create_dir_all(&work_dir).map_err(|e| crate::error::io_err_at(&work_dir, e))?;
-        let store_lock = crate::store_file::bpann_lock_store(&work_dir)?;
-        obs::bpann_validate_index_backend(&work_dir, INDEX_BACKEND)?;
-        let num_obs_counter = obs::NumObsCounter::open(&work_dir)?;
+        let files = StoreFiles::open(work_dir.clone())?;
 
         let num_dim = train_x.ncols();
         let num_metrics = train_y.ncols();
@@ -110,10 +111,11 @@ impl BpannBackend {
                 NeighborIndex::lsm_index(open_lsm_index(index_dir, num_dim, num_metrics, n)?)
             }
             IndexKind::DiskAnn => NeighborIndex::open_diskann(&work_dir, num_dim, n)?,
+            IndexKind::Flat => return Err(flat_on_disk()),
         };
         let indexed_rows = index.indexed_rows().min(n);
         Ok(Self {
-            work_dir,
+            files: Some(files),
             train_x: train_x_store,
             train_y: train_y_store,
             train_yvar: train_yvar_store,
@@ -125,9 +127,6 @@ impl BpannBackend {
             index,
             rows_since_release: 0,
             unpersisted_changes: indexed_rows < n,
-            num_obs_counter,
-            store_lock,
-            io_pacer: None,
         })
     }
 
@@ -135,10 +134,39 @@ impl BpannBackend {
         self.finish_interrupted_replacement()?;
         let n = self.train_x.nrows;
         self.insert_unindexed_rows()?;
-        obs::bpann_write_metadata(&self.work_dir, n, self.num_dim, self.num_metrics)?;
-        obs::remove_retired_index_count(&self.work_dir)?;
-        self.num_obs_counter.set(n);
+        if let Some(files) = self.files.as_mut() {
+            obs::bpann_write_metadata(&files.work_dir, n, self.num_dim, self.num_metrics)?;
+            obs::remove_retired_index_count(&files.work_dir)?;
+            files.count_rows(n);
+        }
         Ok(self)
+    }
+
+    pub fn new_in_memory(
+        train_x: &Array2<f64>,
+        train_y: &Array2<f64>,
+        train_yvar: Option<&Array2<f64>>,
+    ) -> Result<Self, BpannError> {
+        let (num_dim, num_metrics) = (train_x.ncols(), train_y.ncols());
+        obs::bpann_validate_dim_limits(num_dim)?;
+        crate::heap::bound_heap_retention();
+        let mut backend = Self {
+            files: None,
+            train_x: MmapColumnStore::in_memory(num_dim)?,
+            train_y: MmapColumnStore::in_memory(num_metrics)?,
+            train_yvar: None,
+            extra_trials: None,
+            outputs_replaced: false,
+            num_dim,
+            num_metrics,
+            metric: ScaledMetric::unscaled(num_dim),
+            index: NeighborIndex::flat(num_dim),
+            rows_since_release: 0,
+            unpersisted_changes: false,
+        };
+        let yvar = train_yvar.map(|v| v.view());
+        backend.append_rows(&train_x.view(), &train_y.view(), yvar.as_ref())?;
+        Ok(backend)
     }
 
     pub fn new_empty(
@@ -154,6 +182,10 @@ impl BpannBackend {
         )
     }
 
+}
+
+fn flat_on_disk() -> BpannError {
+    BpannError::InvalidParameter(FLAT_HAS_NO_WORK_DIR.to_string())
 }
 
 fn read_reopen_metadata(work_dir: &std::path::Path) -> Result<(usize, usize), BpannError> {

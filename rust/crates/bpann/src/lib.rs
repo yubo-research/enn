@@ -3,6 +3,7 @@ pub mod diskann_graph;
 pub mod distance;
 pub mod error;
 pub mod fd_limit;
+mod flat;
 pub mod heap;
 pub mod io_pacer;
 pub mod lsm;
