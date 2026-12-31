@@ -48,6 +48,11 @@ impl BpannBackend {
         self
     }
 
+    pub fn with_metric_learning(mut self) -> Self {
+        self.index.expect_metric_changes();
+        self
+    }
+
     fn io_pacer(&self) -> Option<&IoPacer> {
         self.files.as_ref()?.io_pacer.as_ref()
     }

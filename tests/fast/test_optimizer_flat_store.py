@@ -67,9 +67,12 @@ def test_a_flat_run_restarts_like_an_lsm_run_and_frees_the_old_rows(tmp_path):
     assert got[1] == want[1]
 
 
+@pytest.mark.parametrize("store", ["flat", "hnsw"])
 @pytest.mark.parametrize("weighting", [False, True])
-def test_a_tell_beyond_the_memory_limit_is_refused_and_can_be_repeated(weighting):
-    limited, free = (_optimizer("flat", weighting=weighting) for _ in range(2))
+def test_a_tell_beyond_the_memory_limit_is_refused_and_can_be_repeated(
+    weighting, store
+):
+    limited, free = (_optimizer(store, weighting=weighting) for _ in range(2))
     for refused in (True, False, True, True):
         x = limited.ask(40)
         np.testing.assert_array_equal(x, free.ask(40))
@@ -86,8 +89,9 @@ def test_a_tell_beyond_the_memory_limit_is_refused_and_can_be_repeated(weighting
 def test_the_store_and_the_work_dir_must_agree(tmp_path):
     with pytest.raises(TypeError, match="requires work_dir"):
         _optimizer("lsm")
-    with pytest.raises(TypeError, match="takes no work_dir"):
-        _optimizer("flat", tmp_path / "w")
+    for store in ("flat", "hnsw"):
+        with pytest.raises(TypeError, match="takes no work_dir"):
+            _optimizer(store, tmp_path / "w")
     with pytest.raises(ValueError, match="not 'diskann'"):
         _optimizer("diskann", tmp_path / "w")
     with pytest.raises(ValueError, match="backing_store must be"):

@@ -79,7 +79,7 @@ DECADE_METRICS = (
 TERM_LABELS = {"lnN": "lnN", "N": "N", "N2": "N^2", "NlnN": "N*lnN"}
 
 
-BACKING_STORES = ("lsm", "diskann", "flat")
+BACKING_STORES = ("lsm", "diskann", "flat", "hnsw")
 
 
 @dataclass(frozen=True)

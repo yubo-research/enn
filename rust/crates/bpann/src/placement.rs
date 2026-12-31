@@ -1,29 +1,30 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::BpannError;
-use crate::neighbor_index::DiskIndex;
+use crate::neighbor_index::{DiskIndex, MemoryIndex};
 
-pub const IN_MEMORY_STORE: &str = "flat";
-
-pub const IN_MEMORY_HAS_NO_WORK_DIR: &str = "backing_store='flat' keeps everything in memory and saves nothing, so it takes no work_dir. Omit work_dir, or use backing_store='lsm' to keep the rows on disk.";
-
-pub const IN_MEMORY_CANNOT_BE_SAVED: &str = "backing_store='flat' keeps everything in memory and cannot be saved; use backing_store='lsm' to keep the rows on disk";
+pub const IN_MEMORY_CANNOT_BE_SAVED: &str = "a store that keeps everything in memory cannot be saved; use backing_store='lsm' to keep the rows on disk";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Placement {
     OnDisk { work_dir: PathBuf, index: DiskIndex },
-    InMemory,
+    InMemory(MemoryIndex),
 }
 
 impl Placement {
     pub fn new(backing_store: &str, work_dir: Option<PathBuf>) -> Result<Self, BpannError> {
-        match (Self::needs_work_dir(backing_store)?, work_dir) {
-            (true, Some(work_dir)) => Self::on_disk(work_dir, DiskIndex::parse(backing_store)?),
-            (false, None) => Ok(Self::InMemory),
-            (true, None) => Err(BpannError::WorkDirMismatch(format!(
-                "backing_store={backing_store:?} keeps its rows on disk and requires work_dir; only backing_store={IN_MEMORY_STORE:?} works without one"
+        match (MemoryIndex::parse(backing_store), work_dir) {
+            (Some(index), None) => Ok(Self::InMemory(index)),
+            (Some(_), Some(_)) => Err(BpannError::WorkDirMismatch(format!(
+                "backing_store={backing_store:?} keeps everything in memory and saves nothing, so it takes no work_dir. Omit work_dir, or use backing_store='lsm' to keep the rows on disk."
             ))),
-            (false, Some(_)) => Err(BpannError::WorkDirMismatch(IN_MEMORY_HAS_NO_WORK_DIR.to_string())),
+            (None, work_dir) => {
+                let index = DiskIndex::parse(backing_store)?;
+                let work_dir = work_dir.ok_or_else(|| BpannError::WorkDirMismatch(format!(
+                    "backing_store={backing_store:?} keeps its rows on disk and requires work_dir; only backing_store='flat' and backing_store='hnsw' work without one"
+                )))?;
+                Self::on_disk(work_dir, index)
+            }
         }
     }
 
@@ -35,30 +36,30 @@ impl Placement {
     }
 
     pub fn needs_work_dir(backing_store: &str) -> Result<bool, BpannError> {
-        match backing_store {
-            IN_MEMORY_STORE => Ok(false),
-            other => DiskIndex::parse(other).map(|_| true),
+        match MemoryIndex::parse(backing_store) {
+            Some(_) => Ok(false),
+            None => DiskIndex::parse(backing_store).map(|_| true),
         }
     }
 
     pub fn store_name(&self) -> &'static str {
         match self {
             Self::OnDisk { index, .. } => index.name(),
-            Self::InMemory => IN_MEMORY_STORE,
+            Self::InMemory(index) => index.name(),
         }
     }
 
     pub fn work_dir(&self) -> Option<&Path> {
         match self {
             Self::OnDisk { work_dir, .. } => Some(work_dir),
-            Self::InMemory => None,
+            Self::InMemory(_) => None,
         }
     }
 
     pub fn check_metric_learning(&self) -> Result<(), BpannError> {
         match self {
             Self::OnDisk { index, .. } => index.check_metric_learning(),
-            Self::InMemory => Ok(()),
+            Self::InMemory(_) => Ok(()),
         }
     }
 }
@@ -77,16 +78,19 @@ mod tests {
             let missing = Placement::new(name, None).unwrap_err();
             assert!(matches!(&missing, BpannError::WorkDirMismatch(m) if m.contains("requires work_dir")), "{missing}");
         }
-        let flat = Placement::new("flat", None).unwrap();
-        assert_eq!((&flat, flat.store_name(), flat.work_dir()), (&Placement::InMemory, "flat", None));
-        let extra = Placement::new("flat", dir()).unwrap_err();
-        assert!(matches!(&extra, BpannError::WorkDirMismatch(m) if m.contains("takes no work_dir")), "{extra}");
+        for (name, index) in [("flat", MemoryIndex::Flat), ("hnsw", MemoryIndex::Hnsw)] {
+            let held = Placement::new(name, None).unwrap();
+            assert_eq!((&held, held.store_name(), held.work_dir()), (&Placement::InMemory(index), name, None));
+            assert!(!Placement::needs_work_dir(name).unwrap() && held.check_metric_learning().is_ok());
+            let extra = Placement::new(name, dir()).unwrap_err();
+            assert!(matches!(&extra, BpannError::WorkDirMismatch(m) if m.contains("takes no work_dir")), "{extra}");
+        }
     }
 
     #[test]
     fn unknown_stores_and_empty_directories_are_refused() {
         let unknown = Placement::new("btree", None).unwrap_err().to_string();
-        assert!(["'lsm'", "'diskann'", "'flat'"].iter().all(|name| unknown.contains(name)), "{unknown}");
+        assert!(["'lsm'", "'diskann'", "'flat'", "'hnsw'"].iter().all(|name| unknown.contains(name)), "{unknown}");
         assert!(Placement::new("lsm", Some(PathBuf::new())).unwrap_err().to_string().contains("work_dir"));
     }
 }

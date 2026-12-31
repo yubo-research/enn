@@ -283,4 +283,23 @@ mod tests {
              learned metric changes must defer the rebuild to later adds"
         );
     }
+
+    #[test]
+    fn a_learned_metric_change_does_not_relink_a_large_graph_at_once() {
+        let layout = EnnLayout::in_memory(ennbo_bpann::neighbor_index::MemoryIndex::Hnsw, true);
+        let sine_of_dim_0 = |x: &Array2<f64>| x.column(0).mapv(|v| (6.0 * v).sin()).insert_axis(ndarray::Axis(1));
+        let x = uniform_rows(3_000, 4, 9);
+        let mut model = EpistemicNearestNeighbors::new_empty(4, 1, layout).unwrap();
+        model.metric_configure(None, Some(1_000)).unwrap();
+        model.add(&x.view(), &sine_of_dim_0(&x).view(), None).unwrap();
+        model.metric_set_weights(&[1e-4, 1.0, 1e2, 1.0]).unwrap();
+        let (one_graph, scale) = (model.backend.index_memory_bytes().unwrap(), model.metric_scale().unwrap().to_vec());
+        model.auto_metric.as_mut().unwrap().refit_on_next_row();
+        let x_new = uniform_rows(1, 4, 10);
+        model.add(&x_new.view(), &sine_of_dim_0(&x_new).view(), None).unwrap();
+        assert_ne!(model.metric_scale().unwrap().to_vec(), scale, "premise: the row triggers a refit that moves the scale");
+        let during = model.backend.index_memory_bytes().unwrap();
+        let growth_of_the_columns = 100 << 10;
+        assert!(during > one_graph + growth_of_the_columns, "one added row must not finish relinking {} rows", x.nrows());
+    }
 }

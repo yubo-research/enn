@@ -44,10 +44,13 @@ impl EnnBackend {
     ) -> Result<Self, ENNError> {
         match layout.placement() {
             Placement::OnDisk { work_dir, index } => Self::new_disk(work_dir.clone(), rows, Some(*index)),
-            Placement::InMemory => {
+            Placement::InMemory(index) => {
                 install_bpann_tuning_from_config().map_err(ENNError::InvalidParameter)?;
-                let store = BpannBackend::new_in_memory(&rows.0, &rows.1, rows.2.as_ref())?;
-                Ok(Self::from_store(store))
+                let store = BpannBackend::new_in_memory(*index, &rows.0, &rows.1, rows.2.as_ref())?;
+                Ok(Self::from_store(match layout.weighting() {
+                    true => store.with_metric_learning(),
+                    false => store,
+                }))
             }
         }
     }

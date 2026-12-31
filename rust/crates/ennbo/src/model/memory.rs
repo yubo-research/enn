@@ -46,6 +46,7 @@ mod tests {
     use super::*;
     use crate::metric_auto::{AUTO_RESERVOIR_CAPACITY, DISK_RESERVOIR_ABOVE_NUM_DIM};
     use crate::{ENNParams, PosteriorFlags};
+    use ennbo_bpann::neighbor_index::MemoryIndex;
     use ennbo_bpann::memory::{memory_in_use, set_memory_limit};
     use ndarray::{s, Array2};
 
@@ -59,7 +60,7 @@ mod tests {
     }
 
     fn flat_of(x: &Array2<f64>, y: &Array2<f64>) -> EpistemicNearestNeighbors {
-        EpistemicNearestNeighbors::new(x.clone(), y.clone(), None, EnnLayout::in_memory(true)).unwrap()
+        EpistemicNearestNeighbors::new(x.clone(), y.clone(), None, EnnLayout::in_memory(MemoryIndex::Flat, true)).unwrap()
     }
 
     fn num_refits(model: &EpistemicNearestNeighbors) -> usize {
@@ -134,12 +135,12 @@ mod tests {
         let new = NewRows { count: 1_000, ..NewRows::default() };
         set_memory_limit(Some(1 << 20)).unwrap();
         for weighting in [false, true] {
-            let check = |new| EpistemicNearestNeighbors::require_memory_for_first_rows(&EnnLayout::in_memory(weighting), (1_000, 1), new);
+            let check = |new| EpistemicNearestNeighbors::require_memory_for_first_rows(&EnnLayout::in_memory(MemoryIndex::Flat, weighting), (1_000, 1), new);
             assert!(matches!(check(new), Err(ENNError::MemoryLimit(_))));
             check(NewRows { count: 10, ..new }).unwrap();
         }
         let (x, y) = rows(1_000, 1_000);
-        let refused = EpistemicNearestNeighbors::new(x, y, None, EnnLayout::in_memory(false));
+        let refused = EpistemicNearestNeighbors::new(x, y, None, EnnLayout::in_memory(MemoryIndex::Flat, false));
         assert!(matches!(refused, Err(ENNError::MemoryLimit(_))));
         assert_eq!(memory_in_use(), 0);
     }

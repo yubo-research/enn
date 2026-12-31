@@ -39,13 +39,16 @@ def test_the_limit_is_set_at_runtime_and_has_a_default():
     assert enn.memory_limit() == default
 
 
+@pytest.mark.parametrize(("store", "bytes_per_value"), [("flat", 12), ("hnsw", 8)])
 @pytest.mark.parametrize("weighting", [False, True])
-def test_a_flat_store_reports_its_memory_and_refuses_rows_beyond_the_limit(weighting):
+def test_a_store_in_memory_reports_its_bytes_and_refuses_rows_beyond_the_limit(
+    weighting, store, bytes_per_value
+):
     x, y = _data(400, 300)
     model = EpistemicNearestNeighbors(
-        x[:50], y[:50], backing_store="flat", weighting=weighting
+        x[:50], y[:50], backing_store=store, weighting=weighting
     )
-    bytes_per_row = 300 * (8 + 4) + 8
+    bytes_per_row = 300 * bytes_per_value + 8
     assert model.index_memory_bytes() >= 50 * bytes_per_row
     limit = enn.memory_in_use() + 64 * bytes_per_row
     enn.set_memory_limit(limit)
@@ -79,9 +82,10 @@ FILL = """
 import sys
 import numpy as np
 import enn
-weighting, d, batch, mib = sys.argv[1] == "True", *map(int, sys.argv[2:])
+store, weighting = sys.argv[1], sys.argv[2] == "True"
+d, batch, mib = map(int, sys.argv[3:])
 model = enn.EpistemicNearestNeighbors(
-    np.zeros((0, d)), np.zeros((0, 1)), backing_store="flat", weighting=weighting
+    np.zeros((0, d)), np.zeros((0, 1)), backing_store=store, weighting=weighting
 )
 rng = np.random.default_rng(0)
 limit = enn.memory_in_use() + mib * 2**20
@@ -101,16 +105,23 @@ except MemoryError:
 
 
 @pytest.mark.parametrize(
-    "weighting, d, batch, mib", [(False, 1000, 20, 32), (True, 300, 300, 20)]
+    ("store", "bytes_per_value", "fill"),
+    [
+        ("flat", 12, (False, 1000, 20, 32)),
+        ("flat", 12, (True, 300, 300, 20)),
+        ("hnsw", 8, (False, 1000, 20, 10)),
+        ("hnsw", 8, (True, 10, 1000, 3)),
+    ],
 )
-def test_the_process_stays_within_the_limit_it_was_given(weighting, d, batch, mib):
+def test_the_process_stays_within_the_limit_it_was_given(store, bytes_per_value, fill):
     out = subprocess.run(
-        [sys.executable, "-c", FILL, *map(str, (weighting, d, batch, mib))],
+        [sys.executable, "-c", FILL, *map(str, (store, *fill))],
         check=True,
         capture_output=True,
         text=True,
     ).stdout
     rows, grown, limit = map(int, out.split())
+    weighting, d, _, mib = fill
     if not weighting:
-        assert rows * d * 12 > 0.8 * limit, "most of the limit is usable"
-    assert grown < limit + 6 * MIB, f"{rows} rows"
+        assert rows * d * bytes_per_value > 0.8 * limit, "most of the limit is usable"
+    assert grown < limit + min(6, mib // 2) * MIB, f"{rows} rows"

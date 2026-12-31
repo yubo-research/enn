@@ -6,6 +6,7 @@ use crate::diskann_graph::{DiskAnnIndex, DISKANN_INDEX_DIR};
 use crate::distance::ScaledMetric;
 use crate::error::BpannError;
 use crate::flat::FlatIndex;
+use crate::hnsw::HnswIndex;
 use crate::lsm::query::SearchWithYResult;
 use crate::lsm::LsmKdIndex;
 use crate::mmap_store::MmapColumnStore;
@@ -28,7 +29,7 @@ impl DiskIndex {
             "lsm" => Ok(Self::Lsm),
             "diskann" => Ok(Self::DiskAnn),
             other => Err(BpannError::InvalidParameter(format!(
-                "backing_store must be 'lsm', 'diskann' or 'flat', got {other:?}"
+                "backing_store must be 'lsm', 'diskann', 'flat' or 'hnsw', got {other:?}"
             ))),
         }
     }
@@ -82,10 +83,30 @@ impl DiskIndex {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryIndex {
+    Flat,
+    Hnsw,
+}
+
+impl MemoryIndex {
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Flat, Self::Hnsw].into_iter().find(|index| index.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::Hnsw => "hnsw",
+        }
+    }
+}
+
 pub(crate) enum NeighborIndex {
     Lsm(Box<LsmKdIndex>),
     DiskAnn(Box<DiskAnnIndex>),
     Flat(FlatIndex),
+    Hnsw(Box<HnswIndex>),
 }
 
 impl NeighborIndex {
@@ -93,8 +114,17 @@ impl NeighborIndex {
         Self::Lsm(Box::new(lsm))
     }
 
-    pub(crate) fn flat(num_dim: usize) -> Self {
-        Self::Flat(FlatIndex::new(num_dim))
+    pub(crate) fn in_memory(index: MemoryIndex, num_dim: usize) -> Self {
+        match index {
+            MemoryIndex::Flat => Self::Flat(FlatIndex::new(num_dim)),
+            MemoryIndex::Hnsw => Self::Hnsw(Box::new(HnswIndex::new(num_dim))),
+        }
+    }
+
+    pub(crate) fn expect_metric_changes(&mut self) {
+        if let Self::Hnsw(hnsw) = self {
+            hnsw.expect_metric_changes();
+        }
     }
 
     pub(crate) fn open_diskann(
@@ -114,7 +144,30 @@ impl NeighborIndex {
         match self {
             Self::Lsm(_) => DiskIndex::Lsm.check_metric_learning(),
             Self::DiskAnn(_) => DiskIndex::DiskAnn.check_metric_learning(),
-            Self::Flat(_) => Ok(()),
+            Self::Flat(_) | Self::Hnsw(_) => Ok(()),
+        }
+    }
+
+    pub(crate) fn follow_metric(&mut self, train_x: &MmapColumnStore, metric: &ScaledMetric) -> Result<(), BpannError> {
+        match self {
+            Self::Hnsw(hnsw) => hnsw.follow_metric(train_x, metric),
+            Self::Lsm(_) | Self::DiskAnn(_) | Self::Flat(_) => self.rebuild_scan_copy(train_x, metric),
+        }
+    }
+
+    pub(crate) fn rebuild_stale(&mut self, train_x: &MmapColumnStore, metric: &ScaledMetric) -> Result<(), BpannError> {
+        match self {
+            Self::Lsm(lsm) => lsm.rebuild_stale_runs(metric.inv_scale()),
+            Self::Hnsw(hnsw) => hnsw.rebuild_stale(train_x, metric),
+            Self::DiskAnn(_) | Self::Flat(_) => Ok(()),
+        }
+    }
+
+    pub(crate) fn stale_rows(&self, metric: &ScaledMetric) -> usize {
+        match self {
+            Self::Lsm(lsm) => lsm.stale_rows(metric),
+            Self::Hnsw(hnsw) => hnsw.stale_rows(metric),
+            Self::DiskAnn(_) | Self::Flat(_) => 0,
         }
     }
 
@@ -125,28 +178,28 @@ impl NeighborIndex {
     ) -> Result<(), BpannError> {
         match self {
             Self::Flat(flat) => flat.sync_from_stores(train_x, metric, train_x.nrows),
-            Self::Lsm(_) | Self::DiskAnn(_) => Ok(()),
+            Self::Lsm(_) | Self::DiskAnn(_) | Self::Hnsw(_) => Ok(()),
         }
     }
 
     pub(crate) fn free_scan_copy(&mut self) {
         match self {
             Self::Flat(flat) => flat.reset(),
-            Self::Lsm(_) | Self::DiskAnn(_) => {}
+            Self::Lsm(_) | Self::DiskAnn(_) | Self::Hnsw(_) => {}
         }
     }
 
     pub(crate) fn lsm_mut(&mut self) -> Option<&mut LsmKdIndex> {
         match self {
             Self::Lsm(lsm) => Some(lsm.as_mut()),
-            Self::DiskAnn(_) | Self::Flat(_) => None,
+            Self::DiskAnn(_) | Self::Flat(_) | Self::Hnsw(_) => None,
         }
     }
 
     pub(crate) fn lsm(&self) -> Option<&LsmKdIndex> {
         match self {
             Self::Lsm(lsm) => Some(lsm.as_ref()),
-            Self::DiskAnn(_) | Self::Flat(_) => None,
+            Self::DiskAnn(_) | Self::Flat(_) | Self::Hnsw(_) => None,
         }
     }
 
@@ -155,6 +208,7 @@ impl NeighborIndex {
             Self::Lsm(lsm) => lsm.indexed_rows(),
             Self::DiskAnn(g) => g.indexed_rows(),
             Self::Flat(flat) => flat.indexed_rows(),
+            Self::Hnsw(hnsw) => hnsw.indexed_rows(),
         }
     }
 
@@ -167,6 +221,10 @@ impl NeighborIndex {
             Self::DiskAnn(g) => g.reset(),
             Self::Flat(flat) => {
                 flat.reset();
+                Ok(())
+            }
+            Self::Hnsw(hnsw) => {
+                hnsw.reset();
                 Ok(())
             }
         }
@@ -182,6 +240,7 @@ impl NeighborIndex {
             Self::Lsm(lsm) => lsm.sync_from_stores(train_x, train_y, metric, end),
             Self::DiskAnn(g) => g.sync_from_stores(train_x, end),
             Self::Flat(flat) => flat.sync_from_stores(train_x, metric, end),
+            Self::Hnsw(hnsw) => hnsw.sync_from_stores(train_x, metric, end),
         }
     }
 
@@ -189,7 +248,7 @@ impl NeighborIndex {
         match self {
             Self::Lsm(lsm) => lsm.persist(),
             Self::DiskAnn(g) => g.persist(),
-            Self::Flat(_) => Ok(()),
+            Self::Flat(_) | Self::Hnsw(_) => Ok(()),
         }
     }
 
@@ -210,6 +269,7 @@ impl NeighborIndex {
                 g.search_trimmed(train_x, train_y, queries, search_k, exclude_nearest, metric)
             }
             Self::Flat(flat) => flat.search_trimmed(stores, queries, search_k, exclude_nearest, metric),
+            Self::Hnsw(hnsw) => hnsw.search_trimmed(stores, queries, search_k, exclude_nearest, metric),
         }
     }
 
@@ -218,6 +278,7 @@ impl NeighborIndex {
             Self::Lsm(lsm) => lsm.memory_bytes(),
             Self::DiskAnn(_) => 0,
             Self::Flat(flat) => flat.memory_bytes(),
+            Self::Hnsw(hnsw) => hnsw.memory_bytes(),
         }
     }
 
@@ -228,13 +289,14 @@ impl NeighborIndex {
     pub(crate) fn scan_copy_bytes(&self) -> usize {
         match self {
             Self::Flat(flat) => flat.memory_bytes(),
-            Self::Lsm(_) | Self::DiskAnn(_) => 0,
+            Self::Lsm(_) | Self::DiskAnn(_) | Self::Hnsw(_) => 0,
         }
     }
 
-    pub(crate) fn scan_copy_bytes_for(&self, num_rows: usize) -> usize {
+    pub(crate) fn memory_bytes_for(&self, num_rows: usize) -> usize {
         match self {
             Self::Flat(flat) => flat.memory_bytes_for(num_rows),
+            Self::Hnsw(hnsw) => hnsw.memory_bytes_for(num_rows),
             Self::Lsm(_) | Self::DiskAnn(_) => 0,
         }
     }

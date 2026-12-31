@@ -1,29 +1,13 @@
 use ndarray::{concatenate, s, Array1, Array2, Axis};
-use rand::rngs::ChaCha8Rng;
-use rand::{RngExt, SeedableRng};
 use tempfile::TempDir;
 
 use crate::distance::ScaledMetric;
+use crate::neighbor_index::MemoryIndex;
+use crate::test_rows::{numbered, sorted_distances, uniform};
 use crate::{BpannBackend, RowOutputs};
 
-fn uniform(n: usize, d: usize, seed: u64) -> Array2<f64> {
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    Array2::from_shape_fn((n, d), |_| rng.random::<f64>())
-}
-
-fn numbered(n: usize) -> Array2<f64> {
-    Array2::from_shape_fn((n, 1), |(i, _)| i as f64)
-}
-
 fn flat(x: &Array2<f64>) -> BpannBackend {
-    BpannBackend::new_in_memory(x, &numbered(x.nrows()), None).unwrap()
-}
-
-fn sorted_distances(x: &Array2<f64>, query: &[f64], metric: &ScaledMetric) -> Vec<(f64, i64)> {
-    let dist = |i: usize| metric.sq_dist(query, x.row(i).to_slice().unwrap());
-    let mut all: Vec<(f64, i64)> = (0..x.nrows()).map(|i| (dist(i), i as i64)).collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    all
+    BpannBackend::new_in_memory(MemoryIndex::Flat, x, &numbered(x.nrows()), None).unwrap()
 }
 
 fn assert_exact(b: &BpannBackend, x: &Array2<f64>, queries: &Array2<f64>, k: usize, scale: Option<&[f64]>) {
@@ -137,7 +121,7 @@ fn flat_answers_like_the_disk_store_wherever_that_store_scans_every_row() {
     x.row_mut(7).assign(&first);
     let yvar = numbered(300);
     let mut disk = BpannBackend::new(dir.path().to_path_buf(), x.clone(), numbered(300), Some(yvar.clone())).unwrap();
-    let mut memory = BpannBackend::new_in_memory(&x, &numbered(300), Some(&yvar)).unwrap();
+    let mut memory = BpannBackend::new_in_memory(MemoryIndex::Flat, &x, &numbered(300), Some(&yvar)).unwrap();
     let new_y = Array2::from_elem((2, 1), -5.0);
     let outputs = RowOutputs { y: new_y.view(), yvar: Some(new_y.view()), num_trials: Some(&[4, 1]) };
     let more = uniform(2, 4, 12);

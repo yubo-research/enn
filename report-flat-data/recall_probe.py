@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1])]
+from enn._rust import needs_work_dir
 from enn.enn.enn_class import EpistemicNearestNeighbors
 from evals.harness.workloads import Workload, queries, rows
 
@@ -31,7 +32,7 @@ def problem(kind, dim, n):
 
 def nearest_by_store(store, x, y, q):
     with tempfile.TemporaryDirectory() as tmp:
-        where = {} if store == "flat" else {"work_dir": f"{tmp}/w"}
+        where = {"work_dir": f"{tmp}/w"} if needs_work_dir(store) else {}
         model = EpistemicNearestNeighbors(x[:0], y[:0], backing_store=store, **where)
         for i in range(0, len(x), BATCH_ROWS):
             model.add(x[i : i + BATCH_ROWS], y[i : i + BATCH_ROWS])
@@ -41,7 +42,7 @@ def nearest_by_store(store, x, y, q):
 def compare(data):
     x, y, q, qy = data
     true = nearest_by_sorting(x, q)
-    for store in ("flat", "lsm"):
+    for store in sys.argv[2:] or ("flat", "lsm"):
         found = nearest_by_store(store, x, y, q)
         hits = [len(set(a) & set(b)) for a, b in zip(found, true, strict=True)]
         err = y[found, 0].mean(1) - qy[:, 0]

@@ -24,12 +24,13 @@ impl ScanCopy<'_> {
 mod tests {
     use super::*;
     use crate::layout::EnnLayout;
+    use ennbo_bpann::neighbor_index::MemoryIndex;
     use ndarray::array;
 
     #[test]
     fn rows_are_read_for_a_fit_without_a_scan_copy_and_only_a_flat_store_has_one() {
         let dir = tempfile::TempDir::new().unwrap();
-        let layouts = [EnnLayout::in_memory(false), EnnLayout::new(dir.path(), false).unwrap()];
+        let layouts = [EnnLayout::in_memory(MemoryIndex::Flat, false), EnnLayout::new(dir.path(), false).unwrap()];
         for (layout, left) in layouts.iter().zip([0, 3]) {
             let rows = (array![[0.0], [1.0], [2.0]], array![[5.0], [6.0], [7.0]], None);
             let backend = EnnBackend::open(layout, rows).unwrap();

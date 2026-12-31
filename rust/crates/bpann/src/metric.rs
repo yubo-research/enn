@@ -38,7 +38,9 @@ impl BpannBackend {
         self.validate_metric_scale(x_scale)?;
         self.write_metric_marker(x_scale.as_slice().unwrap())?;
         self.metric = ScaledMetric::scaled(x_scale.as_slice().unwrap());
-        self.index.rebuild_scan_copy(&self.train_x, &self.metric)
+        self.index.follow_metric(&self.train_x, &self.metric)?;
+        self.record_memory();
+        Ok(())
     }
 
     pub(crate) fn load_metric_marker(&mut self) -> Result<bool, BpannError> {
@@ -59,10 +61,9 @@ impl BpannBackend {
     }
 
     pub fn rebuild_stale_index(&mut self) -> Result<(), BpannError> {
-        match self.index.lsm_mut() {
-            Some(lsm) => lsm.rebuild_stale_runs(self.metric.inv_scale()),
-            None => Ok(()),
-        }
+        self.index.rebuild_stale(&self.train_x, &self.metric)?;
+        self.record_memory();
+        Ok(())
     }
 
     pub fn free_scan_copy(&mut self) {
@@ -74,9 +75,7 @@ impl BpannBackend {
     }
 
     pub fn stale_index_rows(&self) -> usize {
-        self.index
-            .lsm()
-            .map_or(0, |lsm| lsm.stale_rows(&self.metric))
+        self.index.stale_rows(&self.metric)
     }
 }
 

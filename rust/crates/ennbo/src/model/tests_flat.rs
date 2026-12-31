@@ -1,3 +1,4 @@
+use ennbo_bpann::neighbor_index::MemoryIndex;
 use ndarray::{s, Array2};
 use tempfile::TempDir;
 
@@ -29,7 +30,7 @@ fn assert_flat_learns_and_predicts_like_disk((n, d): (usize, usize), in_first_ba
     let params = ENNParams::new(5, 1.0, 0.1).unwrap();
     let dir = TempDir::new().unwrap();
     let disk = grown(EnnLayout::new(dir.path(), true).unwrap(), in_first_batch, &x, &y);
-    let flat = grown(EnnLayout::in_memory(true), in_first_batch, &x, &y);
+    let flat = grown(EnnLayout::in_memory(MemoryIndex::Flat, true), in_first_batch, &x, &y);
     assert!(flat.metric_snapshot().unwrap().counters.num_refits > 0, "premise: the metric is fitted");
     assert_eq!(flat.metric_weights(), disk.metric_weights());
     assert_eq!(flat.y_scale(), disk.y_scale());
@@ -59,6 +60,6 @@ fn a_flat_model_with_many_dimensions_learns_like_a_disk_model_from_a_batch() {
 #[test]
 fn a_flat_model_cannot_be_saved() {
     let (x, y) = rows(10, 2);
-    let model = grown(EnnLayout::in_memory(false), 10, &x, &y);
+    let model = grown(EnnLayout::in_memory(MemoryIndex::Flat, false), 10, &x, &y);
     assert!(model.persist_index_to_disk().unwrap_err().to_string().contains("cannot be saved"));
 }

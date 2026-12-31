@@ -1,6 +1,6 @@
 use crate::error::ENNError;
 use crate::metric_auto::MetricLearning;
-use ennbo_bpann::neighbor_index::DiskIndex;
+use ennbo_bpann::neighbor_index::{DiskIndex, MemoryIndex};
 use ennbo_bpann::Placement;
 use std::path::{Path, PathBuf};
 
@@ -16,8 +16,8 @@ impl EnnLayout {
         Ok(Self { placement, weighting })
     }
 
-    pub fn in_memory(weighting: bool) -> Self {
-        Self { placement: Placement::InMemory, weighting }
+    pub fn in_memory(index: MemoryIndex, weighting: bool) -> Self {
+        Self { placement: Placement::InMemory(index), weighting }
     }
 
     pub fn for_store(placement: Placement, weighting: bool) -> Result<Self, ENNError> {
@@ -103,11 +103,11 @@ mod tests {
 
     #[test]
     fn a_store_in_memory_saves_nothing_and_may_learn_a_metric() {
-        for weighting in [false, true] {
-            let flat = EnnLayout::for_store(Placement::InMemory, weighting).unwrap();
-            assert_eq!(flat, EnnLayout::in_memory(weighting));
-            assert_eq!((flat.work_dir(), flat.weighting()), (None, weighting));
-            flat.on_disk(|dir| panic!("nothing is saved, not even in {dir:?}")).unwrap();
+        for (index, weighting) in [(MemoryIndex::Flat, false), (MemoryIndex::Flat, true), (MemoryIndex::Hnsw, true)] {
+            let held = EnnLayout::for_store(Placement::InMemory(index), weighting).unwrap();
+            assert_eq!(held, EnnLayout::in_memory(index, weighting));
+            assert_eq!((held.work_dir(), held.weighting()), (None, weighting));
+            held.on_disk(|dir| panic!("nothing is saved, not even in {dir:?}")).unwrap();
         }
     }
 

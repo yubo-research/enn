@@ -4,7 +4,9 @@ pub mod distance;
 pub mod error;
 pub mod fd_limit;
 mod flat;
+mod found_rows;
 pub mod heap;
+mod hnsw;
 pub mod io_pacer;
 pub mod lsm;
 pub mod memory;
@@ -18,6 +20,8 @@ pub mod placement;
 pub mod row_outputs;
 pub mod store_file;
 pub mod system_memory;
+#[cfg(test)]
+mod test_rows;
 pub mod tuning;
 
 pub use bpann_backend::{BpannBackend, PAPER_TEX_PATH};

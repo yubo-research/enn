@@ -10,7 +10,7 @@ use crate::error::BpannError;
 use crate::lsm::LsmKdIndex;
 use crate::memory::Reservation;
 use crate::mmap_store::MmapColumnStore;
-use crate::neighbor_index::{DiskIndex, NeighborIndex};
+use crate::neighbor_index::{DiskIndex, MemoryIndex, NeighborIndex};
 use crate::row_outputs::{REPLACED_MARKER_FILE, TRIALS_FILE};
 use crate::observation as obs;
 
@@ -141,6 +141,7 @@ impl BpannBackend {
     }
 
     pub fn new_in_memory(
+        index: MemoryIndex,
         train_x: &Array2<f64>,
         train_y: &Array2<f64>,
         train_yvar: Option<&Array2<f64>>,
@@ -158,7 +159,7 @@ impl BpannBackend {
             num_dim,
             num_metrics,
             metric: ScaledMetric::unscaled(num_dim),
-            index: NeighborIndex::flat(num_dim),
+            index: NeighborIndex::in_memory(index, num_dim),
             rows_since_release: 0,
             unpersisted_changes: false,
             memory: Reservation::default(),
